@@ -168,9 +168,22 @@ slowly, fading to their average brightness once they shrink below a pixel) and `
 walls and light strips on collars and spokes; capital ships and haulers get rows of
 windows along their flanks.
 
+Faction liveries are painted *metal*, not plastic: a metallic-flake finish whose sheen
+varies plate to plate, some panels left as bare gunmetal, big panels split into
+smaller plates with hairline seams and rivet rows, edges worn back to bright metal,
+grime streaks, stencilled markings and vent plates.
+
 **Greebles** use the same rules for geometry: `content::greeble` scatters boxes, pipe
 runs, vents, tanks, dishes and antennae over the matching faces of a host part, aligned
-to the band axis, keeping only those whose footprint sits flat on the host.
+to the band axis, keeping only those whose footprint sits flat on the host. Stations
+use an industrial kit; ships use a ship kit (armour plates in the hull's own paint,
+sensor blisters, conduits, vents, antennae) scaled to the hull, a few hundred pieces on
+a capital ship.
+
+Asteroid fields are filled out with **debris clusters**: dozens of small rocks baked
+into one model, scattered through each field as scenery so a field is dense without a
+draw call per pebble. Gas giants have turbulent zonal bands and a storm oval; ringed
+planets get concentric ringlets with gaps.
 
 ### Lighting and post
 

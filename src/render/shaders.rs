@@ -306,8 +306,8 @@ void main() {
         float day = smoothstep(-0.25, 0.45, dot(Ng, L));
         float limb = pow(1.0 - max(dot(Ng, V), 0.0), 2.5);
         vec3 sky = v_atmo.rgb * v_atmo.rgb;
-        emit += sky * light_color.rgb * (limb * 0.9 + 0.06) * day * v_atmo.w;
-        direct *= 1.0 - 0.35 * limb * v_atmo.w;
+        emit += sky * light_color.rgb * 0.16 * (limb * 1.3 + 0.03) * day * v_atmo.w;
+        direct *= 1.0 - 0.3 * limb * v_atmo.w;
     }
     gl_FragColor = vec4((direct + ambient) * params.z + emit, 1.0);
 }

@@ -16,6 +16,7 @@
 use crate::fp::{lerp, smoothstep};
 use crate::geom::Shape;
 use crate::gfx::materials::Mat::{self, *};
+use super::greeble::{greeble_all, Greebles, Kit};
 use crate::gfx::model::{glow, part, Facing, GlowKind::*, Layer, Model, Part};
 use crate::rng::{mix64, Gen, Rng};
 use crate::sim::data::{FactionId, ShipClass};
@@ -231,7 +232,11 @@ fn hull(c: &Ctx, m: Model) -> Model {
             p
         }
     });
-    m.with_all(parts.collect::<Vec<_>>())
+    // Surface detail scaled to the hull: armour plates, blisters, conduits.
+    let size = (c.sp.width * 0.07).max(0.12);
+    let density = 100.0 * 0.1 * (0.6 + c.st.greebles) / (size * size);
+    let kit = Greebles::new(size, density, c.rng.fork(11).next_u64().0).axis(Vec3::Z).facing(Facing::Side).band(0.04, 0.96).kit(Kit::Ship(c.paint));
+    m.with_all(greeble_all(parts.collect(), kit))
 }
 
 /// Cockpit canopy for small craft; a stepped bridge tower for large ones.
@@ -515,6 +520,7 @@ pub fn design(class: ShipClass, faction: FactionId, variant: u8) -> Model {
     let rng = Rng::new(seed);
     let spine = spine(&mut Gen::seeded(rng.fork(0).next_u64().0), &st, &sp);
     let ctx = Ctx { st, sp, spine, paint: Paint(faction.0), accent: Accent(faction.0), lamp: super::structures::lamp(faction.0), rng };
-    let round = ctx.st.round * ctx.sp.width;
+    // Modest bevels: heavy rounding with smooth shading reads as moulded plastic.
+    let round = ctx.st.round * ctx.sp.width * 0.55;
     FEATURES.iter().fold(Model::new(), |m, f| f(&ctx, m)).rounded(round)
 }

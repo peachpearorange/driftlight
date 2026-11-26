@@ -23,11 +23,25 @@ pub struct Greebles {
     /// Typical greeble size in model units.
     pub size: f32,
     pub seed: u64,
+    pub kit: Kit,
+}
+
+/// Which family of parts to scatter.
+#[derive(Clone, Copy, Debug)]
+pub enum Kit {
+    /// Industrial hardware: boxes, pipes, vents, tanks, dishes, masts.
+    Station,
+    /// Ship-scale detail: armour plates in the hull's paint, sensor
+    /// blisters, vents, conduits, small boxes and the odd antenna.
+    Ship(Mat),
 }
 
 impl Greebles {
     pub fn new(size: f32, density: f32, seed: u64) -> Greebles {
-        Greebles { density, facing: Facing::Any, axis: Vec3::Y, band: (0.0, 1.0), size, seed }
+        Greebles { density, facing: Facing::Any, axis: Vec3::Y, band: (0.0, 1.0), size, seed, kit: Kit::Station }
+    }
+    pub fn kit(self, kit: Kit) -> Greebles {
+        Greebles { kit, ..self }
     }
     pub fn facing(self, facing: Facing) -> Greebles {
         Greebles { facing, ..self }
@@ -41,6 +55,41 @@ impl Greebles {
 }
 
 const MATS: [Mat; 6] = [Mat::DarkPlate, Mat::Plate, Mat::DarkPlate, Mat::Grille, Mat::Hull, Mat::Chrome];
+
+/// A ship-kit greeble, in the same local frame as [`shape`].
+fn ship_shape(g: &mut Gen, s: f32, paint: Mat) -> (Shape, Vec2, Mat) {
+    match g.int(0, 11) {
+        // Armour plates: broad and thin, mostly in the hull's own paint.
+        0..=3 => {
+            let (w, h, l) = (s * g.range(1.5, 4.0), s * g.range(0.1, 0.22), s * g.range(1.5, 5.0));
+            let mat = if g.chance(0.7) { paint } else { Mat::DarkPlate };
+            let plate = Shape::cuboid(w, h, l).at_xyz(0.0, h * 0.5, 0.0).hull_with(Shape::cuboid(w * 0.85, h * 0.4, l * 0.9).at_xyz(0.0, h * 1.2, 0.0));
+            (plate, Vec2::new(w, l) * 0.5, mat)
+        }
+        4 | 5 => {
+            let (w, h, l) = (s * g.range(0.5, 1.4), s * g.range(0.3, 0.8), s * g.range(0.6, 1.8));
+            (Shape::cuboid(w, h, l).at_xyz(0.0, h * 0.5, 0.0), Vec2::new(w, l) * 0.5, *g.pick(&[Mat::DarkPlate, Mat::Hull, Mat::Plate]))
+        }
+        6 => {
+            let (w, l) = (s * g.range(0.8, 1.6), s * g.range(1.0, 2.5));
+            (Shape::cuboid(w, s * 0.12, l).at_xyz(0.0, s * 0.06, 0.0), Vec2::new(w, l) * 0.5, Mat::Grille)
+        }
+        // Conduits running along the hull.
+        7 | 8 => {
+            let (r, l) = (s * g.range(0.08, 0.16), s * g.range(3.0, 8.0));
+            (Shape::cylinder(6, r, l).at_xyz(0.0, r, 0.0), Vec2::new(r, l * 0.5), *g.pick(&[Mat::Chrome, Mat::DarkPlate]))
+        }
+        // Sensor blisters.
+        9 | 10 => {
+            let r = s * g.range(0.25, 0.5);
+            (Shape::sphere(14, r).scale(glam::vec3(1.0, 0.5, 1.0)).at_xyz(0.0, r * 0.15, 0.0), Vec2::splat(r), *g.pick(&[Mat::DarkPlate, Mat::Chrome, Mat::Glass]))
+        }
+        _ => {
+            let h = s * g.range(0.8, 2.0);
+            (Shape::cylinder(4, s * 0.04, h).rot_x(FRAC_PI_2).at_xyz(0.0, h * 0.5, 0.0), Vec2::splat(s * 0.04), Mat::Chrome)
+        }
+    }
+}
 
 /// One greeble in its local frame (x along the face, y out of it, z across),
 /// sitting on y = 0, plus the half-extent of its footprint.
@@ -116,7 +165,10 @@ pub fn scatter(host: &Part, spec: Greebles) -> Vec<Part> {
             if !(b0..=b1).contains(&p.dot(spec.axis)) {
                 continue;
             }
-            let (local, half, mat) = shape(&mut g, spec.size);
+            let (local, half, mat) = match spec.kit {
+                Kit::Station => shape(&mut g, spec.size),
+                Kit::Ship(paint) => ship_shape(&mut g, spec.size, paint),
+            };
             // Quarter turns only: greebles follow the panel grid.
             let (x, z) = if g.chance(0.5) { (tx, tz) } else { (tz, -tx) };
             let corners = [Vec2::new(-1.0, -1.0), Vec2::new(1.0, -1.0), Vec2::new(1.0, 1.0), Vec2::new(-1.0, 1.0)];

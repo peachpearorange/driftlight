@@ -20,6 +20,8 @@ pub enum ModelKey {
     Gate,
     Facility(FacilityKind),
     Asteroid(u8, Commodity),
+    /// Scenery: a cluster of small rocks inside an asteroid field.
+    Debris(u8),
     Planet(u8, u8),
     Star(u8),
     Creature(CreatureKind),
@@ -33,6 +35,7 @@ pub fn build(key: ModelKey, galaxy: &Galaxy) -> Model {
         ModelKey::Gate => structures::gate().uv_scale(0.5).rounded(2.0),
         ModelKey::Facility(k) => structures::facility(k).rounded(0.8),
         ModelKey::Asteroid(v, ore) => structures::asteroid(v, ore),
+        ModelKey::Debris(v) => structures::debris(v),
         ModelKey::Planet(s, i) => celestial::planet(&galaxy.systems[s as usize].planets[i as usize]),
         ModelKey::Star(s) => celestial::star(&galaxy.systems[s as usize].star),
         ModelKey::Creature(CreatureKind::LumenRay) => creatures::lumen_ray().rounded(1.5),
@@ -65,6 +68,7 @@ pub fn gallery(galaxy: &Galaxy, sys: SysId) -> Vec<(ModelKey, String)> {
     v.push((ModelKey::Gate, "Jump Gate".into()));
     v.extend(FacilityKind::ALL.map(|k| (ModelKey::Facility(k), k.name().to_string())));
     v.extend([(0, Commodity::Ore), (1, Commodity::Ore), (2, Commodity::Ice), (5, Commodity::Crystal)].map(|(i, c)| (ModelKey::Asteroid(i, c), format!("{} asteroid", c.name()))));
+    v.push((ModelKey::Debris(0), "Debris cluster".into()));
     let s = galaxy.sys(sys);
     v.extend(s.planets.iter().enumerate().map(|(i, p)| (ModelKey::Planet(sys.0, i as u8), format!("{} ({:?})", p.name, p.kind))));
     v
@@ -75,6 +79,7 @@ pub fn showroom_scale(key: ModelKey, galaxy: &Galaxy) -> (f32, f32) {
     match key {
         ModelKey::Planet(s, p) => (galaxy.systems[s as usize].planets[p as usize].radius, 3.0),
         ModelKey::Asteroid(..) => (30.0, 3.0),
+        ModelKey::Debris(_) => (1.0, 1.1),
         ModelKey::Creature(_) => (1.0, 1.5),
         ModelKey::Ship(..) => (1.0, 1.45),
         _ => (1.0, 2.2),

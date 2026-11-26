@@ -90,11 +90,11 @@ impl Mat {
             LampWhite => d(Box::new(|p| lamp(p, hex(0xf2f4ff))), 5.0, 4.0),
             Paint(f) => {
                 let l = livery(f);
-                d(Box::new(move |p| livery_texel(p, &l)), 0.0, 5.0)
+                d(Box::new(move |p| livery_texel(p, &l)), 0.0, 7.0)
             }
             Accent(f) => {
                 let l = livery(f).trim();
-                d(Box::new(move |p| livery_texel(p, &l)), 0.0, 6.0)
+                d(Box::new(move |p| livery_texel(p, &l)), 0.0, 8.0)
             }
             Chrome => d(
                 Box::new(|p| {
@@ -251,8 +251,8 @@ impl Mat {
             PlanetRock => d(Box::new(|p| Texel::dielectric(Vec3::splat(0.85 + 0.15 * steps(fbm(p, 4, 4, 26), 4.0)), 0.85)), 0.0, 0.05),
             PlanetGas => d(
                 Box::new(|p| {
-                    let band = vnoise(Vec2::new(p.x * 0.05, p.y), 8, 27);
-                    Texel::dielectric(Vec3::splat(0.8 + 0.2 * steps(band, 4.0)), 0.7)
+                    // Colour comes from the planet's field; this is only fine haze.
+                    Texel::dielectric(Vec3::splat(0.92 + 0.08 * fbm(p, 4, 3, 27)), 0.75)
                 }),
                 0.0,
                 0.04,
@@ -428,29 +428,62 @@ fn motif_mask(p: Vec2, m: Motif, seed: u64) -> f32 {
     }
 }
 
-/// Paint over plating: bevelled panels, seams, optional rivets, a motif,
-/// chips that show bare metal, and soft grime. All channels agree.
+/// Paint over plating. Reads as painted *metal*, not plastic: the paint is a
+/// metallic-flake finish whose sheen varies plate to plate; some panels are
+/// left as bare gunmetal; big panels split into smaller plates with hairline
+/// seams; edges are worn back to bright metal; grime streaks run down the
+/// hull; and the odd panel carries a stencilled marking or a vent. Every
+/// effect writes all channels, so a scratch is brighter, shinier, more
+/// metallic and lower all at once.
 pub fn livery_texel(p: Vec2, l: &Livery) -> Texel {
     let pl = panels(p, l.cols, l.rows, l.seed);
-    let tone = 0.94 + 0.1 * pl.id;
+    let sub = panels(p, l.cols * 2, l.rows * 2, l.seed + 13);
     let grime = fbm(p, 3, 4, l.seed + 1);
-    let colour = l.base.lerp(l.trim, motif_mask(p, l.motif, l.seed)) * tone * (1.0 - l.grime * 0.35 * ramp(grime, 0.35, 0.8));
-    let bevel = ramp(pl.edge, 0.35, 1.6);
-    let paint = Texel::dielectric(colour, l.gloss + 0.3 * l.grime * grime).with_height(0.55 + 0.4 * bevel).with_ao(0.75 + 0.25 * bevel);
-    let chipped = l.chip > 0.0 && fbm(p, 8, 3, l.seed + 3) > 1.0 - l.chip * 0.45 && pl.edge < 3.0 + 4.0 * l.chip;
-    let rivet = l.rivets && {
-        let q = (pl.local - Vec2::splat(1.6)).abs().min((pl.size - pl.local - Vec2::splat(1.6)).abs());
-        q.max_element() < 0.45
-    };
-    let scratch = l.chip > 0.3 && {
+    let streak = ramp(vnoise(Vec2::new(p.x * 2.0, p.y * 0.12), 8, l.seed + 21), 0.55, 0.95);
+    let dirt = l.grime * (0.6 * ramp(grime, 0.35, 0.8) + 0.5 * streak);
+
+    // Colour: the motif over the base, desaturated a little, toned per plate.
+    let raw = l.base.lerp(l.trim, motif_mask(p, l.motif, l.seed));
+    let grey = Vec3::splat(raw.dot(Vec3::new(0.3, 0.55, 0.15)));
+    let tone = 0.88 + 0.1 * pl.id + 0.08 * sub.id;
+    let colour = raw.lerp(grey, 0.18) * tone * (1.0 - 0.4 * dirt);
+    let bevel = ramp(pl.edge, 0.35, 1.6) * ramp(sub.edge, 0.15, 0.8);
+    let sheen = 0.34 + 0.1 * sub.id + 0.25 * dirt + (1.0 - l.gloss) * 0.15;
+    let paint = Texel::new(colour, sheen, 0.4).with_height(0.55 + 0.4 * bevel).with_ao(0.78 + 0.22 * bevel);
+
+    // Unpainted panels: dark gunmetal plating.
+    let bare_panel = pl.id < 0.12 + 0.25 * l.grime;
+    let gunmetal = Texel::new(hex(0x4c5258) * tone * (1.0 - 0.3 * dirt), 0.45 + 0.2 * dirt, 0.75).with_height(0.5 + 0.4 * bevel).with_ao(0.75 + 0.25 * bevel);
+    let surface = if bare_panel { gunmetal } else { paint };
+
+    // Wear: chips along panel edges and long scratches.
+    let chipped = l.chip > 0.0 && fbm(p, 8, 3, l.seed + 3) > 1.0 - (0.08 + l.chip) * 0.45 && pl.edge < 2.0 + 4.0 * l.chip;
+    let scratch = {
         let v = p.x * 0.8 + p.y * 0.25 + fbm(p, 4, 2, l.seed + 7) * 6.0;
-        (v.rem_euclid(7.3) - 0.15).abs() < 0.12 && vnoise(p, 4, l.seed + 8) > 0.6
+        (v.rem_euclid(7.3) - 0.15).abs() < 0.1 && vnoise(p, 4, l.seed + 8) > 0.72 - l.chip * 0.3
     };
-    let bare = Texel::metal(hex(0x9a9ea3), 0.35).with_height(0.45);
-    paint
-        .pick(bare, chipped || scratch)
-        .pick(Texel::metal(colour * 0.6 + Vec3::splat(0.25), 0.3).with_height(0.95), rivet)
-        .pick(Texel::dielectric(colour * 0.35, 0.8).with_ao(0.45).with_height(0.0), pl.edge < 0.35)
+    let worn = Texel::metal(hex(0x9da2a8), 0.28).with_height(0.45);
+
+    // Rivet rows just inside the big seams.
+    let along = if pl.local.x.min(pl.size.x - pl.local.x) < pl.local.y.min(pl.size.y - pl.local.y) { p.y } else { p.x };
+    let rivet = (l.rivets || l.grime > 0.3) && (0.7..1.2).contains(&pl.edge) && along.rem_euclid(1.6) < 0.5;
+
+    // A stencilled block or stripe in the corner of the odd panel.
+    let marked = (0.45..0.53).contains(&pl.id) && !bare_panel;
+    let mark_box = marked && pl.local.x > 1.2 && pl.local.x < 1.2 + pl.size.x * 0.4 && pl.local.y > 1.2 && pl.local.y < 2.6;
+    let mark_ticks = mark_box && (pl.local.x * 1.5).rem_euclid(1.0) < 0.55;
+    let mark_colour = if l.base.dot(Vec3::ONE) > 1.5 { hex(0x2a2d31) } else { hex(0xe8e4d8) };
+
+    // A vent plate on a few sub-panels.
+    let vent = sub.id > 0.94 && sub.edge > 0.8 && sub.local.y.rem_euclid(0.8) < 0.4;
+
+    surface
+        .pick(worn, chipped || scratch)
+        .pick(Texel::new(mark_colour, 0.5, 0.2).with_height(0.56), mark_ticks)
+        .pick(Texel::dielectric(hex(0x0c0d0f), 0.8).with_ao(0.35).with_height(0.2), vent)
+        .pick(Texel::metal(colour * 0.5 + Vec3::splat(0.3), 0.3).with_height(0.95), rivet)
+        .pick(Texel::new(colour * 0.45, 0.7, 0.4).with_ao(0.65).with_height(0.42), sub.edge < 0.18 && !bare_panel)
+        .pick(Texel::dielectric(colour * 0.25, 0.85).with_ao(0.4).with_height(0.0), pl.edge < 0.35)
 }
 
 /// Regolith: layered noise, soft craters with raised rims, fine grit.

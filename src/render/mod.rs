@@ -24,6 +24,8 @@ use std::collections::HashMap;
 const MAX_BONES: usize = 16;
 const SHADOW_SIZE: u32 = 2048;
 const BLOOM_LEVELS: usize = 6;
+/// Rubble clusters scattered through each asteroid field.
+const DEBRIS_PER_FIELD: usize = 40;
 
 #[repr(C)]
 struct MeshUniforms {
@@ -476,7 +478,7 @@ impl Renderer {
                     let (size, alpha) = match g.kind {
                         GlowKind::Engine => (g.size * it.scale * (0.3 + it.throttle * 0.3).min(1.4), (0.2 + it.throttle * 0.5).min(1.0)),
                         GlowKind::Blink => (g.size * it.scale * 0.4, if (t * 1.3 + g.pos.x * 0.01 + it.phase).fract() < 0.18 { 2.5 } else { 0.0 }),
-                        GlowKind::Steady => (g.size * it.scale * 0.35, 0.8),
+                        GlowKind::Steady => (g.size * it.scale * 0.3, 0.45),
                     };
                     if alpha > 0.0 {
                         sprites.push(Sprite::Point { pos: p, size, color: g.color * alpha });
@@ -761,6 +763,19 @@ fn scene(w: &World, cam: &CamMats, sys: &StarSystem) -> Vec<Item> {
             .filter(|a| a.system == here && visible(cam, a.pos, a.radius * 1.4, 14_000.0))
             .map(|a| item(ModelKey::Asteroid(a.variant, a.ore), cam, a.pos, Quat::from_axis_angle(a.axis, t * a.spin + a.id as f32), a.radius)),
     );
+    // Scenery rubble filling each asteroid field.
+    v.extend(sys.fields.iter().flat_map(|&fi| {
+        let f = &w.galaxy.fields[fi];
+        (0..DEBRIS_PER_FIELD).filter_map(move |k| {
+            let h = |axis: i64| crate::rng::hash01(0xdeb, fi as i64, k as i64, axis) * 2.0 - 1.0;
+            let off = Vec3::new(h(0), h(1) * 0.3, h(2));
+            let pos = f.center + off.normalize_or_zero() * f.radius * 1.15 * h(3).abs().sqrt();
+            visible(cam, pos, 200.0, 16_000.0).then(|| {
+                let spin = Quat::from_rotation_y(t * 0.004 * h(4) + h(5) * 3.0);
+                item(ModelKey::Debris((k % 4) as u8), cam, pos, spin, 1.0)
+            })
+        })
+    }));
     v.extend(w.pods.values().filter(|p| p.system == here && visible(cam, p.pos, 5.0, 6_000.0)).map(|p| Item { phase: p.id as f32, ..item(ModelKey::Pod, cam, p.pos, Quat::from_rotation_z(t * 0.5 + p.id as f32) * Quat::from_rotation_x(t * 0.3), 1.0) }));
     v.extend(w.creatures.values().filter(|c| c.system == here && visible(cam, c.body.pos, 40.0, 12_000.0)).map(|c| Item { phase: c.phase, ..item(ModelKey::Creature(c.kind), cam, c.body.pos, c.body.rot, 1.0) }));
     v.extend(w.ships.values().filter(|s| s.system == here && visible(cam, s.body.pos, s.stats().radius * 2.0, 12_000.0)).map(|s| Item {

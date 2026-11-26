@@ -266,6 +266,28 @@ pub fn asteroid(variant: u8, ore: Commodity) -> Model {
     Model::new().with_all(parts)
 }
 
+/// A drifting cluster of small rocks and gravel, baked as one model so an
+/// asteroid field can be dense without a draw call per pebble. Purely
+/// scenery: the minable asteroids are separate.
+pub fn debris(variant: u8) -> Model {
+    let mut g = Gen::seeded(variant as u64 * 31 + 5);
+    let seed = 1000 + variant as u64 * 17;
+    let rocks: Vec<Part> = (0..44)
+        .map(|i| {
+            let big = g.chance(0.12);
+            let r = g.range(0.8, 4.5) * if big { 2.2 } else { 1.0 };
+            let at = g.unit_vec3() * g.range(10.0, 170.0) * vec3(1.0, 0.35, 1.0);
+            let stretch = vec3(g.range(0.7, 1.3), g.range(0.5, 0.9), g.range(0.7, 1.3));
+            let mat = *g.pick(&[Rock, Rock, Rock, OreRock, IceRock]);
+            let s = seed + i as u64;
+            let n = if big { 48 } else { 20 };
+            let shape = Shape::sphere(n, r).displace(move |q| (fbm3(q * 2.0, 3, s) - 0.5) * 0.8).scale(stretch).rot_y(g.range(0.0, 6.0)).at(at);
+            part(shape, mat).uv(14.0 / r.max(1.0)).soft()
+        })
+        .collect();
+    Model::new().with_all(rocks)
+}
+
 /// A jettisoned cargo pod: hazard-striped canister with a beacon.
 pub fn pod() -> Model {
     Model::new()
