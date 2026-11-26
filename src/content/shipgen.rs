@@ -1,1140 +1,1371 @@
 //! Procedural ships, in the spirit of Limit Theory.
 //!
 //! A ship's model is a pure function of its [`DesignKey`]. The design
-//! (`sim::design`) has already decided *what* the ship is — its role, size,
-//! hull **form** and **motifs** — and the faction's design language says *how*
-//! that faction builds: cross-section profile, rounding, proportions, bare
-//! metal or paint, and habits such as wings, pods or fins. This module turns
-//! that into convex hulls.
+//! (`sim::design`) has already decided *what* the ship is — role, size, hull
+//! form and motifs. How it looks comes from the faction's **school**
+//! ([`School`]): every faction builds in one silhouette family, with its own
+//! faction-wide *habits* (nose shape, engine layout, fin count, stripe…), so a
+//! fleet reads as a fleet and two factions read as two. The design's seed
+//! only nudges proportions inside that family, and its role and motifs add
+//! the equipment.
 //!
-//! Generation is a fold of *features* over an empty model, each
-//! `Ctx -> Model -> Model`. Every feature draws from its own forked
-//! generator, so adding or tweaking one never reshuffles the others. The body
-//! comes first (one builder per form) and leaves behind a *spine* of
-//! cross-sections that later features use to find somewhere to attach.
+//! Colour follows a 60/30/10 rule. The faction's paint covers the big
+//! masses, one structural material (gunmetal, brushed steel, rust…) the
+//! frames, recesses and machinery, and the trim colour is spent sparingly on
+//! stripes, nose bands, fin tips and petals. Lights and engines glow in the
+//! faction's lamp colour.
+//!
+//! Hulls are still convex hulls: each school has a builder that lays out a
+//! few big, clean primary masses, then secondary ones, then detail, and
+//! places attachments by casting rays onto the parts already there so
+//! nothing floats.
 
 use super::greeble::{greeble_all, Greebles, Kit};
-use crate::fp::{lerp, smoothstep};
-use crate::geom::Shape;
+use crate::fp::lerp;
+use crate::geom::{convex_hull, Shape};
 use crate::gfx::materials::Mat::{self, *};
-use crate::gfx::model::{glow, part, Facing, GlowKind::*, Layer, Model, Part};
+use crate::gfx::model::{glow, part, Facing, Glow, GlowKind::*, Layer, Model, Part};
 use crate::rng::{mix64, Gen, Rng};
 use crate::sim::design::{Design, DesignKey, Form, Motif, Role};
-use crate::sim::faction::Faction;
-use glam::{vec2, vec3, Vec2, Vec3};
+use crate::sim::faction::{Faction, School};
+use glam::{vec2, vec3, Quat, Vec2, Vec3};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::rc::Rc;
 
-// ---- per-design style ---------------------------------------------------------------
+// ---- palette -------------------------------------------------------------------------
+
+/// The few materials a design may use.
+#[derive(Clone, Copy, Debug)]
+struct Palette {
+    /// The faction's paint: the big masses.
+    hull: Mat,
+    /// Structure: frames, recesses, engine blocks, machinery.
+    second: Mat,
+    /// The trim colour, for small accents only.
+    trim: Mat,
+    /// Nozzles, barrels, fittings.
+    metal: Mat,
+    lamp: Mat,
+    lamp_color: Vec3,
+    engine: Mat,
+    engine_color: Vec3,
+}
+
+/// The materials a faction builds its stations from: (paint, structure,
+/// trim, metal) — the same school, at a larger scale.
+pub(super) fn structure_palette(f: &Faction) -> (Mat, Mat, Mat, Mat) {
+    let p = f.pattern;
+    let (second, metal) = match f.language.school {
+        School::Wedge | School::Cathedral => (Gunmetal, if f.language.school == School::Cathedral { Brass } else { Brushed }),
+        School::Lancer | School::Saucer => (Brushed, Chrome),
+        School::Frame => (DarkPlate, Brushed),
+        School::Seed => (Trim(p), Titanium),
+        School::Junker => (Rust, Gunmetal),
+        School::Deco => (Hull, Chrome),
+    };
+    (Livery(p), second, Trim(p), metal)
+}
+
+fn palette(f: &Faction, d: &Design) -> Palette {
+    let p = f.pattern;
+    let h = &f.language.habits;
+    let school = f.language.school;
+    let (second, metal) = match school {
+        School::Wedge => (if h[6] < 0.5 { Gunmetal } else { DarkPlate }, Brushed),
+        School::Lancer => (if h[6] < 0.5 { Brushed } else { Titanium }, Chrome),
+        School::Frame => (DarkPlate, Brushed),
+        School::Seed => (Trim(p), Titanium),
+        School::Junker => (if h[6] < 0.5 { Rust } else { DarkPlate }, Gunmetal),
+        School::Saucer => (Brushed, Chrome),
+        School::Cathedral => (Gunmetal, Brass),
+        School::Deco => (Chrome, Chrome),
+    };
+    // Bare-metal builders leave chromed hulls unpainted; the rest just
+    // brighten the fittings.
+    let bare = d.has(Motif::Chrome) && school != School::Seed && h[5] > 0.6;
+    let hull = if bare { if h[4] < 0.5 { Brushed } else { Titanium } } else { Livery(p) };
+    let metal = if d.has(Motif::Chrome) { Chrome } else { metal };
+    let hot = f.language.hot_engines;
+    Palette {
+        hull,
+        second,
+        trim: Trim(p),
+        metal,
+        lamp: super::structures::lamp(f.id),
+        lamp_color: f.lamp,
+        engine: if hot { EngineHot } else { EngineCold },
+        engine_color: if hot { vec3(1.0, 0.62, 0.28) } else { vec3(0.4, 0.82, 1.0) },
+    }
+}
+
+// ---- context -------------------------------------------------------------------------
+
+/// Everything a builder may consult.
+struct Ctx {
+    d: Rc<Design>,
+    role: Role,
+    tier: u8,
+    /// Faction-wide habits, each in [0,1] (see `Language::habits`).
+    h: [f32; 8],
+    pal: Palette,
+    /// Hull length, nose to tail.
+    len: f32,
+    /// Weapon hardpoints (high slots).
+    guns: usize,
+    rng: Rng,
+}
+
+impl Ctx {
+    fn gen(&self, salt: u64) -> Gen {
+        Gen::seeded(self.rng.fork(salt).next_u64().0)
+    }
+    fn has(&self, m: Motif) -> bool {
+        self.d.has(m)
+    }
+    fn form(&self) -> Form {
+        self.d.form
+    }
+    /// Big enough to carry a crew deck (windows, bridges).
+    fn crewed(&self) -> bool {
+        matches!(self.role, Role::Capital | Role::Hauler) || (self.role == Role::Gunship && self.tier > 0)
+    }
+    fn small(&self) -> bool {
+        matches!(self.role, Role::Fighter | Role::Courier)
+    }
+    /// Choose by habit `i` among `n` options.
+    fn pick(&self, i: usize, n: usize) -> usize {
+        ((self.h[i] * n as f32) as usize).min(n - 1)
+    }
+    /// A habit-driven value with a little per-design wobble.
+    fn knob(&self, g: &mut Gen, i: usize, lo: f32, hi: f32) -> f32 {
+        lerp(lo, hi, (self.h[i] + g.range(-0.08, 0.08)).clamp(0.0, 1.0))
+    }
+    /// Rows of lit windows along a part's sides.
+    fn windows(&self, rows: u32, lo: f32, hi: f32, seed: f32) -> Layer {
+        Layer::windows(Vec3::Y).facing(Facing::Side).band(lo, hi).rows(rows).pitch((self.len * 0.018).clamp(0.3, 0.8)).glow(2.2).seed(seed)
+    }
+    /// Small surface detail over the upward faces of big parts.
+    fn greebles(&self, parts: Vec<Part>, salt: u64, amount: f32) -> Vec<Part> {
+        let size = (self.len * 0.028).max(0.12);
+        greeble_all(parts, Greebles::new(size, 7.0 * amount / (size * size), self.rng.fork(salt).next_u64().0).facing(Facing::Toward(Vec3::Y)).kit(Kit::Ship(self.pal.hull)))
+    }
+}
+
+// ---- geometry helpers ----------------------------------------------------------------
 
 /// The shape of a hull cross-section.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Profile {
-    /// Regular polygon (3 = triangle, 4 = slab, 8 = near round).
+enum Profile {
+    /// Regular polygon.
     Ngon(usize),
-    /// Superellipse with this exponent (2 = ellipse, 6 = rounded box).
+    /// Superellipse (2 = ellipse, 6 = rounded box).
     Squircle(f32),
-    /// Flat deck, deep V keel.
-    Keel,
-    /// Wide and thin with knife edges.
-    Lens,
-    /// A square on its corner.
-    Diamond,
+    /// Gothic: deep keel, broad shoulders, a ridge on top.
+    Arch,
 }
 
-/// Visual knobs for one design: the faction's language bent by the motifs.
-/// All tendencies are in [0,1] unless stated otherwise.
-#[derive(Clone, Copy, Debug)]
-pub struct Style {
-    pub profile: Profile,
-    /// Edge rounding as a fraction of hull width.
-    pub round: f32,
-    /// Smooth (moulded) shading on the main hull.
-    pub organic: bool,
-    pub slender: f32,
-    /// Height / width.
-    pub flat: f32,
-    pub wings: f32,
-    pub sweep: f32,
-    pub nacelles: f32,
-    pub fins: f32,
-    pub spikes: f32,
-    pub greebles: f32,
-    pub struts: f32,
-    pub asym: f32,
-    pub banding: f32,
-    /// Share of hull panels left as bare metal.
-    pub metal: f32,
-    pub hot_engines: bool,
-}
-
-fn style(d: &Design, f: &Faction, g: &mut Gen) -> Style {
-    let l = &f.language;
-    let has = |m: Motif| d.has(m);
-    let mut st = Style {
-        profile: match (l.sides, g.int(0, 4)) {
-            (s, 0) if s >= 6 => Profile::Squircle(l.squircle),
-            (_, 1) if l.squircle > 4.5 => Profile::Squircle(l.squircle),
-            (s, 2) if s <= 5 => Profile::Keel,
-            (s, _) => Profile::Ngon(s),
-        },
-        round: l.round * g.range(0.7, 1.3),
-        organic: false,
-        slender: l.slender * g.range(0.92, 1.08),
-        flat: l.flat * g.range(0.88, 1.12),
-        wings: l.wings,
-        sweep: l.sweep + g.range(-0.15, 0.15),
-        nacelles: l.nacelles,
-        fins: l.fins,
-        spikes: 0.0,
-        greebles: l.greebles,
-        struts: 0.0,
-        asym: l.asym,
-        banding: l.banding,
-        metal: l.metal,
-        hot_engines: l.hot_engines,
-    };
-    if has(Motif::Sleek) {
-        st.slender *= 1.18;
-        st.flat *= 0.8;
-        st.round = st.round.max(0.12) * 1.3;
-        st.greebles *= 0.5;
-        if g.chance(0.5) {
-            st.profile = Profile::Lens;
+fn outline(w: f32, h: f32, p: Profile) -> Vec<Vec2> {
+    let (a, b) = (w * 0.5, h * 0.5);
+    match p {
+        Profile::Ngon(n) => {
+            let k = 1.0 / (PI / n as f32).cos();
+            (0..n)
+                .map(|i| {
+                    let t = TAU * (i as f32 + 0.5) / n as f32;
+                    vec2(t.cos() * a * k, t.sin() * b * k)
+                })
+                .collect()
         }
+        Profile::Squircle(e) => Shape::superellipse(16, a, b, e),
+        Profile::Arch => vec![
+            vec2(0.0, -b * 1.1),
+            vec2(a * 0.7, -b * 0.55),
+            vec2(a, b * 0.05),
+            vec2(a * 0.78, b * 0.6),
+            vec2(a * 0.2, b),
+            vec2(-a * 0.2, b),
+            vec2(-a * 0.78, b * 0.6),
+            vec2(-a, b * 0.05),
+            vec2(-a * 0.7, -b * 0.55),
+        ],
     }
-    if has(Motif::Armoured) || has(Motif::Monolith) {
-        st.round *= 0.35;
-        st.profile = match g.int(0, 2) {
-            0 => Profile::Ngon(4),
-            1 => Profile::Ngon(6),
-            _ => Profile::Squircle(8.0),
-        };
-        st.flat = st.flat.max(0.65);
-    }
-    if has(Motif::Organic) || has(Motif::Bulbous) {
-        st.organic = true;
-        st.round = st.round.max(0.22) * 1.6;
-        st.profile = Profile::Squircle(g.range(2.0, 2.6));
-        st.greebles *= 0.3;
-        st.fins *= 0.4;
-    }
-    if has(Motif::Crystal) {
-        st.round = 0.0;
-        st.profile = if g.chance(0.5) { Profile::Diamond } else { Profile::Ngon(*g.pick(&[3, 5, 6])) };
-    }
-    if has(Motif::Winged) {
-        st.wings = 1.0;
-    }
-    if has(Motif::Podded) {
-        st.nacelles = 1.0;
-    }
-    if has(Motif::Spined) {
-        st.spikes = 0.9;
-        st.fins = st.fins.max(0.6);
-    }
-    if has(Motif::Trussed) {
-        st.struts = 1.0;
-    }
-    if has(Motif::Industrial) {
-        st.struts = st.struts.max(0.6);
-        st.greebles = st.greebles.max(0.85);
-    }
-    if has(Motif::Asymmetric) {
-        st.asym = st.asym.max(0.7);
-    }
-    if has(Motif::Chrome) {
-        st.metal = st.metal.max(0.8);
-    }
-    if has(Motif::Stacked) {
-        st.flat = st.flat.max(0.8);
-    }
-    st
 }
 
-// ---- size ------------------------------------------------------------------------------
-
+/// One cross-section of a lofted hull.
 #[derive(Clone, Copy, Debug)]
-struct Spec {
-    role: Role,
-    length: f32,
-    width: f32,
-    /// Hull sections from nose to tail.
-    sections: usize,
-    /// Weapon hardpoints (high slots).
-    turrets: usize,
-}
-
-fn spec(d: &Design, st: &Style) -> Spec {
-    let r = d.hull.radius;
-    let (w, n) = match d.key.role {
-        Role::Courier => (0.62, 4),
-        Role::Fighter => (0.5, 4),
-        Role::Gunship => (0.46, 5),
-        Role::Hauler => (0.42, 6 + d.key.tier as usize),
-        Role::Miner => (0.55, 5),
-        Role::Capital => (0.36, 7),
-    };
-    // Long ships get slimmer as they get longer; the envelope stays ~2r.
-    let length = 1.85 * r * st.slender.sqrt().min(1.12);
-    Spec { role: d.key.role, length, width: w * r / st.slender.sqrt(), sections: n, turrets: d.hull.high as usize }
-}
-
-// ---- the spine ---------------------------------------------------------------------------
-
-/// One cross-section of the main hull.
-#[derive(Clone, Copy, Debug)]
-struct Section {
+struct Sec {
     z: f32,
     w: f32,
     h: f32,
     y: f32,
-    x: f32,
 }
 
-impl Section {
-    fn top(&self) -> f32 {
-        self.y + self.h * 0.5
+fn sec(z: f32, w: f32, h: f32, y: f32) -> Sec {
+    Sec { z, w, h, y }
+}
+
+fn ring(s: &Sec, p: Profile, x: f32) -> impl Iterator<Item = Vec3> + '_ {
+    outline(s.w.max(0.02), s.h.max(0.02), p).into_iter().map(move |q| vec3(x + q.x, s.y + q.y, s.z))
+}
+
+fn loft(a: &Sec, b: &Sec, p: Profile, x: f32) -> Shape {
+    Shape::from_points(ring(a, p, x).chain(ring(b, p, x)).collect::<Vec<_>>())
+}
+
+/// A hull lofted through `secs` in one material, seamless; `dress` may add a
+/// layer to segment `i`.
+fn chain(secs: &[Sec], p: Profile, x: f32, mat: Mat, mut dress: impl FnMut(usize, Part) -> Part) -> Vec<Part> {
+    secs.windows(2).enumerate().map(|(i, s)| dress(i, part(loft(&s[0], &s[1], p, x), mat))).collect()
+}
+
+/// The section at fraction `t` (0 = first, 1 = last) of a chain.
+fn along(secs: &[Sec], t: f32) -> Sec {
+    let n = secs.len() - 1;
+    let x = t.clamp(0.0, 1.0) * n as f32;
+    let i = (x.floor() as usize).min(n - 1);
+    let (a, b, f) = (secs[i], secs[i + 1], x - i as f32);
+    Sec { z: lerp(a.z, b.z, f), w: lerp(a.w, b.w, f), h: lerp(a.h, b.h, f), y: lerp(a.y, b.y, f) }
+}
+
+/// A convex part as planes, for placing things on its surface.
+struct Solid(Vec<(Vec3, f32)>);
+
+impl Solid {
+    fn of(s: &Shape) -> Solid {
+        let Some(h) = convex_hull(&s.points) else { return Solid(vec![]) };
+        Solid(
+            (0..h.tris.len())
+                .map(|t| {
+                    let n = h.normal(t);
+                    (n, n.dot(h.verts[h.tris[t][0] as usize]))
+                })
+                .collect(),
+        )
     }
-    fn bottom(&self) -> f32 {
-        self.y - self.h * 0.5
+    fn of_parts(ps: &[Part]) -> Vec<Solid> {
+        ps.iter().map(|p| Solid::of(&p.shape)).collect()
     }
+    fn inside(&self, p: Vec3) -> bool {
+        !self.0.is_empty() && self.0.iter().all(|(n, d)| n.dot(p) <= d + 1e-4)
+    }
+    /// Where a ray from `o` (inside) leaves the solid.
+    fn exit(&self, o: Vec3, dir: Vec3) -> Option<Vec3> {
+        if !self.inside(o) {
+            return None;
+        }
+        let t = self.0.iter().filter(|(n, _)| n.dot(dir) > 1e-5).map(|(n, d)| (d - n.dot(o)) / n.dot(dir)).fold(f32::MAX, f32::min);
+        (t < f32::MAX).then(|| o + dir * t)
+    }
+}
+
+/// The surface of a set of solids hit by a ray from `o` along `dir`: the
+/// farthest exit among the solids that contain `o`, or `o` itself.
+fn cast(solids: &[Solid], o: Vec3, dir: Vec3) -> Vec3 {
+    solids.iter().filter_map(|s| s.exit(o, dir)).max_by(|a, b| (*a - o).dot(dir).total_cmp(&(*b - o).dot(dir))).unwrap_or(o)
+}
+
+/// A fin: root chord `a`→`b` on the hull, tip chord `ta`→`tb`, `t` thick at the root.
+pub(super) fn blade(a: Vec3, b: Vec3, ta: Vec3, tb: Vec3, t: f32) -> Shape {
+    let n = (b - a).cross(ta - a).normalize_or_zero();
+    let n = if n == Vec3::ZERO { Vec3::X } else { n };
+    Shape::from_points([a + n * t, a - n * t, b + n * t, b - n * t, ta + n * t * 0.35, ta - n * t * 0.35, tb + n * t * 0.35, tb - n * t * 0.35])
 }
 
 /// A square-section beam between two points.
-fn beam(a: Vec3, b: Vec3, r: f32) -> Shape {
+pub(super) fn beam(a: Vec3, b: Vec3, r: f32) -> Shape {
     let d = (b - a).normalize_or_zero();
     let u = d.any_orthonormal_vector() * r;
     let v = d.cross(u);
     Shape::from_points([a, b].into_iter().flat_map(|p| [p + u + v, p + u - v, p - u + v, p - u - v]))
 }
 
-/// The outline of a section in its own plane.
-fn outline(s: &Section, prof: Profile) -> Vec<Vec2> {
-    let (a, b) = (s.w * 0.5, s.h * 0.5);
-    match prof {
-        Profile::Ngon(n) => {
-            let k = 1.0 / (PI / n as f32).cos();
-            (0..n)
-                .map(|i| {
-                    let t = TAU * i as f32 / n as f32 + PI / n as f32 + if n % 2 == 1 { FRAC_PI_2 - PI / n as f32 } else { 0.0 };
-                    vec2(t.cos() * a * k, t.sin() * b * k)
-                })
-                .collect()
-        }
-        Profile::Squircle(e) => Shape::superellipse(12, a, b, e),
-        Profile::Keel => vec![vec2(a, b * 0.6), vec2(a * 0.7, b), vec2(-a * 0.7, b), vec2(-a, b * 0.6), vec2(-a * 0.55, -b * 0.4), vec2(0.0, -b * 1.1), vec2(a * 0.55, -b * 0.4)],
-        Profile::Lens => vec![vec2(a * 1.1, 0.0), vec2(a * 0.6, b), vec2(-a * 0.6, b), vec2(-a * 1.1, 0.0), vec2(-a * 0.6, -b * 0.8), vec2(a * 0.6, -b * 0.8)],
-        Profile::Diamond => vec![vec2(a * 1.1, 0.0), vec2(0.0, b * 1.1), vec2(-a * 1.1, 0.0), vec2(0.0, -b * 1.1)],
-    }
-}
-
-fn ring(s: &Section, prof: Profile) -> impl Iterator<Item = Vec3> + '_ {
-    outline(s, prof).into_iter().map(move |p| vec3(s.x + p.x, s.y + p.y, s.z))
-}
-
-/// A lofted segment between two sections.
-fn loft(a: &Section, b: &Section, prof: Profile) -> Shape {
-    Shape::from_points(ring(a, prof).chain(ring(b, prof)).collect::<Vec<_>>())
-}
-
-/// Everything a feature may consult.
-struct Ctx {
-    d: Rc<Design>,
-    st: Style,
-    sp: Spec,
-    /// Attachment envelope: where the hull is, nose to tail.
-    spine: Vec<Section>,
-    /// Half-span of the widest structure (wingtips, twin hulls, discs).
-    span: f32,
-    paint: Mat,
-    accent: Mat,
-    metal: Mat,
-    lamp: Mat,
-    lamp_color: Vec3,
-    rng: Rng,
-}
-
-impl Ctx {
-    /// A generator private to one feature.
-    fn gen(&self, feature: u64) -> Gen {
-        Gen::seeded(self.rng.fork(feature).next_u64().0)
-    }
-    fn has(&self, m: Motif) -> bool {
-        self.d.has(m)
-    }
-    fn tail(&self) -> Section {
-        *self.spine.last().unwrap()
-    }
-    /// The hull section at (interpolated) position `t` ∈ [0,1] nose→tail.
-    fn at(&self, t: f32) -> Section {
-        let n = self.spine.len() - 1;
-        let x = t.clamp(0.0, 1.0) * n as f32;
-        let i = (x.floor() as usize).min(n - 1);
-        let (a, b, f) = (self.spine[i], self.spine[i + 1], x - i as f32);
-        Section { z: lerp(a.z, b.z, f), w: lerp(a.w, b.w, f), h: lerp(a.h, b.h, f), y: lerp(a.y, b.y, f), x: 0.0 }
-    }
-    fn max_w(&self) -> f32 {
-        self.spine.iter().map(|s| s.w).fold(0.0, f32::max)
-    }
-    fn engine_mat(&self) -> Mat {
-        if self.st.hot_engines { EngineHot } else { EngineCold }
-    }
-    fn engine_color(&self) -> Vec3 {
-        if self.st.hot_engines { vec3(1.0, 0.65, 0.3) } else { vec3(0.4, 0.85, 1.0) }
-    }
-    /// Mirror a part across X unless the style rolls asymmetry.
-    fn pair(&self, g: &mut Gen, p: Part) -> Vec<Part> {
-        if g.chance(self.st.asym * 0.5) { vec![p] } else { vec![p.clone(), p.mirror_x()] }
-    }
-    /// Material for hull plating: paint mostly, the odd accent band, bare
-    /// metal as the language prefers, ceramic tiles up front if that's the motif.
-    fn plate(&self, g: &mut Gen, i: usize, n: usize) -> Mat {
-        let front = i * 3 < n;
-        if self.has(Motif::Ceramic) && (front || g.chance(0.25)) {
-            return Ceramic;
-        }
-        if g.chance(self.st.metal * 0.7) {
-            return self.metal;
-        }
-        if g.chance(self.st.banding * 0.35) {
-            return *g.pick(&[self.accent, DarkPlate, Gunmetal]);
-        }
-        self.paint
-    }
-    fn crewed(&self) -> bool {
-        matches!(self.sp.role, Role::Capital | Role::Hauler) || (self.sp.role == Role::Gunship && self.sp.length > 20.0)
-    }
-    /// Window rows or a light strip for a hull segment.
-    fn dress(&self, p: Part, i: usize, accent_band: bool) -> Part {
-        let rows = if self.sp.role == Role::Capital { 3 } else { 1 };
-        if self.crewed() && i % 2 == 1 {
-            p.layer(Layer::windows(Vec3::Y).facing(Facing::Side).band(0.3, 0.7).rows(rows).pitch((self.sp.width * 0.04).max(0.35)).glow(2.0).seed(i as f32 * 3.7 + self.sp.length))
-        } else if accent_band {
-            p.layer(Layer::strip(self.lamp, Vec3::Y).facing(Facing::Side).band(0.46, 0.54).pitch((self.sp.length * 0.05).max(0.6)).glow(3.0))
-        } else {
-            p
-        }
-    }
-    fn greeble_kit(&self, salt: u64) -> Greebles {
-        let size = (self.sp.width * 0.07).max(0.12);
-        let density = 10.0 * (0.4 + self.st.greebles) / (size * size);
-        Greebles::new(size, density, self.rng.fork(salt).next_u64().0).axis(Vec3::Z).facing(Facing::Side).band(0.04, 0.96).kit(Kit::Ship(self.paint))
-    }
-}
-
-/// The keel profile: nose taper, mid bulge, tail flare, a hump.
-fn sections(g: &mut Gen, st: &Style, sp: &Spec, n: usize, width: f32) -> Vec<Section> {
-    let len = sp.length;
-    let nose_w = g.range(0.15, 0.55);
-    let nose_len = g.range(0.18, 0.45);
-    let tail_w = g.range(0.55, 1.0);
-    let bulge = g.range(-0.12, 0.3);
-    let hump = g.range(-0.05, 0.14);
-    let flat = st.flat * g.range(0.85, 1.2) * if sp.role == Role::Hauler { 1.3 } else { 1.0 };
-    (0..=n)
+/// A ring of `n` segments around the Z axis at height `y`, station `z`.
+fn hoop(n: usize, r_in: f32, r_out: f32, thick: f32, y: f32, z: f32, mat: Mat) -> Vec<Part> {
+    (0..n)
         .map(|i| {
-            let t = i as f32 / n as f32;
-            let w = width * lerp(nose_w, 1.0, smoothstep(0.0, nose_len, t)) * lerp(1.0, tail_w, smoothstep(0.6, 1.0, t)) * (1.0 + bulge * (t * PI).sin()) * g.range(0.92, 1.08);
-            let h = w * flat * g.range(0.9, 1.1);
-            Section { z: (t - 0.45) * len, w, h, y: hump * width * (t * PI).sin(), x: 0.0 }
+            let a0 = i as f32 / n as f32 * TAU;
+            part(Shape::ring_segment(r_in, r_out, thick, a0, a0 + TAU / n as f32 * 1.01).at_xyz(0.0, y, z), mat)
         })
         .collect()
 }
 
-// ---- bodies ----------------------------------------------------------------------------
-
-/// What a body builder hands on: its parts and the attachment spine.
-struct Body {
-    parts: Vec<Part>,
-    spine: Vec<Section>,
-    span: f32,
+/// A round engine bell opening aft at `at`, with its glow.
+fn nozzle(c: &Ctx, at: Vec3, r: f32) -> (Vec<Part>, Glow) {
+    let sides = if r > 1.2 { 16 } else { 10 };
+    (
+        vec![
+            part(Shape::frustum(sides, r * 0.82, r, r * 1.1).at(at + vec3(0.0, 0.0, r * 0.5)), c.pal.metal).round(r * 0.1),
+            part(Shape::cylinder(sides, r * 0.8, r * 0.08).at(at + vec3(0.0, 0.0, r * 1.02)), c.pal.engine),
+        ],
+        glow(Engine, at + vec3(0.0, 0.0, r * 1.4), c.pal.engine_color, r * 3.4),
+    )
 }
 
-/// Lofted segments along a keel, with a small seam between them.
-fn lofted(c: &Ctx, g: &mut Gen, sections: &[Section], prof: Profile) -> Vec<Part> {
-    let n = sections.len() - 1;
-    let band = g.int(1, (n as i32 - 2).max(1)) as usize;
-    sections
-        .windows(2)
-        .enumerate()
-        .map(|(i, s)| {
-            let gap = (s[1].z - s[0].z) * 0.02;
-            let a = Section { z: s[0].z + gap, ..s[0] };
-            let b = Section { z: s[1].z - gap, ..s[1] };
-            let mat = if i == band && g.chance(0.6) { c.accent } else { c.plate(g, i, n) };
-            let p = part(loft(&a, &b, prof), mat);
-            // Organic hulls are moulded: soft normals across the facets.
-            let p = if c.st.organic { p.soft() } else { p };
-            c.dress(p, i, i == band)
-        })
-        .collect()
+/// A letterbox exhaust `w` wide and `h` tall.
+fn slot(c: &Ctx, at: Vec3, w: f32, h: f32) -> (Vec<Part>, Vec<Glow>) {
+    (
+        vec![
+            part(Shape::chamfered(w * 1.08, h * 1.3, h * 1.6, h * 0.3).at(at + vec3(0.0, 0.0, h * 0.5)), c.pal.metal),
+            part(Shape::cuboid(w, h, h * 0.1).at(at + vec3(0.0, 0.0, h * 1.32)), c.pal.engine),
+        ],
+        [-0.3, 0.3].map(|k| glow(Engine, at + vec3(w * k, 0.0, h * 1.8), c.pal.engine_color, h * 2.6)).to_vec(),
+    )
 }
 
-fn body_spine(c: &Ctx, g: &mut Gen) -> Body {
-    let spine = sections(g, &c.st, &c.sp, c.sp.sections, c.sp.width);
-    let parts = greeble_all(lofted(c, g, &spine, c.st.profile), c.greeble_kit(11));
-    Body { span: c.sp.width * 0.5, parts, spine }
+/// How a school mounts its guns.
+#[derive(Clone, Copy, PartialEq)]
+enum Gun {
+    /// A low dome with twin barrels.
+    Dome,
+    /// A slab-sided box.
+    Box,
+    /// A faceted wedge housing.
+    Wedge,
+    /// A smooth blister with a single long barrel.
+    Blister,
 }
 
-/// Twin hulls joined by a deck.
-fn body_twin(c: &Ctx, g: &mut Gen) -> Body {
-    let w = c.sp.width;
-    let hull_w = w * g.range(0.38, 0.5);
-    let gap = w * g.range(0.35, 0.6);
-    let x = (hull_w + gap) * 0.5;
-    let base = sections(g, &c.st, &c.sp, c.sp.sections, hull_w);
-    let left: Vec<Section> = base.iter().map(|s| Section { x, ..*s }).collect();
-    let mut parts = lofted(c, g, &left, c.st.profile);
-    let mirrored: Vec<Part> = parts.iter().cloned().map(Part::mirror_x).collect();
-    parts.extend(mirrored);
-    // The deck: a flat slab spanning the gap over the middle of the hulls.
-    let (a, b) = (base[base.len() / 4], base[base.len() * 3 / 4]);
-    let deck_h = a.h.min(b.h) * g.range(0.25, 0.45);
-    let y = (a.y + b.y) * 0.5 + if g.chance(0.5) { a.h * 0.25 } else { 0.0 };
-    parts.push(part(Shape::chamfered(gap + hull_w * 0.6, deck_h, (b.z - a.z) * g.range(0.7, 1.0), deck_h * 0.3).at_xyz(0.0, y, (a.z + b.z) * 0.5), c.paint));
-    // A central pod forward, or not.
-    if g.chance(0.6) {
-        let s = base[1];
-        let l = c.sp.length * g.range(0.3, 0.45);
-        parts.push(part(Shape::capsule(24, gap * 0.35, l).at_xyz(0.0, y, s.z + l * 0.3), c.accent).smooth());
-    }
-    let parts = greeble_all(parts, c.greeble_kit(12));
-    let spine = base.iter().map(|s| Section { w: s.w * 0.6 + gap, ..*s }).collect();
-    Body { parts, spine, span: x + hull_w * 0.5 }
-}
-
-/// A core threaded through a ring (or two), on spokes.
-fn body_ring(c: &Ctx, g: &mut Gen) -> Body {
-    let core_w = c.sp.width * g.range(0.5, 0.7);
-    let spine = sections(g, &c.st, &c.sp, c.sp.sections, core_w);
-    let mut parts = lofted(c, g, &spine, c.st.profile);
-    let rings = if c.sp.role == Role::Capital && g.chance(0.5) { 2 } else { 1 };
-    let mut span: f32 = core_w * 0.5;
-    for k in 0..rings {
-        let t = if rings == 1 { g.range(0.45, 0.65) } else { 0.35 + 0.35 * k as f32 };
-        let s = spine[((spine.len() - 1) as f32 * t) as usize];
-        let r_out = c.sp.width * g.range(0.9, 1.2);
-        let r_in = r_out - c.sp.width * g.range(0.12, 0.22);
-        let thick = c.sp.length * g.range(0.05, 0.1);
-        let segs = *g.pick(&[8usize, 10, 12, 16]);
-        let mat = if g.chance(0.5) { c.metal } else { c.accent };
-        let windows = c.crewed();
-        for i in 0..segs {
-            let a0 = i as f32 / segs as f32 * TAU;
-            let a1 = (i as f32 + 0.94) / segs as f32 * TAU;
-            let p = part(Shape::ring_segment(r_in, r_out, thick, a0, a1).at_xyz(0.0, s.y, s.z), mat);
-            parts.push(if windows { p.layer(Layer::windows(Vec3::Z).around(vec3(0.0, s.y, s.z)).facing(Facing::Out).band(0.2, 0.8).rows(2).pitch(0.6).seed(i as f32)) } else { p });
-        }
-        let spokes = *g.pick(&[2usize, 3, 4]);
-        for i in 0..spokes {
-            let a = i as f32 / spokes as f32 * TAU + FRAC_PI_2;
-            let d = vec3(a.cos(), a.sin(), 0.0);
-            parts.push(part(beam(vec3(0.0, s.y, s.z) + d * s.w * 0.3, vec3(0.0, s.y, s.z) + d * r_in, thick * 0.18), DarkPlate).sharp());
-        }
-        span = span.max(r_out);
-    }
-    Body { parts: greeble_all(parts, c.greeble_kit(13)), spine, span }
-}
-
-/// A flat arrowhead with a raised fuselage.
-fn body_delta(c: &Ctx, g: &mut Gen) -> Body {
-    let fuse_w = c.sp.width * g.range(0.45, 0.6);
-    let spine = sections(g, &c.st, &c.sp, c.sp.sections, fuse_w);
-    let mut parts = lofted(c, g, &spine, c.st.profile);
-    let span = c.sp.width * g.range(1.0, 1.5);
-    let thick = spine[spine.len() / 2].h * g.range(0.18, 0.3);
-    let (nose, tail) = (spine[1].z, spine[spine.len() - 1].z);
-    let y = spine[spine.len() / 2].y - spine[spine.len() / 2].h * g.range(0.0, 0.3);
-    let notch = g.range(0.0, 0.25) * (tail - nose);
-    let wing = |x: f32| {
-        Shape::from_points([
-            vec3(0.0, y + thick * 0.5, nose),
-            vec3(0.0, y - thick * 0.5, nose),
-            vec3(x, y + thick * 0.15, tail - notch),
-            vec3(x, y - thick * 0.15, tail - notch),
-            vec3(x * 0.85, y + thick * 0.2, tail),
-            vec3(x * 0.85, y - thick * 0.2, tail),
-            vec3(0.0, y + thick * 0.5, tail),
-            vec3(0.0, y - thick * 0.5, tail),
-        ])
+/// A turret sitting at `at` on a surface facing `up` (+1 top, -1 belly).
+fn turret(c: &Ctx, style: Gun, at: Vec3, up: f32, r: f32, barrels: usize) -> Vec<Part> {
+    let base = match style {
+        Gun::Dome => part(Shape::sphere(24, r).scale(vec3(1.0, 0.55, 1.0)).at(at), c.pal.second).smooth(),
+        Gun::Box => part(Shape::chamfered(r * 1.7, r * 0.9, r * 1.9, r * 0.25).at(at + vec3(0.0, up * r * 0.4, 0.0)), c.pal.second),
+        Gun::Wedge => part(Shape::wedge(r * 1.8, r * 0.8, r * 2.2, r * 0.3).at(at + vec3(0.0, up * r * 0.35, 0.0)), c.pal.second).sharp(),
+        Gun::Blister => part(Shape::teardrop(20, r * 0.8, r * 2.4).scale(vec3(1.0, 0.6, 1.0)).at(at), c.pal.hull).smooth(),
     };
-    let mat = if g.chance(0.5) { c.accent } else { c.paint };
-    parts.push(part(wing(span), mat));
-    parts.push(part(wing(span), mat).mirror_x());
-    Body { parts: greeble_all(parts, c.greeble_kit(14)), spine, span }
+    let y = at.y + up * r * if style == Gun::Dome || style == Gun::Blister { 0.25 } else { 0.45 };
+    let len = r * if style == Gun::Blister { 3.2 } else { 2.4 };
+    let barrels = (0..barrels).map(|b| {
+        let x = at.x + (b as f32 - (barrels as f32 - 1.0) * 0.5) * r * 0.5;
+        part(Shape::cylinder(6, r * 0.13, len).at_xyz(x, y, at.z - len * 0.5), c.pal.metal).sharp()
+    });
+    std::iter::once(base).chain(barrels).collect()
 }
 
-/// Stacked blocks and slabs.
-fn body_block(c: &Ctx, g: &mut Gen) -> Body {
-    let spine = sections(g, &c.st, &c.sp, c.sp.sections, c.sp.width);
-    let n = spine.len() - 1;
-    let chamfer = g.range(0.0, 0.25);
+/// A glass canopy whose base is at `at`.
+fn canopy(at: Vec3, w: f32, h: f32, l: f32, faceted: bool) -> Part {
+    let p = part(Shape::teardrop(24, w * 0.5, l).scale(vec3(1.0, h / w * 2.0, 1.0)).at(at), Glass);
+    if faceted { p.sharp() } else { p.smooth() }
+}
+
+/// Red and green running lights at ∓`port.x`, a white strobe aft.
+fn lights(m: Model, port: Vec3, tail: Vec3) -> Model {
+    m.glow(glow(Blink, port, vec3(1.0, 0.2, 0.18), 0.8)).glow(glow(Blink, port * vec3(-1.0, 1.0, 1.0), vec3(0.2, 1.0, 0.4), 0.8)).glow(glow(Blink, tail, vec3(1.0, 0.95, 0.85), 0.6))
+}
+
+/// A row of `n` round nozzles across `width` centred on `at`.
+fn nozzle_row(c: &Ctx, at: Vec3, width: f32, n: usize, r_max: f32) -> (Vec<Part>, Vec<Glow>) {
+    let r = (width / (n as f32 * 2.25)).min(r_max);
     let mut parts = vec![];
+    let mut glows = vec![];
     for i in 0..n {
-        let (a, b) = (spine[i], spine[i + 1]);
-        let w = a.w.max(b.w) * g.range(0.85, 1.05);
-        let h = a.h.max(b.h) * g.range(0.85, 1.1);
-        let l = (b.z - a.z) * g.range(0.82, 0.98);
-        let y = (a.y + b.y) * 0.5 + h * g.range(-0.08, 0.08);
-        let mat = c.plate(g, i, n);
-        let shape = if chamfer > 0.05 { Shape::chamfered(w, h, l, w.min(h) * chamfer) } else { Shape::cuboid(w, h, l) };
-        let shape = if i == 0 { shape.taper(g.range(0.5, 0.85)) } else { shape };
-        parts.push(c.dress(part(shape.at_xyz(0.0, y, (a.z + b.z) * 0.5), mat), i, false));
-        // A second tier on some blocks.
-        if (c.has(Motif::Stacked) || g.chance(0.25)) && i > 0 && i + 1 < n && g.chance(0.6) {
-            let h2 = h * g.range(0.35, 0.6);
-            parts.push(part(Shape::chamfered(w * g.range(0.55, 0.85), h2, l * g.range(0.6, 0.95), h2 * chamfer).at_xyz(0.0, y + h * 0.5 + h2 * 0.5, (a.z + b.z) * 0.5), *g.pick(&[c.paint, c.accent, DarkPlate])));
-        }
+        let x = (i as f32 - (n as f32 - 1.0) * 0.5) * r * 2.25;
+        let (p, gl) = nozzle(c, at + vec3(x, 0.0, 0.0), r);
+        parts.extend(p);
+        glows.push(gl);
     }
-    Body { parts: greeble_all(parts, c.greeble_kit(15)), spine, span: c.sp.width * 0.55 }
+    (parts, glows)
 }
 
-/// A thin keel carrying pods.
-fn body_spindle(c: &Ctx, g: &mut Gen) -> Body {
-    let keel_w = c.sp.width * g.range(0.25, 0.38);
-    let spine = sections(g, &c.st, &c.sp, c.sp.sections, keel_w);
-    let sides = *g.pick(&[4, 6, 8]);
-    let mut parts = lofted(c, g, &spine, Profile::Ngon(sides));
-    let n = g.int(1, 3);
-    let round_pods = g.chance(0.5) || c.st.organic;
-    let mut span: f32 = keel_w;
-    for k in 0..n {
-        let t = 0.3 + 0.45 * k as f32 / n.max(1) as f32 + g.range(-0.05, 0.05);
-        let s = spine[((spine.len() - 1) as f32 * t).round() as usize];
-        let r = c.sp.width * g.range(0.16, 0.26);
-        let l = c.sp.length * g.range(0.16, 0.28);
-        let x = s.w * 0.5 + r * g.range(1.1, 1.6);
-        let pod = if round_pods { Shape::capsule(24, r, l) } else { Shape::chamfered(r * 2.0, r * 2.0, l, r * 0.4) };
-        let mat = *g.pick(&[c.paint, c.accent, c.metal]);
-        let pod = part(pod.at_xyz(x, s.y, s.z), mat);
-        let pod = if round_pods { pod.smooth() } else { pod };
-        let arm = part(beam(vec3(s.w * 0.3, s.y, s.z), vec3(x, s.y, s.z), r * 0.25), DarkPlate).sharp();
-        let both = c.pair(g, pod).into_iter().chain(c.pair(g, arm));
-        parts.extend(both);
-        // Sometimes a dorsal pod too.
-        if g.chance(0.35) {
-            parts.push(part(Shape::chamfered(r * 1.6, r * 1.2, l * 0.8, r * 0.3).at_xyz(0.0, s.top() + r * 0.7, s.z), mat));
-        }
-        span = span.max(x + r);
+fn engine_count(c: &Ctx) -> usize {
+    match c.role {
+        Role::Fighter => 2,
+        Role::Courier => 1 + (c.h[3] > 0.5) as usize,
+        Role::Gunship => 2 + c.tier.min(1) as usize,
+        Role::Hauler | Role::Miner => 2,
+        Role::Capital => 3 + c.tier as usize,
     }
-    Body { parts: greeble_all(parts, c.greeble_kit(16)), spine, span }
 }
 
-/// A saucer with a stern.
-fn body_disc(c: &Ctx, g: &mut Gen) -> Body {
-    let r = c.sp.length * g.range(0.36, 0.46);
-    let t = r * g.range(0.18, 0.3);
-    let zc = -c.sp.length * 0.08;
-    let sides = if c.st.organic || matches!(c.st.profile, Profile::Squircle(_)) { 32 } else { *g.pick(&[6usize, 8, 12, 24]) };
-    let mut parts = vec![part(Shape::lens(sides, r, t).at_xyz(0.0, 0.0, zc), c.paint).layer(Layer::strip(c.lamp, Vec3::Y).facing(Facing::Side).band(0.42, 0.58).pitch(1.0).glow(3.0))];
-    // A second, smaller disc stacked on top or a dome.
-    if g.chance(0.5) {
-        parts.push(part(Shape::lens(sides, r * 0.6, t * 0.9).at_xyz(0.0, t * 0.45, zc), c.accent));
+fn with_glows(m: Model, gs: impl IntoIterator<Item = Glow>) -> Model {
+    gs.into_iter().fold(m, Model::glow)
+}
+
+fn mirror(g: Glow) -> Glow {
+    Glow { pos: g.pos * vec3(-1.0, 1.0, 1.0), ..g }
+}
+
+// ---- Wedge -----------------------------------------------------------------------------
+
+/// Angular arrowheads: one great faceted wedge, a stepped superstructure on
+/// the stern deck, a row of engines across the transom.
+fn wedge(c: &Ctx, g: &mut Gen) -> Model {
+    let l = c.len;
+    let role = c.role;
+    let w = l * match role {
+        Role::Fighter => 0.66,
+        Role::Courier => 0.46,
+        Role::Hauler => 0.44,
+        Role::Miner => 0.52,
+        Role::Gunship => 0.56,
+        Role::Capital => 0.52,
+    } * c.knob(g, 7, 0.88, 1.12)
+        * if c.has(Motif::Sleek) { 0.85 } else { 1.0 };
+    let hw = w * 0.5;
+    let h = w * c.knob(g, 7, 0.26, 0.36) * if c.has(Motif::Monolith) || c.has(Motif::Armoured) { 1.25 } else { 1.0 };
+    let z0 = -l * 0.5;
+    let z1 = if role == Role::Hauler { z0 + l * 0.42 } else { l * 0.5 - l * 0.1 };
+    let nose = hw * c.knob(g, 0, 0.02, 0.22);
+    let double = c.h[1] > 0.55 && !c.small();
+    let bot = -h * 0.3;
+    let (top_n, top_s, ridge) = (bot + h * 0.2, h * 0.5, h * 0.14);
+    let mut pts = vec![vec3(0.0, top_n + ridge * 0.4, z0), vec3(0.0, top_s + ridge, z1)];
+    for sx in [-1.0, 1.0] {
+        pts.extend([
+            vec3(sx * nose, bot + h * 0.04, z0),
+            vec3(sx * nose, top_n, z0),
+            vec3(sx * hw, bot + (top_s - bot) * 0.35, z1),
+            vec3(sx * hw * 0.8, top_s, z1),
+            vec3(sx * hw * 0.88, bot, z1),
+        ]);
+    }
+    if double {
+        pts.extend([vec3(0.0, bot - h * 0.32, z1 - l * 0.08), vec3(0.0, bot - h * 0.02, z0 + l * 0.05)]);
+    }
+    let stripe = match c.pick(4, 3) {
+        0 => None,
+        1 => Some(Layer::paint(Vec3::Z).band(0.0, 0.09)),
+        _ => Some(Layer::paint(Vec3::Y).facing(Facing::Side).band(0.3, 0.5).rows(1 + (c.h[2] > 0.5) as u32)),
+    };
+    let hull = part(Shape::from_points(pts), c.pal.hull);
+    let hull = match stripe {
+        Some(s) => hull.layer(s),
+        None => hull,
+    };
+    let solids = Solid::of_parts(std::slice::from_ref(&hull));
+    let mut body = c.greebles(vec![hull], 11, 0.5);
+    let deck = |x: f32, z: f32| cast(&solids, vec3(x, bot + h * 0.05, z), Vec3::Y);
+    let side = |y: f32, z: f32| cast(&solids, vec3(0.0, y, z), Vec3::X);
+
+    // Superstructure: stepped tiers on the stern deck.
+    let tiers = match role {
+        Role::Capital => 2 + c.pick(2, 3),
+        Role::Gunship => 1 + (c.h[2] > 0.4) as usize,
+        Role::Hauler | Role::Miner => 1,
+        _ => 0,
+    } + c.has(Motif::Stacked) as usize;
+    let mut top = deck(0.0, z1 - l * 0.12);
+    let mut tw = w * 0.42;
+    let mut tl = (z1 - z0) * 0.32;
+    let mut zc = z1 - tl * 0.55;
+    for i in 0..tiers {
+        let th = h * if i == 0 { 0.3 } else { 0.22 };
+        let base = if i == 0 { deck(0.0, zc - tl * 0.5).y - th * 0.15 } else { top.y };
+        let p = part(Shape::chamfered(tw, th, tl, th * 0.25).taper(0.85).at_xyz(0.0, base + th * 0.5, zc), c.pal.hull);
+        body.push(if c.crewed() { p.layer(c.windows(1 + (i == 0) as u32, 0.25, 0.75, i as f32 * 3.1 + l)) } else { p });
+        top = vec3(0.0, base + th, zc);
+        tw *= 0.72;
+        tl *= 0.72;
+        zc += tl * 0.12;
+    }
+    // A T-bar bridge on the top tier.
+    if tiers > 0 && c.crewed() {
+        let (nw, nh) = (w * 0.06, h * 0.28);
+        body.push(part(Shape::cuboid(nw, nh, tl * 0.4).at_xyz(0.0, top.y + nh * 0.5, top.z), c.pal.second));
+        body.push(part(Shape::chamfered(tw * 1.5, h * 0.12, tl * 0.45, h * 0.03).at_xyz(0.0, top.y + nh + h * 0.04, top.z - tl * 0.05), c.pal.hull).layer(c.windows(1, 0.3, 0.7, 7.0)));
+        if c.h[5] > 0.5 {
+            body.extend([-1.0, 1.0].map(|s| part(Shape::sphere(24, h * 0.07).at_xyz(s * tw * 0.6, top.y + nh + h * 0.16, top.z), c.pal.second).smooth()));
+        }
+    }
+    // Small craft: a cockpit up front instead.
+    if c.small() || role == Role::Miner {
+        let at = deck(0.0, z0 + (z1 - z0) * 0.32);
+        body.push(canopy(at - Vec3::Y * h * 0.05, w * 0.2, h * 0.32, (z1 - z0) * 0.28, true));
+    }
+
+    // Transom: an engine block in the structural material, then the bells.
+    let ez = if role == Role::Hauler { l * 0.5 - l * 0.08 } else { z1 };
+    let (bw, bh) = (w * 0.7, (top_s - bot) * 0.62);
+    let ey = bot + (top_s - bot) * 0.4;
+    body.push(part(Shape::chamfered(bw, bh, l * 0.06, bh * 0.2).at_xyz(0.0, ey, ez + l * 0.025), c.pal.second));
+    let (eng, mut glows) = if c.h[3] > 0.7 && !c.small() { slot(c, vec3(0.0, ey, ez + l * 0.05), bw * 0.8, bh * 0.28) } else { nozzle_row(c, vec3(0.0, ey, ez + l * 0.05), bw * 0.95, engine_count(c), bh * 0.42) };
+    body.extend(eng);
+
+    // Freighters: a cargo keel behind the bow, containers clamped either side.
+    if role == Role::Hauler {
+        let (k0, k1) = (z1 - l * 0.02, ez);
+        let kh = (top_s - bot) * 0.55;
+        body.push(part(Shape::cuboid(w * 0.3, kh, k1 - k0).at_xyz(0.0, ey, (k0 + k1) * 0.5), c.pal.second));
+        let n = 3 + c.tier as usize;
+        let cl = (k1 - k0) / n as f32;
+        for i in 0..n {
+            let z = k0 + cl * (i as f32 + 0.5);
+            let crate_ = |x: f32| part(Shape::chamfered(w * 0.34, kh * 1.25, cl * 0.9, kh * 0.08).at_xyz(x, ey, z), if i % 3 == 1 { c.pal.trim } else { c.pal.hull }).layer(Layer::paint(Vec3::Y).facing(Facing::Side).band(0.75, 0.9));
+            body.extend([crate_(-w * 0.34), crate_(w * 0.34)]);
+        }
+    }
+    // Miners: a drill turret under the chin and hoppers on the flanks.
+    if role == Role::Miner {
+        let at = vec3(0.0, bot - h * 0.05, z0 + (z1 - z0) * 0.25);
+        body.push(part(Shape::sphere(20, h * 0.3).scale(vec3(1.0, 0.7, 1.0)).at(at), c.pal.second).smooth());
+        body.push(part(Shape::cone(8, h * 0.16, l * 0.2).at(at + vec3(0.0, -h * 0.05, -l * 0.12)), c.pal.metal).sharp());
+        let s = side(ey, z1 - l * 0.2);
+        body.extend([-1.0, 1.0].map(|k| part(Shape::chamfered(w * 0.16, h * 0.55, l * 0.3, h * 0.06).at_xyz(k * (s.x + w * 0.06), bot + h * 0.2, z1 - l * 0.22), Hazard)));
+        glows.push(glow(Steady, at + vec3(0.0, -h * 0.05, -l * 0.23), vec3(1.0, 0.8, 0.45), 1.2));
+    }
+
+    // Weapons along the deck shoulders, belly turrets on double hulls.
+    let mut m = Model::new().with_all(body);
+    if c.small() {
+        let s = side(bot + h * 0.1, z0 + (z1 - z0) * 0.55);
+        let gun = |k: f32| part(Shape::cylinder(6, h * 0.06, l * 0.3).at_xyz(k * s.x * 0.7, bot + h * 0.02, z0 + (z1 - z0) * 0.35), c.pal.metal).sharp();
+        m = m.with_all([gun(-1.0), gun(1.0)]);
     } else {
-        parts.push(part(Shape::sphere(40, r * 0.32).scale(vec3(1.0, 0.45, 1.0)).at_xyz(0.0, t * 0.35, zc), Glass).smooth());
-    }
-    // Stern: a short keel behind the disc carrying the engines.
-    let stern_w = r * g.range(0.35, 0.55);
-    let n = 3;
-    let spine: Vec<Section> = (0..=n)
-        .map(|i| {
-            let k = i as f32 / n as f32;
-            let z = lerp(zc - r * 0.6, zc + r + c.sp.length * 0.12, k);
-            let w = if k < 0.6 { lerp(r * 1.4, stern_w, k / 0.6) } else { stern_w };
-            Section { z, w, h: t * 1.2, y: 0.0, x: 0.0 }
-        })
-        .collect();
-    let stern = [Section { w: stern_w * 0.9, ..spine[1] }, spine[2], spine[3]];
-    parts.extend(lofted(c, g, &stern, c.st.profile));
-    Body { parts: greeble_all(parts, c.greeble_kit(17)), spine, span: r }
-}
-
-/// Bulbs strung on a keel.
-fn body_cluster(c: &Ctx, g: &mut Gen) -> Body {
-    let spine = sections(g, &c.st, &c.sp, c.sp.sections, c.sp.width);
-    let n = spine.len() - 1;
-    let mut parts = vec![];
-    let squash = g.range(0.6, 1.0);
-    for i in 0..n {
-        let (a, b) = (spine[i], spine[i + 1]);
-        let s = Section { z: (a.z + b.z) * 0.5, w: (a.w + b.w) * 0.5, h: (a.h + b.h) * 0.5, y: (a.y + b.y) * 0.5, x: 0.0 };
-        let len = (b.z - a.z) * g.range(0.9, 1.2);
-        let mat = c.plate(g, i, n);
-        let bulb = Shape::sphere(48, 0.5).scale(vec3(s.w, s.h.max(s.w * squash), len)).at_xyz(0.0, s.y, s.z);
-        parts.push(c.dress(part(bulb, mat).smooth(), i, false));
-        if i + 1 < n {
-            parts.push(part(Shape::cylinder(10, s.w * 0.22, len * 0.6).at_xyz(0.0, s.y, b.z), DarkPlate));
+        let pairs = c.guns.div_ceil(2).max(1);
+        for i in 0..pairs {
+            let z = z0 + (z1 - z0) * (0.3 + 0.45 * i as f32 / pairs as f32);
+            let x = (z - z0) / (z1 - z0) * hw * 0.42;
+            m = m.symmetric(turret(c, Gun::Wedge, deck(x, z), 1.0, h * 0.14, 2));
+            if double && i % 2 == 1 {
+                let b = cast(&solids, vec3(x, bot + h * 0.1, z), Vec3::NEG_Y);
+                m = m.symmetric(turret(c, Gun::Wedge, b, -1.0, h * 0.12, 2));
+            }
         }
     }
-    // Satellite bulbs.
-    for _ in 0..g.int(0, 2) {
-        let s = spine[g.int(1, n as i32 - 1) as usize];
-        let r = s.w * g.range(0.25, 0.4);
-        let p = part(Shape::sphere(32, r).at_xyz(s.w * 0.5 + r * 0.6, s.y - s.h * 0.2, s.z), c.accent).smooth();
-        parts.extend(c.pair(g, p));
-    }
-    Body { parts, spine, span: c.sp.width * 0.6 }
-}
-
-// ---- features ----------------------------------------------------------------------------
-
-type Feature = fn(&Ctx, Model) -> Model;
-
-/// Extra plate on the flanks; a broad armoured prow on hammerheads.
-fn armour(c: &Ctx, m: Model) -> Model {
-    let mut g = c.gen(20);
-    let mut m = m;
+    // Motifs: flank armour, a hammer prow, stern fins.
     if c.has(Motif::Armoured) || c.has(Motif::Monolith) {
-        let n = g.int(2, 4);
+        let n = 2 + c.tier as usize;
         let plates: Vec<Part> = (0..n)
             .map(|i| {
-                let s = c.at(0.2 + 0.6 * (i as f32 + 0.5) / n as f32);
-                let (h, l) = (s.h * g.range(0.5, 0.85), c.sp.length * g.range(0.1, 0.18));
-                let th = (s.w * 0.08).max(0.12);
-                part(Shape::chamfered(th, h, l, th * 0.4).taper(0.85).at_xyz(s.w * 0.5 + th * 0.4, s.y, s.z), *g.pick(&[c.paint, Gunmetal, DarkPlate])).sharp()
+                let z = z0 + (z1 - z0) * (0.35 + 0.55 * (i as f32 + 0.5) / n as f32);
+                let s = side(bot + (top_s - bot) * 0.3, z);
+                part(Shape::chamfered(h * 0.08, h * 0.38, (z1 - z0) * 0.5 / n as f32, h * 0.03).at_xyz(s.x + h * 0.02, bot + (top_s - bot) * 0.28, z), c.pal.second).sharp()
             })
             .collect();
         m = m.symmetric(plates);
     }
     if c.has(Motif::Hammerhead) {
-        let s = c.at(0.08);
-        let w = c.span.max(c.max_w() * 0.6) * g.range(1.6, 2.2);
-        let h = c.at(0.3).h * g.range(0.45, 0.7);
-        let l = c.sp.length * g.range(0.1, 0.16);
-        m = m.with(part(Shape::chamfered(w, h, l, h * 0.35).at_xyz(0.0, s.y, s.z), *g.pick(&[c.paint, c.accent, Gunmetal])).layer(Layer::overlay(Hazard, Vec3::Z).band(0.0, 0.15).facing(Facing::Toward(Vec3::NEG_Z))));
-        m = m.glows_symmetric([glow(Blink, vec3(w * 0.5, s.y, s.z), vec3(1.0, 0.3, 0.2), 0.9)]);
+        let at = vec3(0.0, bot + h * 0.12, z0 + l * 0.05);
+        m = m.with(part(Shape::chamfered(w * 0.75, h * 0.32, l * 0.08, h * 0.08).at(at), c.pal.second).layer(Layer::overlay(Hazard, Vec3::Z).band(0.0, 0.2).facing(Facing::Toward(Vec3::NEG_Z))));
     }
-    m
-}
-
-/// Cockpit canopy for small craft; a stepped bridge tower for large ones.
-fn bridge(c: &Ctx, m: Model) -> Model {
-    let mut g = c.gen(2);
-    match c.sp.role {
-        Role::Capital | Role::Gunship | Role::Hauler => {
-            let t = g.range(0.55, 0.8);
-            let s = c.at(t);
-            let (w, h, l) = (s.w * g.range(0.3, 0.5), s.h * g.range(0.35, 0.6), (c.sp.length * 0.14).max(2.0));
-            let base = s.top() - h * 0.1;
-            let tower = match g.int(0, 2) {
-                0 => Shape::cuboid(w, h, l).taper(0.7),
-                1 => Shape::chamfered(w, h, l, w * 0.25).taper(0.8),
-                _ => Shape::loft(&Shape::superellipse(10, w * 0.5, h * 0.5, 3.0), l, 0.75),
-            };
-            m.with(part(tower.at_xyz(0.0, base + h * 0.5, s.z), c.paint))
-                .with(part(Shape::cuboid(w * 1.15, h * 0.35, l * 0.5).taper(0.8).at_xyz(0.0, base + h * 1.1, s.z - l * 0.15), Windows))
-                .with(part(Shape::cuboid(w * 0.9, h * 0.22, l * 0.25).at_xyz(0.0, base + h * 1.1, s.z - l * 0.45), Glass))
-                .with(part(Shape::cylinder(6, 0.08 * w, h * 1.4).rot_x(-FRAC_PI_2).at_xyz(0.0, base + h * 1.8, s.z + l * 0.2), Chrome).sharp())
-        }
-        _ => {
-            let t = g.range(0.12, 0.32);
-            let s = c.at(t);
-            let w = s.w * g.range(0.4, 0.62);
-            let l = c.sp.length * g.range(0.18, 0.3);
-            let canopy = match g.int(0, 2) {
-                0 => Shape::sphere(40, 1.0).scale(vec3(w * 0.5, s.h * 0.35, l * 0.5)),
-                1 => Shape::teardrop(32, w * 0.45, l).scale(vec3(1.0, s.h * 0.7 / w, 1.0)),
-                _ => Shape::gem(6, w * 0.5, l, 0.35).scale(vec3(1.0, 0.6, 1.0)),
-            };
-            let p = part(canopy.at_xyz(0.0, s.top() - s.h * 0.1, s.z), Glass);
-            m.with(if c.has(Motif::Crystal) { p.sharp() } else { p.smooth() })
-        }
-    }
-}
-
-/// A wing pair: swept slabs, delta blades or a biplane stack, with tip pods,
-/// fins or guns.
-fn wings(c: &Ctx, m: Model) -> Model {
-    let mut g = c.gen(3);
-    let want = match c.sp.role {
-        Role::Fighter => 0.35 + c.st.wings,
-        Role::Courier | Role::Gunship => c.st.wings,
-        Role::Miner => c.st.wings * 0.3,
-        _ => c.st.wings * 0.15,
-    };
-    if !g.chance(want) || c.d.form == Form::Delta || c.d.form == Form::Disc {
-        return m;
-    }
-    let s = c.at(g.range(0.45, 0.7));
-    let span = c.sp.width * g.range(0.9, 1.8);
-    let chord = c.sp.length * g.range(0.22, 0.4);
-    let taper = g.range(0.2, 0.7);
-    let sweep = c.st.sweep * span;
-    let dihedral = g.range(-0.25, 0.25) * span;
-    let thick = (s.h * 0.16).max(0.12);
-    let (x0, y0, z0) = (s.w * 0.35, s.y - s.h * g.range(0.0, 0.3), s.z - chord * 0.4);
-    let tip = vec3(x0 + span, y0 + dihedral, z0 + sweep);
-    let wing = |yo: f32, k: f32| {
-        Shape::from_points([
-            vec3(x0, y0 + yo - thick, z0),
-            vec3(x0, y0 + yo + thick, z0),
-            vec3(x0, y0 + yo - thick, z0 + chord),
-            vec3(x0, y0 + yo + thick, z0 + chord),
-            tip * vec3(k, 1.0, 1.0) + vec3(0.0, yo - thick * 0.4, 0.0),
-            tip * vec3(k, 1.0, 1.0) + vec3(0.0, yo + thick * 0.4, 0.0),
-            tip * vec3(k, 1.0, 1.0) + vec3(0.0, yo - thick * 0.4, chord * taper),
-            tip * vec3(k, 1.0, 1.0) + vec3(0.0, yo + thick * 0.4, chord * taper),
-        ])
-    };
-    let mat = if g.chance(0.5) { c.accent } else { c.paint };
-    let mut parts = vec![part(wing(0.0, 1.0), mat)];
-    let biplane = g.chance(0.2);
-    if biplane {
-        parts.push(part(wing(s.h * 0.7, 0.8), mat));
-        parts.push(part(beam(tip * vec3(0.8, 1.0, 1.0) + vec3(0.0, 0.0, chord * taper * 0.5), tip * vec3(0.8, 1.0, 1.0) + vec3(0.0, s.h * 0.7, chord * taper * 0.5), thick * 0.5), DarkPlate).sharp());
-    }
-    let tip_c = tip + vec3(0.0, 0.0, chord * taper * 0.5);
-    match g.int(0, 3) {
-        0 => parts.push(part(Shape::cylinder(6, thick * 1.1, chord * taper * 1.6).at(tip_c - vec3(0.0, 0.0, chord * 0.3)), c.metal)),
-        1 => parts.push(part(Shape::cuboid(thick * 0.8, span * 0.35, chord * taper).taper(0.5).at(tip_c + vec3(0.0, span * 0.15, 0.0)), c.paint)),
-        2 => parts.push(part(Shape::capsule(16, thick * 1.6, chord * taper * 1.5).at(tip_c), c.accent).smooth()),
-        _ => parts.push(part(Shape::frustum(8, thick * 1.4, thick * 2.0, chord * taper * 1.4).at(tip_c), DarkPlate)),
-    }
-    m.symmetric(parts).glows_symmetric([glow(Blink, tip_c + vec3(0.3, 0.0, 0.0), vec3(1.0, 0.25, 0.2), 0.9)])
-}
-
-/// Engine nacelles on struts beside the hull.
-fn nacelles(c: &Ctx, m: Model) -> Model {
-    let mut g = c.gen(4);
-    if !g.chance(c.st.nacelles * if c.sp.role == Role::Capital { 0.6 } else { 1.0 }) {
-        return m;
-    }
-    let pairs = if c.has(Motif::Podded) && c.sp.length > 18.0 && g.chance(0.5) { 2 } else { 1 };
-    let style = g.int(0, 2);
-    let mut m = m;
-    for k in 0..pairs {
-        let s = c.at(g.range(0.55, 0.8));
-        let r = c.sp.width * g.range(0.13, 0.21);
-        let len = c.sp.length * g.range(0.3, 0.5);
-        let x = c.span.max(s.w * 0.5) + r * g.range(1.0, 1.8);
-        let y = s.y + s.h * if pairs == 2 { if k == 0 { 0.45 } else { -0.45 } } else { g.range(-0.3, 0.3) };
-        let z = s.z + len * 0.1;
-        let sides = if matches!(c.st.profile, Profile::Ngon(n) if n < 6) { 6 } else { 12 };
-        let pod = match style {
-            0 => part(Shape::frustum(sides, r * 0.7, r, len).at_xyz(x, y, z), c.paint).round(r * 0.4),
-            1 => part(Shape::capsule(24, r, len).at_xyz(x, y, z), c.paint).smooth(),
-            _ => part(Shape::chamfered(r * 2.0, r * 1.6, len, r * 0.5).taper(0.7).at_xyz(x, y, z), c.paint),
+    if c.has(Motif::Winged) || role == Role::Fighter {
+        let fin = |k: f32| {
+            let a = vec3(k * hw * 0.78, top_s * 0.6, z1 - l * 0.18);
+            let b = vec3(k * hw * 0.82, top_s * 0.6, z1);
+            part(blade(a, b, a + vec3(k * w * 0.1, h * 0.55, l * 0.12), b + vec3(k * w * 0.1, h * 0.55, l * 0.02), h * 0.04), c.pal.hull).layer(Layer::paint(Vec3::Y).band(0.75, 1.0))
         };
-        let cap = part(Shape::cone(sides, r * 0.7, r * 1.2).at_xyz(x, y, z - len * 0.5 - r * 0.6), c.accent);
-        let strut = part(Shape::cuboid((x - s.w * 0.3).max(0.1), r * 0.4, len * 0.35).at_xyz((x + s.w * 0.3) * 0.5, y * 0.5 + s.y * 0.5, z), DarkPlate);
-        let nozzle = part(Shape::frustum(sides, r * 0.85, r * 0.75, r * 0.6).at_xyz(x, y, z + len * 0.5 + r * 0.3), c.metal);
-        let fire = part(Shape::cylinder(sides, r * 0.65, 0.1).at_xyz(x, y, z + len * 0.5 + r * 0.62), c.engine_mat());
-        let mut ps = vec![pod, nozzle, fire, strut];
-        if style != 1 {
-            ps.push(cap);
-        }
-        m = m.symmetric(ps).glows_symmetric([glow(Engine, vec3(x, y, z + len * 0.5 + r * 0.9), c.engine_color(), r * 3.2)]);
+        m = m.with_all([fin(-1.0), fin(1.0)]);
     }
-    m
+    let m = with_glows(m, glows);
+    lights(m, vec3(-hw * 0.95, bot + h * 0.2, z1 - l * 0.02), vec3(0.0, top_s + ridge, z1))
 }
 
-/// The main engines at the tail: round nozzle clusters, slot exhausts or a ring.
-fn engines(c: &Ctx, m: Model) -> Model {
-    let mut g = c.gen(5);
-    let t = c.tail();
-    let block_l = t.w.min(t.h) * g.range(0.35, 0.6);
-    let block = part(Shape::cuboid(t.w * 0.95, t.h * 0.85, block_l).taper(1.1).at_xyz(0.0, t.y, t.z + block_l * 0.4), *g.pick(&[DarkPlate, Gunmetal, c.metal]));
-    let ez = t.z + block_l * 0.9;
-    let kind = if c.d.form == Form::Ring || c.d.form == Form::Disc { g.int(0, 2) } else { g.int(0, 3).min(1) + if g.chance(0.25) { 1 } else { 0 } };
-    match kind {
-        // Slot exhausts: wide letterbox nozzles.
-        1 => {
-            let rows = if t.h > t.w * 0.6 { 2 } else { 1 };
-            let (sw, sh) = (t.w * 0.6, (t.h * 0.45 / rows as f32 * 0.6).min(t.w * 0.12));
-            let mut m = m.with(block);
-            for r in 0..rows {
-                let y = t.y + (r as f32 - (rows as f32 - 1.0) * 0.5) * t.h * 0.4;
-                m = m
-                    .with(part(Shape::chamfered(sw, sh, block_l * 0.6, sh * 0.3).at_xyz(0.0, y, ez), c.metal))
-                    .with(part(Shape::cuboid(sw * 0.9, sh * 0.7, 0.1).at_xyz(0.0, y, ez + block_l * 0.31), c.engine_mat()))
-                    .glow(glow(Engine, vec3(-sw * 0.25, y, ez + block_l * 0.5), c.engine_color(), sh * 3.0))
-                    .glow(glow(Engine, vec3(sw * 0.25, y, ez + block_l * 0.5), c.engine_color(), sh * 3.0));
-            }
-            m
-        }
-        // A ring exhaust.
-        2 => {
-            let r = t.w.min(t.h) * 0.45;
-            let segs = 12;
-            let ring: Vec<Part> = (0..segs)
-                .map(|i| {
-                    let a0 = i as f32 / segs as f32 * TAU;
-                    part(Shape::ring_segment(r * 0.7, r, block_l * 0.5, a0, a0 + TAU / segs as f32 * 1.02).at_xyz(0.0, t.y, ez), c.metal)
-                })
-                .collect();
-            m.with(block).with_all(ring).with(part(Shape::cylinder(16, r * 0.72, 0.1).at_xyz(0.0, t.y, ez + block_l * 0.2), c.engine_mat())).glow(glow(Engine, vec3(0.0, t.y, ez + block_l * 0.4), c.engine_color(), r * 3.5))
-        }
-        // Round nozzle clusters.
-        _ => {
-            let n = match c.sp.role {
-                Role::Capital => g.int(2, 4),
-                Role::Hauler | Role::Gunship => g.int(1, 3),
-                _ => g.int(1, 2),
-            } as usize;
-            let r = (t.w / (n as f32 * 2.0 + 0.5)).min(t.h * 0.42);
-            let rows: &[f32] = if t.h > 4.5 * r { &[-1.0, 1.0] } else { &[0.0] };
-            let spots: Vec<Vec3> = rows.iter().flat_map(|&row| (0..n).map(move |i| vec3((i as f32 - (n as f32 - 1.0) * 0.5) * r * 2.2, t.y + row * r * 1.1, ez))).collect();
-            let sides = *g.pick(&[8usize, 10, 12]);
-            let flare = g.range(0.75, 1.0);
-            let parts = spots.iter().flat_map(|p| {
-                [
-                    part(Shape::frustum(sides, r * flare, r, r * 1.2).at(*p + vec3(0.0, 0.0, r * 0.3)), c.metal).round(r * 0.15),
-                    part(Shape::cylinder(sides, r * 0.82 * flare, 0.1).at(*p + vec3(0.0, 0.0, r * 0.92)), c.engine_mat()),
-                ]
-            });
-            spots.iter().fold(m.with(block).with_all(parts.collect::<Vec<_>>()), |m, p| m.glow(glow(Engine, *p + vec3(0.0, 0.0, r * 1.3), c.engine_color(), r * 3.5)))
-        }
-    }
-}
+// ---- Lancer ---------------------------------------------------------------------------
 
-/// Vertical and ventral fins.
-fn fins(c: &Ctx, m: Model) -> Model {
-    let mut g = c.gen(6);
-    if !g.chance(c.st.fins) {
-        return m;
-    }
-    let s = c.at(g.range(0.7, 0.9));
-    let hgt = s.h * g.range(0.7, 1.4);
-    let l = c.sp.length * g.range(0.12, 0.25);
-    let rake = g.range(0.2, 0.8);
-    let fin = Shape::cuboid(s.w * 0.08 + 0.1, hgt, l).taper(0.3).shear(vec2(0.0, -rake)).at_xyz(0.0, s.top() + hgt * 0.4, s.z);
-    let fin = part(fin, if g.chance(0.5) { c.accent } else { c.paint });
-    let m = match g.int(0, 2) {
-        0 => m.symmetric([fin.map_shape(|sh| sh.rot_z(-0.35).at_xyz(s.w * 0.3, 0.0, 0.0))]),
-        1 => m.with(fin.clone()).with(fin.map_shape(|sh| sh.scale(vec3(1.0, -0.7, 1.0)).at_xyz(0.0, s.y * 2.0 - s.h * 0.1, 0.0))),
-        _ => m.with(fin),
+/// Needles: a long lathe-turned spine, a collar, cruciform fins and one
+/// great engine bell.
+fn lancer(c: &Ctx, g: &mut Gen) -> Model {
+    let l = c.len;
+    let role = c.role;
+    let rad = l * match role {
+        Role::Fighter | Role::Courier => 0.11,
+        Role::Gunship => 0.1,
+        Role::Hauler | Role::Miner => 0.11,
+        Role::Capital => 0.085,
+    } * c.knob(g, 5, 0.85, 1.15)
+        * if c.has(Motif::Sleek) { 0.85 } else { 1.0 };
+    let prof = match c.pick(6, 3) {
+        0 => Profile::Ngon(6),
+        1 => Profile::Ngon(8),
+        _ => Profile::Squircle(2.2),
     };
-    m.glow(glow(Blink, vec3(0.0, s.top() + hgt * 0.9, s.z + l * 0.3), vec3(1.0, 0.95, 0.8), 0.7))
-}
+    let nose = c.knob(g, 0, 0.18, 0.32);
+    // Radius profile nose to tail: a needle, a waist, the reactor, the bell mount.
+    let stations = [(0.0, 0.05), (nose, 0.62), (0.42, 0.72), (0.64, 1.0), (0.84, 0.92), (0.92, 0.7)];
+    let squash = if c.form() == Form::Spindle { 0.85 } else { 1.0 };
+    let secs: Vec<Sec> = stations.iter().map(|&(t, k)| sec(-l * 0.5 + t * l, rad * 2.0 * k, rad * 2.0 * k * squash, 0.0)).collect();
+    let band = c.pick(4, 3);
+    let crewed = c.crewed();
+    let soft = matches!(prof, Profile::Squircle(_));
+    let mut body = chain(&secs, prof, 0.0, c.pal.hull, |i, p| {
+        let p = if soft { p.soft() } else { p };
+        match (i, band) {
+            (1, 1) => p.layer(Layer::paint(Vec3::Z).band(0.15, 0.45).rows(2)),
+            (0, 2) => p.layer(Layer::paint(Vec3::Z).band(0.75, 1.0)),
+            (2, _) if crewed => p.layer(c.windows(2, 0.3, 0.7, 2.0)),
+            (3, _) => p.layer(Layer::paint(Vec3::Y).facing(Facing::Side).band(0.46, 0.54)),
+            _ => p,
+        }
+    });
+    let solids = Solid::of_parts(&body);
+    let mid = along(&secs, 0.55);
 
-/// Forward-raked spikes and a dorsal ridge of blades.
-fn spikes(c: &Ctx, m: Model) -> Model {
-    let mut g = c.gen(21);
-    if !g.chance(c.st.spikes) {
-        return m;
-    }
-    let k = g.int(1, 3);
-    let flank: Vec<Part> = (0..k)
-        .map(|i| {
-            let s = c.at(0.2 + 0.2 * i as f32 + g.range(0.0, 0.1));
-            let l = c.sp.length * g.range(0.15, 0.3);
-            part(Shape::cone(4, s.h * 0.15 + 0.1, l).rot_y(g.range(0.2, 0.6)).at_xyz(s.w * 0.45, s.y + s.h * g.range(-0.3, 0.3), s.z), c.accent).sharp()
-        })
-        .collect();
-    let mut m = m.symmetric(flank);
-    if g.chance(0.6) {
-        let n = g.int(3, 6);
-        let ridge: Vec<Part> = (0..n)
-            .map(|i| {
-                let s = c.at(0.25 + 0.55 * i as f32 / n as f32);
-                let h = s.h * g.range(0.35, 0.6) * (1.0 - 0.3 * i as f32 / n as f32);
-                part(Shape::gem(3, s.w * 0.08 + 0.08, h * 2.0, 0.5).rot_x(-FRAC_PI_2 + 0.6).at_xyz(0.0, s.top() + h * 0.35, s.z), *g.pick(&[c.accent, c.metal, DarkPlate])).sharp()
-            })
-            .collect();
-        m = m.with_all(ridge);
-    }
-    m
-}
-
-/// Field hoops around the hull.
-fn hoops(c: &Ctx, m: Model) -> Model {
-    let mut g = c.gen(22);
-    if !c.has(Motif::Ringed) || c.d.form == Form::Ring {
-        return m;
-    }
-    let n = g.int(1, 3);
-    let segs = 12;
-    let mat = *g.pick(&[c.metal, Brass, Copper, c.accent]);
-    let parts: Vec<Part> = (0..n)
-        .flat_map(|i| {
-            let s = c.at(0.3 + 0.4 * (i as f32 + 0.5) / n as f32);
-            let r_out = s.w.max(s.h) * g.range(0.62, 0.75);
-            let r_in = r_out * 0.86;
-            let th = c.sp.length * 0.025 + 0.05;
-            (0..segs).map(move |j| {
-                let a0 = j as f32 / segs as f32 * TAU;
-                part(Shape::ring_segment(r_in, r_out, th, a0, a0 + TAU / segs as f32 * 1.01).at_xyz(0.0, s.y, s.z), mat)
-            })
-        })
-        .collect();
-    m.with_all(parts)
-}
-
-/// Spherical tanks.
-fn bulbs(c: &Ctx, m: Model) -> Model {
-    let mut g = c.gen(23);
-    if !c.has(Motif::Bulbous) || c.d.form == Form::Cluster {
-        return m;
-    }
-    let n = g.int(1, 3);
-    let tanks: Vec<Part> = (0..n)
-        .map(|i| {
-            let s = c.at(0.35 + 0.4 * i as f32 / n.max(1) as f32);
-            let r = s.w * g.range(0.3, 0.45);
-            part(Shape::sphere(36, r).at_xyz(s.w * 0.45 + r * 0.4, s.y - s.h * 0.15, s.z), *g.pick(&[c.accent, Copper, Hazard, c.metal])).smooth()
-        })
-        .collect();
-    let ventral = g.chance(0.5);
-    let m = m.symmetric(tanks);
-    if ventral {
-        let s = c.at(0.5);
-        m.with(part(Shape::sphere(40, s.w * 0.4).scale(vec3(1.0, 0.7, 1.6)).at_xyz(0.0, s.bottom(), s.z), c.paint).smooth())
+    // The collar: a flange or a hoop of segments.
+    let collar_z = -l * 0.5 + l * 0.6;
+    let cr = rad * 1.25;
+    if c.h[2] < 0.5 {
+        body.push(part(Shape::frustum(16, cr * 0.9, cr, l * 0.035).at_xyz(0.0, 0.0, collar_z), c.pal.second).round(cr * 0.05));
     } else {
-        m
+        body.extend(hoop(12, rad * 1.05, cr * 1.05, l * 0.03, 0.0, collar_z, c.pal.second));
     }
-}
-
-/// Glowing crystal growths: lattice reactors.
-fn crystals(c: &Ctx, m: Model) -> Model {
-    let mut g = c.gen(24);
-    if !c.has(Motif::Crystal) {
-        return m;
+    // The bell and its boosters.
+    let tail = secs.last().unwrap().z;
+    let (bell, gl) = nozzle(c, vec3(0.0, 0.0, tail), rad * 1.1);
+    body.extend(bell);
+    let mut glows = vec![gl];
+    let boosters = [0usize, 2, 4][c.pick(3, 3)];
+    for i in 0..boosters {
+        let a = i as f32 / boosters as f32 * TAU + PI / 4.0;
+        let at = vec3(a.cos(), a.sin(), 0.0) * rad * 1.35 + Vec3::Z * (tail - l * 0.06);
+        body.push(part(Shape::capsule(12, rad * 0.28, l * 0.16).at(at - Vec3::Z * l * 0.06), c.pal.hull).soft());
+        let (p, gl) = nozzle(c, at + Vec3::Z * l * 0.02, rad * 0.25);
+        body.extend(p);
+        glows.push(gl);
     }
-    let n = g.int(2, 5);
-    let parts: Vec<Part> = (0..n)
-        .map(|_| {
-            let s = c.at(g.range(0.2, 0.85));
-            let l = s.h * g.range(0.6, 1.4);
-            let r = l * g.range(0.12, 0.22);
-            let tilt = g.range(-0.6, 0.6);
-            part(Shape::gem(*g.pick(&[4, 5, 6]), r, l, g.range(0.3, 0.6)).rot_x(-FRAC_PI_2).rot_z(tilt).at_xyz(s.w * g.range(0.0, 0.4), s.top() + l * 0.3, s.z), CrystalRock).sharp()
-        })
-        .collect();
-    let s = c.at(0.5);
-    let m = m.symmetric(parts);
-    m.glow(glow(Steady, vec3(0.0, s.top() + s.h * 0.4, s.z), c.lamp_color, s.h * 1.5))
-}
-
-/// Exposed lattice and strapped-on tanks — the scrapyard look.
-fn struts(c: &Ctx, m: Model) -> Model {
-    let mut g = c.gen(8);
-    if !g.chance(c.st.struts) {
-        return m;
+    // Fins: three or four swept blades, tipped in trim.
+    let fins = if c.h[1] < 0.5 { 3 } else { 4 };
+    let sweep = c.knob(g, 7, 0.05, 0.2) * l;
+    let span = rad * if role == Role::Fighter { 2.6 } else { 1.9 };
+    for i in 0..fins {
+        let a = i as f32 / fins as f32 * TAU + if fins == 4 { PI / 4.0 } else { FRAC_PI_2 };
+        let d = vec3(a.cos(), a.sin(), 0.0);
+        let (za, zb) = (-l * 0.5 + l * 0.66, -l * 0.5 + l * 0.9);
+        let ra = cast(&solids, vec3(0.0, 0.0, za), d) - d * rad * 0.2;
+        let rb = cast(&solids, vec3(0.0, 0.0, zb), d) - d * rad * 0.2;
+        let ta = ra + d * span + Vec3::Z * sweep;
+        let tb = rb + d * span * 0.95 + Vec3::Z * (sweep * 0.4);
+        body.push(part(blade(ra, rb, ta, tb, rad * 0.09), c.pal.hull));
+        body.push(part(blade(ta - d * span * 0.14, tb - d * span * 0.14, ta + d * span * 0.02, tb + d * span * 0.02, rad * 0.05), c.pal.trim));
     }
-    let a = c.at(g.range(0.2, 0.4));
-    let b = c.at(g.range(0.6, 0.85));
-    let x = c.max_w() * g.range(0.55, 0.75);
-    let r = c.sp.width * 0.03 + 0.05;
-    let rail = |y: f32| part(beam(vec3(x, y, a.z), vec3(x, y, b.z), r), Chrome).sharp();
-    let tank_r = c.sp.width * g.range(0.1, 0.16);
-    let tanks: Vec<Part> = (0..g.int(1, 3))
-        .map(|i| part(Shape::cylinder(8, tank_r, (b.z - a.z) * 0.3).at_xyz(x, a.y, lerp(a.z, b.z, 0.2 + 0.3 * i as f32)), *g.pick(&[Hazard, Rust, Plate, c.accent])).round(tank_r * 0.5))
-        .collect();
-    let braces: Vec<Part> = (0..3)
-        .map(|i| {
-            let s = c.at(lerp(0.25, 0.8, i as f32 / 2.0));
-            part(Shape::cuboid(x - s.w * 0.35, r * 2.0, r * 3.0).at_xyz((x + s.w * 0.35) * 0.5, s.y, s.z), DarkPlate).sharp()
-        })
-        .collect();
-    // Cross-bracing between the rails.
-    let diag: Vec<Part> = (0..3)
-        .map(|i| {
-            let z0 = lerp(a.z, b.z, i as f32 / 3.0);
-            let z1 = lerp(a.z, b.z, (i + 1) as f32 / 3.0);
-            part(beam(vec3(x, a.y + tank_r, z0), vec3(x, a.y - tank_r, z1), r * 0.6), DarkPlate).sharp()
-        })
-        .collect();
-    let mut parts = vec![rail(a.y + tank_r), rail(a.y - tank_r)];
-    parts.extend(tanks);
-    parts.extend(braces);
-    parts.extend(diag);
-    if g.chance(c.st.asym) { m.with_all(parts) } else { m.symmetric(parts) }
-}
-
-/// Role equipment: cargo racks, drills, sponsons, hangars.
-fn equipment(c: &Ctx, m: Model) -> Model {
-    let mut g = c.gen(9);
-    match c.sp.role {
-        Role::Hauler => {
-            let (a, b) = (c.at(0.25), c.at(0.75));
-            let n = g.int(3, 5);
-            let cw = c.max_w() * g.range(0.3, 0.45);
-            let ch = c.at(0.5).h * g.range(0.55, 0.8);
-            let cl = (b.z - a.z) / n as f32 * 0.9;
-            let x = c.span.max(c.at(0.5).w * 0.5) + cw * 0.5 + 0.1;
-            let pal = [c.accent, Hazard, Rust, Plate, c.paint, c.metal];
-            let cargo = g.int(0, 2);
-            let boxes: Vec<Part> = (0..n)
-                .flat_map(|i| {
-                    let z = a.z + (i as f32 + 0.5) * (b.z - a.z) / n as f32;
-                    let y = c.at(0.5).y;
-                    let (l, r) = (*g.pick(&pal), *g.pick(&pal));
-                    let pod = |x: f32, mat: Mat| match cargo {
-                        // Cylindrical tanks.
-                        1 => part(Shape::cylinder(12, cw.min(ch) * 0.5, cl).at_xyz(x, y, z), mat).round(cw.min(ch) * 0.15),
-                        // Spheres in a frame.
-                        2 => part(Shape::sphere(32, cw.min(ch) * 0.5).at_xyz(x, y, z), mat).smooth(),
-                        _ => part(Shape::cuboid(cw, ch, cl).at_xyz(x, y, z), mat),
-                    };
-                    let mut v = vec![pod(-x, l), pod(x, r)];
-                    if g.chance(0.4) {
-                        v.push(part(Shape::cuboid(cw * 1.2, ch * 0.5, cl * 0.9).at_xyz(0.0, y + c.at(0.5).h * 0.5 + ch * 0.3, z), *g.pick(&pal)));
-                    }
-                    v
-                })
-                .collect();
-            m.with_all(boxes)
-        }
-        Role::Miner => {
-            let s = c.spine[0];
-            let r = c.at(0.15).w * 0.35;
-            let l = c.sp.length * g.range(0.18, 0.28);
-            let drill = match g.int(0, 2) {
-                0 => Shape::cone(8, r * 0.8, l),
-                1 => Shape::gem(6, r * 0.8, l, 0.7),
-                _ => Shape::frustum(6, r * 0.3, r * 0.8, l),
-            };
-            let m = m
-                .with(part(Shape::frustum(8, r * 0.9, r * 1.2, l * 0.4).at_xyz(0.0, s.y, s.z - l * 0.1), DarkPlate))
-                .with(part(drill.at_xyz(0.0, s.y, s.z - l * 0.75), Chrome).sharp());
-            // Hoppers, or claw arms.
-            let side = if g.chance(0.6) {
-                vec![
-                    part(Shape::cuboid(c.max_w() * 0.35, c.at(0.5).h * 0.8, c.sp.length * 0.3).at_xyz(c.at(0.55).w * 0.5 + c.max_w() * 0.15, c.at(0.55).y, c.at(0.55).z), Hazard),
-                    part(Shape::cuboid(r * 0.5, r * 0.5, l * 0.9).at_xyz(c.at(0.2).w * 0.5, s.y + r, s.z), c.accent),
-                ]
-            } else {
-                let x = c.at(0.2).w * 0.5;
-                vec![
-                    part(beam(vec3(x, s.y, c.at(0.25).z), vec3(x + r, s.y - r * 0.5, s.z - l * 0.6), r * 0.2), c.metal).sharp(),
-                    part(Shape::gem(4, r * 0.3, r * 1.6, 0.3).at_xyz(x + r, s.y - r * 0.5, s.z - l * 0.8), Chrome).sharp(),
-                ]
-            };
-            m.symmetric(side).glow(glow(Steady, vec3(0.0, s.y, s.z - l * 1.25), vec3(1.0, 0.8, 0.4), 1.2))
-        }
-        Role::Capital => {
-            let s = c.at(0.5);
-            let sw = s.w * g.range(0.25, 0.4);
-            m.symmetric([
-                part(Shape::chamfered(sw, s.h * 0.6, c.sp.length * 0.45, sw * 0.2).taper(0.7).at_xyz(s.w * 0.5 + sw * 0.4, s.y - s.h * 0.1, s.z), c.accent),
-                part(Shape::cuboid(sw * 0.3, s.h * 0.4, c.sp.length * 0.3).at_xyz(s.w * 0.5 + sw * 0.95, s.y - s.h * 0.1, s.z), Windows),
-            ])
-            .with(part(Shape::cuboid(s.w * 0.5, s.h * 0.3, c.sp.length * 0.2).at_xyz(0.0, s.bottom(), c.at(0.35).z), Grille))
-        }
-        _ => m,
+    // Cockpit for small craft.
+    if c.small() {
+        let at = cast(&solids, vec3(0.0, 0.0, -l * 0.5 + l * nose * 1.1), Vec3::Y);
+        body.push(canopy(at - Vec3::Y * rad * 0.15, rad * 0.9, rad * 0.55, l * 0.2, false));
     }
-}
-
-/// Weapon hardpoints: one per high slot. Fighters carry fixed guns; bigger
-/// hulls carry turrets along the dorsal and ventral lines.
-fn turrets(c: &Ctx, m: Model) -> Model {
-    let mut g = c.gen(25);
-    let n = c.sp.turrets;
-    if n == 0 {
-        return m;
-    }
-    if matches!(c.sp.role, Role::Fighter | Role::Courier) {
-        let s = c.at(g.range(0.3, 0.5));
-        let r = (s.w * 0.06).max(0.08);
-        let l = c.sp.length * g.range(0.3, 0.45);
-        let pairs = n.div_ceil(2);
-        let guns: Vec<Part> = (0..pairs)
-            .flat_map(|i| {
-                let x = s.w * (0.35 + 0.2 * i as f32);
-                [
-                    part(Shape::cylinder(6, r, l).at_xyz(x, s.y - s.h * 0.2, s.z - l * 0.3), c.metal).sharp(),
-                    part(Shape::cuboid(r * 3.0, r * 3.0, l * 0.3).at_xyz(x, s.y - s.h * 0.2, s.z + l * 0.1), DarkPlate),
-                ]
-            })
-            .collect();
-        return m.symmetric(guns);
-    }
-    let r = c.at(0.5).w * if c.sp.role == Role::Capital { 0.11 } else { 0.15 };
-    let kind = g.int(0, 2);
-    let pairs = n.div_ceil(2).max(1);
-    let barrels = if g.chance(0.5) { 2 } else { 1 };
-    let ts: Vec<Part> = (0..pairs)
-        .flat_map(|i| {
-            let s = c.at(0.12 + 0.55 * i as f32 / pairs as f32);
-            let top = i % 2 == 0 || c.sp.role != Role::Capital;
-            let (y, sgn) = if top { (s.top(), 1.0) } else { (s.bottom(), -1.0) };
-            let x = s.w * 0.28;
-            let base = match kind {
-                0 => part(Shape::sphere(20, r).scale(vec3(1.0, 0.55, 1.0)).at_xyz(x, y + sgn * r * 0.2, s.z), DarkPlate).smooth(),
-                1 => part(Shape::chamfered(r * 1.8, r * 0.9, r * 2.0, r * 0.3).at_xyz(x, y + sgn * r * 0.45, s.z), Gunmetal),
-                _ => part(Shape::frustum(8, r * 0.7, r, r * 0.8).rot_x(-FRAC_PI_2 * sgn).at_xyz(x, y + sgn * r * 0.4, s.z), c.accent),
-            };
-            let mut v = vec![base];
-            for b in 0..barrels {
-                let bx = x + (b as f32 - (barrels as f32 - 1.0) * 0.5) * r * 0.45;
-                v.push(part(Shape::cylinder(6, r * 0.14, r * 2.6).at_xyz(bx, y + sgn * r * 0.5, s.z - r * 1.4), c.metal).sharp());
+    // Freighters: a ring of cargo canisters round the waist.
+    if role == Role::Hauler {
+        let n = 5 + c.tier as usize;
+        let cr = rad * 0.55;
+        let rows = 1 + c.tier.min(1) as usize;
+        for row in 0..rows {
+            let z = -l * 0.5 + l * (0.32 + 0.2 * row as f32);
+            for i in 0..n {
+                let a = i as f32 / n as f32 * TAU;
+                let at = vec3(a.cos(), a.sin(), 0.0) * (rad * 0.75 + cr) + Vec3::Z * z;
+                body.push(part(Shape::cylinder(12, cr, l * 0.18).at(at), if i % 2 == 0 { c.pal.second } else { c.pal.hull }).round(cr * 0.2));
             }
-            v
+            body.extend(hoop(16, rad * 0.7, rad * 0.75 + cr * 2.1, l * 0.012, 0.0, z - l * 0.06, DarkPlate));
+        }
+    }
+    // Miners: a drill for a nose and a pair of claws.
+    if role == Role::Miner {
+        let z = -l * 0.5;
+        body.push(part(Shape::cone(10, rad * 0.55, l * 0.16).at_xyz(0.0, 0.0, z - l * 0.06), c.pal.metal).sharp());
+        body.extend([-1.0, 1.0].map(|k| part(beam(vec3(k * rad * 0.5, -rad * 0.2, z + l * 0.15), vec3(k * rad * 1.3, -rad * 0.5, z - l * 0.08), rad * 0.12), c.pal.second).sharp()));
+        glows.push(glow(Steady, vec3(0.0, 0.0, z - l * 0.15), vec3(1.0, 0.8, 0.45), 1.0));
+    }
+    // A great ring on ring-form hulls.
+    let mut span_x = rad * 1.4;
+    if c.form() == Form::Ring || c.has(Motif::Ringed) {
+        let r_out = if c.form() == Form::Ring { rad * 3.2 } else { rad * 1.9 };
+        let z = mid.z - l * 0.05;
+        let ring_layer = Layer::windows(Vec3::Z).facing(Facing::Out).around(vec3(0.0, 0.0, z)).band(0.2, 0.8).rows(2).pitch(0.6);
+        body.extend(hoop(16, r_out * 0.86, r_out, l * 0.05, 0.0, z, c.pal.hull).into_iter().map(|p| if crewed { p.layer(ring_layer) } else { p }));
+        for i in 0..3 {
+            let a = i as f32 / 3.0 * TAU + FRAC_PI_2;
+            let d = vec3(a.cos(), a.sin(), 0.0);
+            body.push(part(beam(d * rad * 0.6 + Vec3::Z * z, d * r_out * 0.88 + Vec3::Z * z, l * 0.012), c.pal.second).sharp());
+        }
+        span_x = span_x.max(r_out);
+    }
+    let mut m = Model::new().with_all(body);
+    // Outrigger pods on spindles.
+    if c.form() == Form::Spindle || c.has(Motif::Podded) {
+        let x = rad * 2.4;
+        let z = -l * 0.5 + l * 0.68;
+        let pod = vec![
+            part(Shape::capsule(20, rad * 0.45, l * 0.38).at_xyz(x, 0.0, z), c.pal.hull).soft().layer(Layer::paint(Vec3::Z).band(0.0, 0.18)),
+            part(beam(vec3(rad * 0.6, 0.0, z), vec3(x, 0.0, z), rad * 0.12), c.pal.second).sharp(),
+        ];
+        let (p, gl) = nozzle(c, vec3(x, 0.0, z + l * 0.19), rad * 0.35);
+        m = with_glows(m.symmetric(pod).symmetric(p), [gl, mirror(gl)]);
+        span_x = span_x.max(x);
+    }
+    // Guns: blisters on the spine.
+    let n = c.guns.min(8);
+    for i in 0..n {
+        let t = 0.3 + 0.4 * (i / 2) as f32 / n.div_ceil(2).max(1) as f32;
+        let up = if i % 2 == 0 { 1.0 } else { -1.0 };
+        let at = cast(&solids, vec3(0.0, 0.0, -l * 0.5 + l * t), Vec3::Y * up);
+        m = m.with_all(turret(c, Gun::Blister, at, up, rad * 0.32, 1));
+    }
+    let m = with_glows(m, glows);
+    lights(m, vec3(-span_x, 0.0, mid.z), vec3(0.0, rad, tail))
+}
+
+// ---- Frame ----------------------------------------------------------------------------
+
+/// Working ships: a cab up front, an exposed keel or truss, modules clamped
+/// along it, an engine block at the back. Hazard stripes for trim.
+fn frame(c: &Ctx, g: &mut Gen) -> Model {
+    let l = c.len;
+    let role = c.role;
+    let w = l * match role {
+        Role::Fighter | Role::Courier => 0.42,
+        Role::Hauler => 0.34,
+        Role::Miner => 0.4,
+        Role::Gunship => 0.36,
+        Role::Capital => 0.3,
+    } * c.knob(g, 6, 0.9, 1.1);
+    let z0 = -l * 0.5;
+    let cab_l = l * if c.small() { 0.34 } else { 0.18 };
+    let cab_h = w * c.knob(g, 0, 0.55, 0.75);
+    let cab_w = w * 0.78;
+    let mut body = vec![];
+    // The cab: a chamfered box, its face glazed.
+    let cab = match c.pick(0, 3) {
+        0 => Shape::chamfered(cab_w, cab_h, cab_l, cab_h * 0.18),
+        1 => Shape::chamfered(cab_w, cab_h, cab_l, cab_h * 0.32).taper(0.82),
+        _ => Shape::wedge(cab_w, cab_h, cab_l, cab_h * 0.55),
+    };
+    body.push(part(cab.at_xyz(0.0, 0.0, z0 + cab_l * 0.5), c.pal.hull).layer(Layer::windows(Vec3::Y).facing(Facing::Toward(Vec3::NEG_Z)).band(0.5, 0.82).rows(1 + c.small() as u32).pitch(cab_w * 0.18).glow(2.5)));
+    body.push(part(Shape::cuboid(cab_w * 1.02, cab_h * 0.16, cab_l * 0.3).at_xyz(0.0, -cab_h * 0.38, z0 + cab_l * 0.15), c.pal.second).layer(Layer::overlay(Hazard, Vec3::Z).band(0.0, 0.5).facing(Facing::Toward(Vec3::NEG_Z))));
+    // The back end: an engine block.
+    let eng_l = l * 0.14;
+    let tail = l * 0.5 - l * 0.06;
+    let (ew, eh) = (w * 0.86, cab_h * 0.9);
+    body.push(part(Shape::chamfered(ew, eh, eng_l, eh * 0.12).at_xyz(0.0, 0.0, tail - eng_l * 0.5), c.pal.hull).layer(Layer::paint(Vec3::Z).band(0.8, 1.0)));
+    let grid = if c.h[3] < 0.5 { (2, 2) } else { (engine_count(c).max(2), 1) };
+    let r = (ew / (grid.0 as f32 * 2.3)).min(eh / (grid.1 as f32 * 2.3));
+    let mut glows = vec![];
+    for j in 0..grid.1 {
+        let y = (j as f32 - (grid.1 as f32 - 1.0) * 0.5) * r * 2.3;
+        let (p, gl) = nozzle_row(c, vec3(0.0, y, tail), ew * 0.95, grid.0, r);
+        body.extend(p);
+        glows.extend(gl);
+    }
+    // The keel between: an open truss or a solid spine.
+    let (k0, k1) = (z0 + cab_l, tail - eng_l);
+    let kl = k1 - k0;
+    let truss = c.has(Motif::Trussed) || (c.h[1] > 0.45 && !c.small());
+    let kw = w * 0.42;
+    let twin = c.form() == Form::Twin && !c.small();
+    let keels: &[f32] = if twin { &[-0.6, 0.6] } else { &[0.0] };
+    for &kx in keels {
+        let x = kx * w;
+        if truss {
+            let r = (w * 0.035).max(0.05);
+            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                body.push(part(beam(vec3(x + sx * kw * 0.5, sy * kw * 0.5, k0), vec3(x + sx * kw * 0.5, sy * kw * 0.5, k1), r), c.pal.second).sharp());
+            }
+            let bays = (kl / (kw * 1.1)).round().max(1.0) as usize;
+            for b in 0..bays {
+                let (za, zb) = (k0 + kl * b as f32 / bays as f32, k0 + kl * (b + 1) as f32 / bays as f32);
+                for (s, sy) in [(-1.0, 1.0), (1.0, -1.0)] {
+                    body.push(part(beam(vec3(x + s * kw * 0.5, sy * kw * 0.5, za), vec3(x + s * kw * 0.5, -sy * kw * 0.5, zb), r * 0.7), c.pal.second).sharp());
+                }
+                body.push(part(Shape::cuboid(kw + r * 2.0, kw + r * 2.0, r * 2.4).at_xyz(x, 0.0, za), c.pal.second).sharp());
+            }
+        } else {
+            body.push(part(Shape::chamfered(kw, kw, kl, kw * 0.15).at_xyz(x, 0.0, (k0 + k1) * 0.5), c.pal.second));
+        }
+    }
+    if twin {
+        body.push(part(Shape::cuboid(w * 1.3, kw * 0.3, kl * 0.3).at_xyz(0.0, 0.0, (k0 + k1) * 0.5), c.pal.second));
+    }
+    // Modules clamped to the keel: containers, tanks, hoppers or gun decks.
+    let tanks = c.has(Motif::Bulbous) || c.h[2] > 0.6;
+    let n = ((kl / (w * 0.55)).round() as usize).clamp(1, 6);
+    let ml = kl / n as f32;
+    let stack = 1 + (c.has(Motif::Stacked) || role == Role::Capital) as usize;
+    for i in 0..n {
+        let z = k0 + ml * (i as f32 + 0.5);
+        let alt = i % 3 == 2;
+        for s in 0..stack {
+            let y = s as f32 * w * 0.5;
+            for &kx in keels {
+                let x = kx * w;
+                let size = w * 0.62;
+                body.push(match role {
+                    Role::Hauler | Role::Capital | Role::Courier if !tanks => part(Shape::chamfered(size, size * 0.8, ml * 0.88, size * 0.05).at_xyz(x, y, z), if alt { c.pal.trim } else { c.pal.hull }).layer(Layer::paint(Vec3::Y).facing(Facing::Side).band(0.1, 0.2)),
+                    Role::Hauler | Role::Capital | Role::Courier => part(Shape::cylinder(12, size * 0.42, ml * 0.86).at_xyz(x, y, z), Brushed).round(size * 0.12),
+                    Role::Miner => part(Shape::wedge(size, size * 0.7, ml * 0.88, size * 0.4).at_xyz(x, y - size * 0.1, z), Hazard),
+                    _ => part(Shape::chamfered(size * 0.9, size * 0.5, ml * 0.88, size * 0.08).at_xyz(x, y, z), c.pal.hull),
+                });
+            }
+        }
+    }
+    let mut body = c.greebles(body, 12, 0.6);
+    let solids = Solid::of_parts(&body);
+
+    // Small craft and miners: grab arms out front.
+    if role == Role::Miner || (c.small() && c.h[5] < 0.5) {
+        for k in [-1.0, 1.0] {
+            let a = vec3(k * cab_w * 0.45, -cab_h * 0.25, z0 + cab_l * 0.4);
+            let b = vec3(k * cab_w * 0.62, -cab_h * 0.4, z0 - l * 0.1);
+            body.push(part(beam(a, b, w * 0.05), c.pal.second).sharp());
+            body.push(part(Shape::gem(4, w * 0.07, l * 0.1, 0.3).at(b - Vec3::Z * l * 0.03), c.pal.metal).sharp());
+        }
+    }
+    if role == Role::Miner {
+        glows.push(glow(Steady, vec3(0.0, -cab_h * 0.4, z0 - l * 0.14), vec3(1.0, 0.8, 0.45), 1.2));
+    }
+    // A bridge pod on the cab of big ships.
+    if c.crewed() {
+        let at = cast(&solids, vec3(0.0, 0.0, z0 + cab_l * 0.6), Vec3::Y);
+        body.push(part(Shape::chamfered(cab_w * 0.5, cab_h * 0.3, cab_l * 0.45, cab_h * 0.06).at(at + Vec3::Y * cab_h * 0.12), c.pal.hull).layer(c.windows(1, 0.35, 0.75, 4.0)));
+    }
+    let mut m = Model::new().with_all(body);
+    // Guns on top of the modules.
+    let pairs = c.guns.div_ceil(2).max(1);
+    for i in 0..pairs {
+        let z = k0 + kl * (0.2 + 0.6 * i as f32 / pairs as f32);
+        let x = if twin { w * 0.6 } else { w * 0.18 };
+        let at = cast(&solids, vec3(x, 0.0, z), Vec3::Y);
+        let gun = turret(c, Gun::Box, at, 1.0, w * 0.1, 1 + (c.tier > 0) as usize);
+        m = if twin || c.small() { m.symmetric(gun) } else { m.with_all(gun) };
+    }
+    let m = with_glows(m, glows);
+    lights(m, vec3(-cab_w * 0.52, cab_h * 0.3, z0 + cab_l * 0.5), vec3(0.0, eh * 0.55, tail - eng_l * 0.5))
+}
+
+// ---- Seed ----------------------------------------------------------------------------
+
+/// Grown hulls: a smooth seed-pod body, swept petals in the second colour,
+/// bulbs on stalks, bioluminescent seams and a glowing heart for an engine.
+fn seed(c: &Ctx, g: &mut Gen) -> Model {
+    let l = c.len;
+    let role = c.role;
+    let fat = c.knob(g, 0, 0.3, 0.42) * if c.has(Motif::Sleek) { 0.8 } else { 1.0 } * if c.has(Motif::Bulbous) { 1.15 } else { 1.0 };
+    let flat = if c.form() == Form::Disc { 0.45 } else { c.knob(g, 5, 0.7, 1.0) };
+    let rad = l * fat * 0.5;
+    let body_l = l * 0.82;
+    let zc = -l * 0.06;
+    let shell = Shape::teardrop(72, rad, body_l).scale(vec3(1.0, flat, 1.0)).at_xyz(0.0, 0.0, zc);
+    let seam = Layer::strip(c.pal.lamp, Vec3::Y).facing(Facing::Side).band(0.492, 0.508).pitch((l * 0.03).max(0.3)).glow(1.8);
+    let mut body = vec![part(shell, c.pal.hull).smooth().layer(seam)];
+    let solids = Solid::of_parts(&body);
+    let mut glows = vec![];
+    // Petals: three to five leaves sweeping back from the shoulders.
+    let petals = 3 + c.pick(1, 3);
+    let sweep = c.knob(g, 2, 0.15, 0.45);
+    let reach = rad * if c.small() { 1.6 } else { 1.15 };
+    for i in 0..petals {
+        let a = i as f32 / petals as f32 * TAU + FRAC_PI_2 + if petals % 2 == 0 { PI / petals as f32 } else { 0.0 };
+        let d = vec3(a.cos(), a.sin() * flat, 0.0).normalize();
+        let root = cast(&solids, vec3(0.0, 0.0, zc + body_l * 0.05), d) - d * rad * 0.12;
+        let root_b = cast(&solids, vec3(0.0, 0.0, zc + body_l * 0.3), d) - d * rad * 0.12;
+        let tip = root + d * reach + Vec3::Z * l * sweep;
+        let side = d.cross(Vec3::Z).normalize_or_zero();
+        let mid = (root + tip) * 0.5;
+        let leaf = Shape::from_points([
+            root,
+            root_b,
+            mid + side * rad * 0.22 + Vec3::Z * l * 0.02,
+            mid - side * rad * 0.22 + Vec3::Z * l * 0.02,
+            tip,
+            mid + d * rad * 0.05 + Vec3::Z * l * 0.06,
+            mid - d * rad * 0.06 + Vec3::Z * l * 0.04,
+        ]);
+        body.push(part(leaf, c.pal.second).soft());
+        glows.push(glow(Steady, tip, c.pal.lamp_color, rad * 0.25));
+    }
+    // A glowing heart at the tail.
+    let tail = zc + body_l * 0.5;
+    body.push(part(Shape::sphere(32, rad * 0.32).scale(vec3(1.0, flat, 0.6)).at_xyz(0.0, 0.0, tail - rad * 0.05), Biolume).smooth());
+    glows.push(glow(Engine, vec3(0.0, 0.0, tail + rad * 0.3), c.pal.lamp_color.lerp(c.pal.engine_color, 0.4), rad * 2.2));
+    // Bulbs on stalks.
+    let pods = match role {
+        Role::Hauler => 3 + c.tier as usize,
+        Role::Capital => 4,
+        _ if c.form() == Form::Cluster => 1 + c.pick(3, 2),
+        _ => 0,
+    };
+    for i in 0..pods {
+        let t = (i as f32 + 0.5) / pods as f32;
+        let a = if pods == 1 { -FRAC_PI_2 } else { (t - 0.5) * 2.2 };
+        let d = vec3(a.cos(), -a.sin() * 0.6 - 0.25, 0.0).normalize();
+        let z = zc + body_l * (0.25 - 0.5 * t) * 0.8;
+        let surf = cast(&solids, vec3(0.0, 0.0, z), d);
+        let pr = rad * if role == Role::Hauler { 0.55 } else { 0.42 };
+        let centre = surf + d * pr * 1.15;
+        let bulb = part(Shape::sphere(40, pr).scale(vec3(1.0, 0.85, 1.3)).at(centre), if i % 2 == 0 { c.pal.hull } else { c.pal.second })
+            .smooth()
+            .layer(Layer::strip(c.pal.lamp, Vec3::Y).facing(Facing::Side).band(0.49, 0.51).pitch(0.5).glow(1.8));
+        let stalk = part(Shape::capsule(12, pr * 0.28, (centre - surf).length() * 2.0).rotate(Quat::from_rotation_arc(Vec3::Z, d)).at((surf + centre) * 0.5), c.pal.second).smooth();
+        if pods > 1 && i % 2 == 1 {
+            body.extend([bulb, stalk].map(Part::mirror_x));
+        } else {
+            body.extend([bulb, stalk]);
+        }
+    }
+    // Crystal growths, or a crown of thorns.
+    if c.has(Motif::Crystal) {
+        for i in 0..4 {
+            let a = FRAC_PI_2 + (i as f32 - 1.5) * 0.45;
+            let d = vec3(a.cos(), a.sin(), 0.0);
+            let at = cast(&solids, vec3(0.0, 0.0, zc - body_l * 0.05 + i as f32 * rad * 0.2), d);
+            body.push(part(Shape::gem(5, rad * 0.12, rad * 0.9, 0.4).rotate(Quat::from_rotation_arc(Vec3::Z, (d + Vec3::Z * 0.4).normalize())).at(at), CrystalRock).sharp());
+        }
+        glows.push(glow(Steady, vec3(0.0, rad * flat * 1.1, zc), c.pal.lamp_color, rad * 0.9));
+    } else if c.h[6] > 0.5 || c.has(Motif::Spined) {
+        for i in 0..5 {
+            let a = FRAC_PI_2 + (i as f32 - 2.0) * 0.5;
+            let d = vec3(a.cos(), a.sin() * flat, 0.0).normalize();
+            let at = cast(&solids, vec3(0.0, 0.0, zc - body_l * 0.25), d);
+            body.push(part(Shape::cone(5, rad * 0.06, rad * 0.8).rotate(Quat::from_rotation_arc(Vec3::NEG_Z, (d * 0.5 - Vec3::Z).normalize())).at(at), c.pal.second).sharp());
+        }
+    }
+    // An eye: a glazed blister forward.
+    let at = cast(&solids, vec3(0.0, 0.0, zc - body_l * 0.22), Vec3::Y);
+    body.push(part(Shape::sphere(24, rad * 0.2).scale(vec3(1.0, 0.6, 1.6)).at(at - Vec3::Y * rad * 0.05), Glass).smooth());
+    let mut m = Model::new().with_all(body);
+    // Weapons: blisters along the flanks.
+    for i in 0..c.guns.min(6) {
+        let a: f32 = if i % 2 == 0 { 0.35 } else { -0.35 };
+        let d = vec3(a.cos(), a.sin() * flat, 0.0).normalize();
+        let at = cast(&solids, vec3(0.0, 0.0, zc - body_l * (0.1 + 0.08 * (i / 2) as f32)), d);
+        m = m.symmetric(turret(c, Gun::Blister, at, if a > 0.0 { 1.0 } else { -1.0 }, rad * 0.16, 1));
+    }
+    if c.has(Motif::Ringed) {
+        m = m.with_all(hoop(20, rad * 1.15, rad * 1.3, l * 0.025, 0.0, zc + body_l * 0.15, c.pal.second).into_iter().map(Part::soft));
+    }
+    let m = with_glows(m, glows);
+    lights(m, vec3(-rad * 0.98, 0.0, zc), vec3(0.0, rad * flat, tail))
+}
+
+// ---- Junker ----------------------------------------------------------------------------
+
+/// Raiders: a hull welded to an engine too big for it, plates bolted on at
+/// odd angles, a ram, spikes and warpaint.
+fn junker(c: &Ctx, g: &mut Gen) -> Model {
+    let l = c.len;
+    let w = l * if c.small() { 0.34 } else { 0.3 } * c.knob(g, 7, 0.9, 1.15);
+    let h = w * 0.62;
+    let z0 = -l * 0.5;
+    // The hull: a tapered box.
+    let hull_l = l * 0.62;
+    let hz = z0 + hull_l * 0.5 + l * 0.04;
+    let tilt = g.range(-0.04, 0.04);
+    let mut body = vec![part(Shape::chamfered(w, h, hull_l, h * 0.2).taper(c.knob(g, 2, 0.35, 0.7)).rot_z(tilt).at_xyz(0.0, 0.0, hz), c.pal.hull)];
+    let solids = Solid::of_parts(&body);
+    // The engine: oversized, often offset.
+    let er = w * c.knob(g, 0, 0.38, 0.55);
+    let el = l * 0.34;
+    let off = if c.h[1] > 0.5 { vec3(g.range(-0.3, 0.3) * w, h * g.range(0.1, 0.35), 0.0) } else { Vec3::ZERO };
+    let ez = z0 + hull_l + l * 0.04 + el * 0.4;
+    let eng = vec3(off.x, off.y, ez);
+    body.push(part(Shape::cylinder(10, er, el).at(eng), c.pal.second).round(er * 0.08));
+    body.extend(hoop(10, er * 0.95, er * 1.12, el * 0.08, eng.y, ez - el * 0.25, c.pal.metal).into_iter().map(|p| p.map_shape(|s| s.at_xyz(eng.x, 0.0, 0.0))));
+    let (p, gl) = nozzle(c, vec3(eng.x, eng.y, ez + el * 0.5), er * 0.95);
+    body.extend(p);
+    let mut glows = vec![gl];
+    // A mismatched second engine on one side.
+    if (c.h[1] > 0.3 && !c.small()) || c.has(Motif::Podded) {
+        let side = if g.chance(0.5) { 1.0 } else { -1.0 };
+        let at = vec3(side * (w * 0.5 + er * 0.5), -h * 0.2, z0 + hull_l * 0.75);
+        body.push(part(Shape::cylinder(8, er * 0.5, l * 0.28).at(at), c.pal.hull).round(er * 0.06));
+        body.push(part(beam(vec3(side * w * 0.3, -h * 0.2, at.z), at, er * 0.12), c.pal.second).sharp());
+        let (p, gl) = nozzle(c, at + Vec3::Z * l * 0.14, er * 0.45);
+        body.extend(p);
+        glows.push(gl);
+    }
+    // Bolted plates at angles.
+    let plates = 2 + c.pick(3, 4) + c.has(Motif::Armoured) as usize * 2;
+    for i in 0..plates {
+        let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+        let z = z0 + l * 0.04 + hull_l * g.range(0.3, 0.95);
+        let y = g.range(-0.3, 0.3) * h;
+        let at = cast(&solids, vec3(0.0, y, z), Vec3::X * side);
+        let pl = Shape::cuboid(w * 0.06, h * g.range(0.4, 0.8), hull_l * g.range(0.15, 0.3)).rot_x(g.range(-0.25, 0.25)).rot_y(g.range(-0.15, 0.15) * side).at(at + Vec3::X * side * w * 0.02);
+        body.push(part(pl, if i % 3 == 2 { c.pal.hull } else { c.pal.second }).sharp());
+    }
+    // The business end: a ram, a jaw or a dozer blade.
+    match c.pick(2, 3) {
+        0 => body.push(part(Shape::cone(4, h * 0.25, l * 0.2).rot_z(PI / 4.0).at_xyz(0.0, -h * 0.1, z0 - l * 0.03), c.pal.metal).sharp()),
+        1 => body.extend([-1.0, 1.0].map(|k| part(Shape::gem(4, h * 0.12, l * 0.25, 0.7).rot_y(k * 0.12).at_xyz(k * w * 0.32, -h * 0.15, z0 - l * 0.02), c.pal.metal).sharp())),
+        _ => body.push(part(Shape::wedge(w * 1.05, h * 0.5, l * 0.1, h * 0.05).at_xyz(0.0, -h * 0.22, z0 + l * 0.08), c.pal.second).layer(Layer::overlay(Hazard, Vec3::Z).band(0.0, 0.4).facing(Facing::Toward(Vec3::NEG_Z)))),
+    }
+    // Spikes along the spine.
+    if c.has(Motif::Spined) || c.h[6] > 0.5 {
+        let n = 3 + c.tier as usize;
+        for i in 0..n {
+            let z = z0 + l * 0.04 + hull_l * (0.25 + 0.6 * i as f32 / n as f32);
+            let at = cast(&solids, vec3(0.0, 0.0, z), Vec3::Y);
+            body.push(part(Shape::cone(4, h * 0.1, h * 0.7).rot_x(-FRAC_PI_2 + 0.5).at(at + vec3(0.0, h * 0.2, h * 0.15)), c.pal.metal).sharp());
+        }
+    }
+    // A cockpit, off to one side if the builder felt like it.
+    let cx = if c.h[4] > 0.6 { w * 0.22 } else { 0.0 };
+    let at = cast(&solids, vec3(cx, 0.0, z0 + l * 0.04 + hull_l * 0.3), Vec3::Y);
+    body.push(part(Shape::chamfered(w * 0.3, h * 0.3, hull_l * 0.25, h * 0.08).taper(0.6).at(at + Vec3::Y * h * 0.08), c.pal.second));
+    body.push(part(Shape::cuboid(w * 0.26, h * 0.1, hull_l * 0.08).at(at + vec3(0.0, h * 0.14, -hull_l * 0.09)), Windows));
+    // Crude wings.
+    if c.has(Motif::Winged) || c.form() == Form::Delta {
+        let mut wing = |k: f32| {
+            let droop = g.range(-0.2, 0.1) * h;
+            let a = vec3(k * w * 0.45, -h * 0.1, z0 + hull_l * 0.45);
+            let b = vec3(k * w * 0.45, -h * 0.1, z0 + hull_l * 0.85);
+            part(blade(a, b, a + vec3(k * w * 0.9, droop, l * 0.12), b + vec3(k * w * 0.85, droop, 0.0), h * 0.06), c.pal.hull).sharp()
+        };
+        let pair = [wing(-1.0), wing(1.0)];
+        body.extend(pair);
+    }
+    // Twin form: a second hull alongside.
+    if c.form() == Form::Twin {
+        let x = w * 1.25;
+        body.push(part(Shape::chamfered(w * 0.6, h * 0.8, hull_l * 0.85, h * 0.15).taper(0.5).at_xyz(x, -h * 0.05, hz + l * 0.05), c.pal.hull));
+        body.push(part(Shape::cuboid(x, h * 0.2, hull_l * 0.25).at_xyz(x * 0.5, 0.0, hz + l * 0.02), c.pal.second));
+        let (p, gl) = nozzle(c, vec3(x, -h * 0.05, hz + hull_l * 0.45), w * 0.22);
+        body.extend(p);
+        glows.push(gl);
+    }
+    let body = c.greebles(body, 13, 0.4);
+    let mut m = Model::new().with_all(body);
+    // Guns: boxy pods with long barrels hung under and over.
+    for i in 0..c.guns.min(6) {
+        let up = if i % 2 == 0 { 1.0 } else { -1.0 };
+        let x = if c.h[1] > 0.5 { if i < 2 { w * 0.28 } else { -w * 0.3 } } else { 0.0 };
+        let at = cast(&solids, vec3(x, 0.0, z0 + l * 0.04 + hull_l * (0.35 + 0.15 * (i / 2) as f32)), Vec3::Y * up);
+        m = m.with_all(turret(c, Gun::Box, at, up, w * 0.12, 2));
+    }
+    let m = with_glows(m, glows);
+    lights(m, vec3(-w * 0.55, 0.0, hz), vec3(eng.x, eng.y + er, ez))
+}
+
+// ---- Saucer ----------------------------------------------------------------------------
+
+/// Discs: a saucer with a dome; bigger hulls hang a secondary hull and a
+/// pair of nacelles off it.
+fn saucer(c: &Ctx, g: &mut Gen) -> Model {
+    let l = c.len;
+    let role = c.role;
+    let cruiser = matches!(role, Role::Gunship | Role::Capital | Role::Hauler) && (c.h[3] > 0.4 || role == Role::Capital) && c.form() != Form::Ring;
+    let r = l * if cruiser { 0.27 } else { 0.47 } * c.knob(g, 0, 0.9, 1.08);
+    let t = r * c.knob(g, 0, 0.22, 0.34);
+    let zc = if cruiser { -l * 0.5 + r } else { 0.0 };
+    let sides = if c.h[5] > 0.75 { 12 } else { 40 };
+    let disc = part(Shape::lens(sides, r, t).at_xyz(0.0, 0.0, zc), c.pal.hull);
+    let disc = if sides > 16 { disc.soft() } else { disc };
+    let mut body = vec![disc];
+    let solids = Solid::of_parts(&body);
+    // Rim: a band of windows on crewed hulls, running lights on the rest.
+    if c.crewed() || cruiser {
+        body.extend((0..16).map(|i| {
+            let a0 = i as f32 / 16.0 * TAU;
+            part(Shape::ring_segment(r * 0.985, r * 1.02, t * 0.22, a0, a0 + TAU / 16.0 * 0.98).rot_x(FRAC_PI_2).at_xyz(0.0, 0.0, zc), c.pal.second)
+                .layer(Layer::windows(Vec3::Y).around(vec3(0.0, 0.0, zc)).facing(Facing::Out).band(0.25, 0.75).rows(1).pitch(0.6).glow(2.4).seed(i as f32))
+        }));
+    } else {
+        body.push(part(Shape::cylinder(sides.min(24), r * 0.99, t * 0.12).rot_x(FRAC_PI_2).at_xyz(0.0, 0.0, zc), c.pal.second).layer(Layer::strip(c.pal.lamp, Vec3::Y).around(vec3(0.0, 0.0, zc)).facing(Facing::Out).band(0.2, 0.8).pitch(1.4)));
+    }
+    // A dome: glass bubble, or a stepped bridge.
+    let dome_r = r * if c.small() { 0.36 } else { 0.28 };
+    if c.h[1] < 0.5 || c.small() {
+        body.push(part(Shape::sphere(40, dome_r).scale(vec3(1.0, 0.55, 1.0)).at_xyz(0.0, t * 0.42, zc - r * 0.08), Glass).smooth());
+        body.push(part(Shape::cylinder(24, dome_r * 1.12, t * 0.12).rot_x(FRAC_PI_2).at_xyz(0.0, t * 0.42, zc - r * 0.08), c.pal.trim).soft());
+    } else {
+        body.push(part(Shape::lens(24, dome_r * 1.6, t * 0.7).at_xyz(0.0, t * 0.4, zc), c.pal.hull).soft().layer(Layer::paint(Vec3::Y).band(0.0, 0.3)));
+        body.push(part(Shape::sphere(24, dome_r * 0.55).scale(vec3(1.0, 0.5, 1.0)).at_xyz(0.0, t * 0.72, zc), c.pal.second).smooth());
+    }
+    // Belly: a sensor dome.
+    body.push(part(Shape::sphere(24, dome_r * 0.7).scale(vec3(1.0, 0.5, 1.0)).at_xyz(0.0, -t * 0.4, zc), c.pal.second).smooth());
+    let mut glows = vec![glow(Steady, vec3(0.0, -t * 0.62, zc), c.pal.lamp_color, dome_r * 0.6)];
+    let mut span = r;
+    let mut tail = zc + r;
+    if cruiser {
+        // Secondary hull below and behind, on a neck.
+        let sr = r * 0.32;
+        let sl = l * 0.5;
+        let sz = zc + r * 0.55 + sl * 0.3;
+        let sy = -t * 1.6;
+        body.push(part(Shape::capsule(24, sr, sl).scale(vec3(1.0, 0.85, 1.0)).at_xyz(0.0, sy, sz), c.pal.hull).soft().layer(Layer::paint(Vec3::Z).band(0.0, 0.08)));
+        body.push(part(Shape::chamfered(sr * 0.6, t * 1.4, r * 0.4, sr * 0.1).taper(0.6).rot_x(0.35).at_xyz(0.0, sy * 0.5, zc + r * 0.75), c.pal.hull));
+        body.push(part(Shape::sphere(24, sr * 0.75).scale(vec3(1.0, 1.0, 0.5)).at_xyz(0.0, sy, sz - sl * 0.5 + sr * 0.2), Biolume).smooth());
+        glows.push(glow(Steady, vec3(0.0, sy, sz - sl * 0.5), vec3(0.45, 0.75, 1.0), sr * 1.3));
+        // Nacelles on swept pylons.
+        let (nr, nl) = (r * 0.12, l * 0.48);
+        let nx = r * 0.62;
+        let ny = if c.h[4] > 0.5 { t * 1.4 } else { sy * 0.3 };
+        let nz = sz + sl * 0.15;
+        let nac = vec![
+            part(Shape::capsule(20, nr, nl).at_xyz(nx, ny, nz), c.pal.hull).soft().layer(Layer::paint(Vec3::Y).facing(Facing::Side).band(0.4, 0.6)),
+            part(Shape::sphere(20, nr * 0.85).scale(vec3(1.0, 1.0, 1.4)).at_xyz(nx, ny, nz - nl * 0.42), EngineCold).smooth(),
+            part(blade(vec3(0.0, sy + sr * 0.5, nz - nl * 0.1), vec3(0.0, sy + sr * 0.5, nz + nl * 0.25), vec3(nx, ny, nz - nl * 0.05), vec3(nx, ny, nz + nl * 0.2), nr * 0.3), c.pal.hull),
+        ];
+        body.extend(nac.iter().cloned());
+        body.extend(nac.into_iter().map(Part::mirror_x));
+        glows.extend([-1.0, 1.0].map(|k| glow(Steady, vec3(k * nx, ny, nz - nl * 0.5), vec3(0.4, 0.7, 1.0), nr * 3.0)));
+        glows.extend([-1.0, 1.0].map(|k| glow(Engine, vec3(k * nx, ny, nz + nl * 0.5 + nr), c.pal.engine_color, nr * 2.5)));
+        span = span.max(nx + nr);
+        tail = nz + nl * 0.5;
+    } else {
+        // Impulse engines at the trailing rim.
+        let n = if c.small() { 2 } else { 2 + c.tier as usize };
+        let (p, gl) = nozzle_row(c, vec3(0.0, 0.0, zc + r * 0.88), r * 0.9, n, t * 0.32);
+        body.extend(p);
+        glows.extend(gl);
+    }
+    // Ring-form: an outer ring on spokes.
+    if c.form() == Form::Ring || c.has(Motif::Ringed) {
+        let ro = r * 1.35;
+        body.extend((0..20).map(|i| {
+            let a0 = i as f32 / 20.0 * TAU;
+            part(Shape::ring_segment(ro * 0.9, ro, t * 0.4, a0, a0 + TAU / 20.0 * 1.01).rot_x(FRAC_PI_2).at_xyz(0.0, 0.0, zc), c.pal.second)
+        }));
+        for i in 0..4 {
+            let a = i as f32 / 4.0 * TAU + PI / 4.0;
+            let d = vec3(a.cos(), 0.0, a.sin());
+            body.push(part(beam(d * r * 0.95 + Vec3::Z * zc, d * ro * 0.92 + Vec3::Z * zc, t * 0.08), c.pal.second).sharp());
+        }
+        span = span.max(ro);
+    }
+    let mut m = Model::new().with_all(body);
+    // Guns: domes on the upper and lower disc.
+    let n = c.guns.min(8);
+    for i in 0..n {
+        let up = if i % 2 == 0 { 1.0 } else { -1.0 };
+        let a = PI * (0.25 + 0.5 * ((i / 2) as f32 + 0.5) / n.div_ceil(2) as f32);
+        let at = cast(&solids, vec3(a.cos() * r * 0.6, 0.0, zc - a.sin() * r * 0.6), Vec3::Y * up);
+        m = m.with_all(turret(c, Gun::Dome, at, up, t * 0.22, 2));
+    }
+    let m = with_glows(m, glows);
+    lights(m, vec3(-span, 0.0, zc), vec3(0.0, t * 0.6, tail))
+}
+
+// ---- Cathedral ----------------------------------------------------------------------
+
+/// Gothic warships: tall, dark and pointed — a prow blade, spires, flying
+/// buttresses and banks of gilded windows.
+fn cathedral(c: &Ctx, g: &mut Gen) -> Model {
+    let l = c.len;
+    let role = c.role;
+    let w = l * if c.small() { 0.24 } else { 0.22 } * c.knob(g, 4, 0.9, 1.1);
+    let h = w * c.knob(g, 4, 1.15, 1.45);
+    let prow = c.knob(g, 0, 0.18, 0.3);
+    let stations = [(0.0, 0.08, 0.35), (prow, 0.7, 0.85), (0.45, 1.0, 1.0), (0.78, 1.0, 1.0), (0.9, 0.86, 0.9)];
+    let secs: Vec<Sec> = stations.iter().map(|&(t, kw, kh)| sec(-l * 0.5 + t * l, w * kw, h * kh, h * (kh - 1.0) * 0.4)).collect();
+    let rows = 2 + c.pick(3, 3) as u32 + c.tier as u32;
+    let crewed = !c.small();
+    let pitch = (l * 0.012).max(0.35);
+    let mut body = chain(&secs, Profile::Arch, 0.0, c.pal.hull, |i, p| match i {
+        0 => p.layer(Layer::paint(Vec3::Z).band(0.0, 0.2)),
+        2 if crewed => p.layer(Layer::windows(Vec3::Y).facing(Facing::Side).band(0.2, 0.68).rows(rows).pitch(pitch).glow(2.6).seed(3.0)),
+        1 | 3 if crewed => p.layer(Layer::windows(Vec3::Y).facing(Facing::Side).band(0.3, 0.6).rows(rows.saturating_sub(1).max(1)).pitch(pitch).glow(2.6).seed(i as f32)),
+        _ => p,
+    });
+    let solids = Solid::of_parts(&body);
+    let top = |z: f32| cast(&solids, vec3(0.0, 0.0, z), Vec3::Y);
+    // The prow blade.
+    let z0 = -l * 0.5;
+    body.push(part(blade(vec3(0.0, -h * 0.35, z0 + l * 0.25), vec3(0.0, h * 0.25, z0 + l * 0.15), vec3(0.0, -h * 0.1, z0 - l * 0.08), vec3(0.0, -h * 0.05, z0 - l * 0.06), w * 0.08), c.pal.metal).sharp());
+    // Gilt collars at the section joints.
+    for &t in &[prow, 0.45] {
+        let s = along(&secs, t / 0.9);
+        let pts: Vec<Vec3> = outline(s.w * 1.04, s.h * 1.04, Profile::Arch).iter().flat_map(|q| [vec3(q.x, s.y + q.y, s.z - l * 0.008), vec3(q.x, s.y + q.y, s.z + l * 0.008)]).collect();
+        body.push(part(Shape::from_points(pts), c.pal.metal).sharp());
+    }
+    // Spires: the tallest aft, like a nave and its tower.
+    let spires = 1 + c.pick(1, 3) + (role == Role::Capital) as usize;
+    let mut glows = vec![];
+    for i in 0..spires {
+        let at = top(-l * 0.5 + l * (0.82 - 0.2 * i as f32));
+        let sh = h * if i == 0 { 0.9 } else { 0.55 } * if c.small() { 0.6 } else { 1.0 };
+        let sw = w * 0.16;
+        body.push(part(Shape::cylinder(6, sw * 0.5, sh).rot_x(FRAC_PI_2).at(at + Vec3::Y * sh * 0.45), c.pal.hull).sharp().layer(Layer::windows(Vec3::Y).facing(Facing::Side).band(0.3, 0.85).rows(3).pitch(sw * 0.4).glow(2.6).seed(i as f32 + 9.0)));
+        body.push(part(Shape::cone(6, sw * 0.62, sh * 0.6).rot_x(-FRAC_PI_2).at(at + Vec3::Y * (sh * 1.2)), c.pal.metal).sharp());
+        glows.push(glow(Blink, at + Vec3::Y * sh * 1.52, c.pal.lamp_color, 0.9));
+    }
+    // Flying buttresses down the flanks.
+    let n = 2 + c.pick(2, 3) + c.has(Motif::Armoured) as usize;
+    let butt: Vec<Part> = (0..n)
+        .map(|i| {
+            let z = -l * 0.5 + l * (0.35 + 0.5 * (i as f32 + 0.5) / n as f32);
+            let root = cast(&solids, vec3(0.0, h * 0.05, z), Vec3::X);
+            let a = root + vec3(-w * 0.05, h * 0.25, -l * 0.04);
+            let b = root + vec3(-w * 0.05, h * 0.25, l * 0.03);
+            part(blade(a, b, root + vec3(w * 0.35, -h * 0.4, -l * 0.02), root + vec3(w * 0.35, -h * 0.4, l * 0.04), w * 0.04), c.pal.second).sharp()
         })
         .collect();
-    m.symmetric(ts)
+    // A crest of blades along the ridge.
+    if c.has(Motif::Spined) || c.h[6] > 0.5 {
+        for i in 0..5 {
+            let at = top(-l * 0.5 + l * (0.2 + 0.08 * i as f32));
+            body.push(part(blade(at - Vec3::Z * l * 0.02, at + Vec3::Z * l * 0.02, at + vec3(0.0, h * 0.25, l * 0.03), at + vec3(0.0, h * 0.2, l * 0.05), w * 0.03), c.pal.metal).sharp());
+        }
+    }
+    // The engine bank: two rows of bells.
+    let tail = *secs.last().unwrap();
+    let rows_e = if c.small() { 1 } else { 2 };
+    for j in 0..rows_e {
+        let y = tail.y + (j as f32 - (rows_e as f32 - 1.0) * 0.5) * tail.h * 0.4;
+        let (p, gl) = nozzle_row(c, vec3(0.0, y, tail.z), tail.w * 0.85, engine_count(c).min(5), tail.h * 0.18);
+        body.extend(p);
+        glows.extend(gl);
+    }
+    if c.small() {
+        let at = top(-l * 0.5 + l * 0.3);
+        body.push(part(Shape::gem(4, w * 0.16, l * 0.22, 0.6).scale(vec3(1.0, 0.5, 1.0)).at(at), Glass).sharp());
+    }
+    let mut m = Model::new().with_all(body).symmetric(butt);
+    // Broadside batteries.
+    let pairs = c.guns.div_ceil(2).max(1);
+    for i in 0..pairs {
+        let z = -l * 0.5 + l * (0.3 + 0.45 * i as f32 / pairs as f32);
+        let at = cast(&solids, vec3(0.0, -h * 0.15, z), Vec3::X);
+        m = m.symmetric([
+            part(Shape::chamfered(w * 0.16, h * 0.14, l * 0.06, w * 0.03).at(at + Vec3::X * w * 0.05), c.pal.second),
+            part(Shape::cylinder(6, w * 0.025, l * 0.1).at(at + vec3(w * 0.1, 0.0, -l * 0.07)), c.pal.metal).sharp(),
+        ]);
+    }
+    let m = with_glows(m, glows);
+    lights(m, vec3(-w * 0.55, 0.0, 0.0), vec3(0.0, tail.y + tail.h * 0.5, tail.z))
 }
 
-/// Small detail boxes, vents and sensor pods over the hull.
-fn greebles(c: &Ctx, m: Model) -> Model {
-    let mut g = c.gen(7);
-    let n = (c.st.greebles * (4.0 + c.sp.length * 0.5)) as usize;
-    let mats = [DarkPlate, Plate, Grille, c.metal, c.accent, Gunmetal];
-    let parts: Vec<Part> = (0..n)
-        .flat_map(|_| {
-            let s = c.at(g.range(0.15, 0.9));
-            let size = s.w * g.range(0.08, 0.2);
-            let (x, y) = if g.chance(0.6) { (g.range(0.0, s.w * 0.3), s.top()) } else { (s.w * 0.5, s.y + g.range(-0.3, 0.3) * s.h) };
-            let shape = match g.int(0, 4) {
-                0 => Shape::cylinder(8, size * 0.4, size * g.range(1.0, 3.0)),
-                1 => Shape::chamfered(size, size * 0.6, size * g.range(1.0, 3.0), size * 0.2),
-                _ => Shape::cuboid(size * g.range(0.6, 1.4), size * g.range(0.4, 0.9), size * g.range(1.0, 3.0)),
-            };
-            let p = part(shape.at_xyz(x, y, s.z + g.range(-1.0, 1.0) * size), *g.pick(&mats));
-            if x.abs() < 0.2 { vec![p] } else { c.pair(&mut g, p) }
+// ---- Deco ------------------------------------------------------------------------------
+
+/// Streamliners: teardrop fuselages with chrome noses, a tall swept tail,
+/// nacelles on short pylons, portholes and a double racing stripe.
+fn deco(c: &Ctx, g: &mut Gen) -> Model {
+    let l = c.len;
+    let role = c.role;
+    let plump = c.knob(g, 0, 0.17, 0.24) * if role == Role::Hauler { 1.25 } else { 1.0 } * if c.has(Motif::Sleek) { 0.85 } else { 1.0 };
+    let r = l * plump * 0.5;
+    let twin = c.form() == Form::Twin && !c.small();
+    let fx = if twin { r * 1.6 } else { 0.0 };
+    let xs: Vec<f32> = if twin { vec![fx, -fx] } else { vec![0.0] };
+    let stations = [(0.0, 0.15), (0.08, 0.62), (0.2, 0.9), (0.42, 1.0), (0.68, 0.92), (0.88, 0.62), (1.0, 0.3)];
+    let secs: Vec<Sec> = stations.iter().map(|&(t, k)| sec(-l * 0.5 + t * l * 0.92, r * 2.0 * k, r * 2.0 * k * 0.92, r * 0.1 * (t * PI).sin())).collect();
+    let double = c.h[3] > 0.5;
+    let crewed = c.crewed() || role == Role::Courier;
+    let fuselage = |x: f32| {
+        chain(&secs, Profile::Squircle(2.3), x, c.pal.hull, |i, p| {
+            let p = p.soft();
+            if crewed && i == 3 {
+                p.layer(Layer::windows(Vec3::Y).facing(Facing::Side).band(0.55, 0.7).rows(1).pitch((r * 0.25).max(0.35)).glow(2.4).seed(x + 1.0))
+            } else if i >= 1 {
+                p.layer(Layer::paint(Vec3::Y).facing(Facing::Side).band(0.36, if double { 0.5 } else { 0.44 }).rows(1 + double as u32))
+            } else {
+                p
+            }
         })
-        .collect();
-    m.with_all(parts)
+    };
+    let mut body: Vec<Part> = xs.iter().flat_map(|&x| fuselage(x)).collect();
+    let solids = Solid::of_parts(&body);
+    let z0 = secs[0].z;
+    // Chrome nose cone(s).
+    for &x in &xs {
+        body.push(part(Shape::sphere(24, r * 0.28).scale(vec3(1.0, 0.95, 1.6)).at_xyz(x, secs[1].y, z0 + l * 0.03), Chrome).smooth());
+    }
+    // The tail: a tall swept fin, or twin canted fins.
+    let fin_h = r * c.knob(g, 1, 1.2, 2.2);
+    let tail_t = secs[secs.len() - 2];
+    let fin = |x: f32, lean: f32| {
+        let a = cast(&solids, vec3(x, 0.0, tail_t.z - l * 0.2), Vec3::Y) - Vec3::Y * r * 0.1;
+        let b = cast(&solids, vec3(x, 0.0, tail_t.z + l * 0.02), Vec3::Y) - Vec3::Y * r * 0.1;
+        let up = vec3(lean, 1.0, 0.0).normalize() * fin_h;
+        [
+            part(blade(a, b, a + up + Vec3::Z * l * 0.16, b + up * 0.95 + Vec3::Z * l * 0.06, r * 0.07), c.pal.hull),
+            part(blade(a + up * 0.82 + Vec3::Z * l * 0.13, b + up * 0.8 + Vec3::Z * l * 0.05, a + up * 1.02 + Vec3::Z * l * 0.165, b + up * 0.97 + Vec3::Z * l * 0.062, r * 0.05), c.pal.trim),
+        ]
+    };
+    if c.h[7] < 0.5 || twin {
+        for &x in &xs {
+            body.extend(fin(x, 0.0));
+        }
+    } else {
+        body.extend(fin(r * 0.35, 0.5));
+        body.extend(fin(-r * 0.35, -0.5));
+    }
+    // Wings for the small and the elegant.
+    let mut span = r + fx;
+    if c.small() || c.has(Motif::Winged) || twin {
+        let s = along(&secs, 0.55);
+        let wspan = if twin { fx * 2.0 } else { r * c.knob(g, 6, 2.2, 3.2) };
+        let wing = |k: f32| {
+            let a = vec3(k * r * 0.3, s.y - r * 0.35, s.z - l * 0.12);
+            let b = vec3(k * r * 0.3, s.y - r * 0.35, s.z + l * 0.1);
+            let tip = vec3(k * wspan, s.y - r * 0.15, s.z + l * 0.08);
+            let (lo, hi) = if k > 0.0 { (0.88, 1.0) } else { (0.0, 0.12) };
+            part(blade(a, b, tip, tip + Vec3::Z * l * 0.06, r * 0.08), c.pal.hull).layer(Layer::paint(Vec3::X).band(lo, hi))
+        };
+        body.extend([wing(-1.0), wing(1.0)]);
+        span = span.max(wspan);
+    }
+    // Nacelles on short pylons.
+    let mut glows = vec![];
+    if c.has(Motif::Podded) || c.form() == Form::Spindle || matches!(role, Role::Gunship | Role::Capital | Role::Hauler) {
+        let nr = r * 0.38;
+        let nl = l * 0.4;
+        let s = along(&secs, 0.72);
+        let x = fx + r * 1.35 + nr;
+        let y = s.y - r * 0.3;
+        let nac = vec![
+            part(Shape::capsule(20, nr, nl).at_xyz(x, y, s.z), c.pal.hull).soft().layer(Layer::paint(Vec3::Z).band(0.0, 0.22)),
+            part(Shape::sphere(16, nr * 0.55).scale(vec3(1.0, 1.0, 1.5)).at_xyz(x, y, s.z - nl * 0.48), Chrome).smooth(),
+            part(blade(vec3(fx + r * 0.6, y + r * 0.15, s.z - nl * 0.2), vec3(fx + r * 0.6, y + r * 0.15, s.z + nl * 0.15), vec3(x, y, s.z - nl * 0.12), vec3(x, y, s.z + nl * 0.2), nr * 0.3), c.pal.hull),
+        ];
+        body.extend(nac.iter().cloned());
+        body.extend(nac.into_iter().map(Part::mirror_x));
+        for k in [-1.0, 1.0] {
+            let (p, gl) = nozzle(c, vec3(k * x, y, s.z + nl * 0.45), nr * 0.75);
+            body.extend(p);
+            glows.push(gl);
+        }
+        span = span.max(x + nr);
+    }
+    // Main engine(s) in the tail cone.
+    let tail = *secs.last().unwrap();
+    for &x in &xs {
+        let (p, gl) = nozzle(c, vec3(x, tail.y, tail.z - r * 0.15), r * 0.38);
+        body.extend(p);
+        glows.push(gl);
+    }
+    // A bubble cockpit.
+    if !twin {
+        let at = cast(&solids, vec3(0.0, 0.0, -l * 0.5 + l * 0.16), Vec3::Y);
+        body.push(canopy(at - Vec3::Y * r * 0.12, r * 0.8, r * 0.55, l * 0.2, false));
+    }
+    // Freighters: a belly pod in the trim colour.
+    if role == Role::Hauler {
+        let s = along(&secs, 0.5);
+        body.push(part(Shape::capsule(24, r * 0.85, l * 0.55).scale(vec3(1.2, 0.9, 1.0)).at_xyz(0.0, s.y - r * 1.25, s.z), c.pal.trim).soft().layer(Layer::paint(Vec3::Z).band(0.45, 0.55)));
+    }
+    if c.has(Motif::Ringed) {
+        let s = along(&secs, 0.4);
+        body.extend(hoop(20, r * 1.05, r * 1.18, l * 0.02, s.y, s.z, Chrome).into_iter().map(Part::soft));
+    }
+    let mut m = Model::new().with_all(body);
+    for i in 0..c.guns.min(6) {
+        let up = if i % 2 == 0 { 1.0 } else { -1.0 };
+        let at = cast(&solids, vec3(fx, 0.0, -l * 0.5 + l * (0.3 + 0.12 * (i / 2) as f32)), Vec3::Y * up);
+        m = m.with_all(turret(c, Gun::Dome, at, up, r * 0.22, 2));
+    }
+    let m = with_glows(m, glows);
+    lights(m, vec3(-span, 0.0, 0.0), vec3(0.0, fin_h, tail_t.z + l * 0.1))
 }
 
-/// Navigation lights at the widest point.
-fn lights(c: &Ctx, m: Model) -> Model {
-    let s = c.spine.iter().max_by(|a, b| a.w.total_cmp(&b.w)).unwrap();
-    let x = c.span.max(s.w * 0.5) * 1.05;
-    m.glow(glow(Blink, vec3(-x, s.y, s.z), vec3(1.0, 0.2, 0.2), 0.8)).glow(glow(Blink, vec3(x, s.y, s.z), vec3(0.2, 1.0, 0.4), 0.8))
-}
+// ---- the model -----------------------------------------------------------------------------
 
-const FEATURES: [Feature; 15] = [armour, bridge, wings, nacelles, engines, fins, spikes, hoops, bulbs, crystals, struts, equipment, turrets, greebles, lights];
+/// How much a school bevels its edges, as a fraction of hull length.
+fn bevel(school: School, round: f32) -> f32 {
+    let k = match school {
+        School::Wedge | School::Cathedral | School::Junker => 0.002,
+        School::Frame => 0.004,
+        School::Lancer | School::Saucer => 0.006,
+        School::Seed | School::Deco => 0.01,
+    };
+    k * (0.6 + round * 2.0)
+}
 
 /// The model for a design. Pure and deterministic.
 pub fn design(key: DesignKey) -> Model {
     let d = Design::of(key);
     let f = Faction::of(key.faction);
     let rng = Rng::new(mix64(key.seed as u64 ^ 0x5419_9e11 ^ (key.faction.0 as u64) << 40));
-    let mut g = Gen::seeded(rng.fork(0).next_u64().0);
-    let st = style(&d, &f, &mut g);
-    let sp = spec(&d, &st);
-    let metal = if d.has(Motif::Chrome) { *g.pick(&[Chrome, Brushed, Titanium]) } else { *g.pick(&[Brushed, Gunmetal, Titanium, Chrome, Brushed, Gunmetal]) };
-    let lamp = super::structures::lamp(key.faction);
-    let mut ctx = Ctx {
-        d: d.clone(),
-        st,
-        sp,
-        spine: vec![Section { z: 0.0, w: 1.0, h: 1.0, y: 0.0, x: 0.0 }; 2],
-        span: 0.0,
-        paint: Livery(f.pattern),
-        accent: Trim(f.pattern),
-        metal,
-        lamp,
-        lamp_color: f.lamp,
-        rng,
+    let school = f.language.school;
+    let len = 1.9 * d.hull.radius * f.language.slender.sqrt().min(1.08);
+    let c = Ctx { d: d.clone(), role: key.role, tier: key.tier.min(2), h: f.language.habits, pal: palette(&f, &d), len, guns: d.hull.high as usize, rng };
+    let mut g = c.gen(1);
+    let m = match school {
+        School::Wedge => wedge(&c, &mut g),
+        School::Lancer => lancer(&c, &mut g),
+        School::Frame => frame(&c, &mut g),
+        School::Seed => seed(&c, &mut g),
+        School::Junker => junker(&c, &mut g),
+        School::Saucer => saucer(&c, &mut g),
+        School::Cathedral => cathedral(&c, &mut g),
+        School::Deco => deco(&c, &mut g),
     };
-    let mut bg = ctx.gen(1);
-    let body = match d.form {
-        Form::Spine => body_spine(&ctx, &mut bg),
-        Form::Twin => body_twin(&ctx, &mut bg),
-        Form::Ring => body_ring(&ctx, &mut bg),
-        Form::Delta => body_delta(&ctx, &mut bg),
-        Form::Block => body_block(&ctx, &mut bg),
-        Form::Spindle => body_spindle(&ctx, &mut bg),
-        Form::Disc => body_disc(&ctx, &mut bg),
-        Form::Cluster => body_cluster(&ctx, &mut bg),
-    };
-    ctx.spine = body.spine;
-    ctx.span = body.span;
-    // Bevels: modest for most (heavy rounding with smooth shading reads as
-    // moulded plastic), generous for organic hulls, none for crystal ones.
-    let round = ctx.st.round * ctx.sp.width * 0.55;
-    FEATURES.iter().fold(Model::new().with_all(body.parts), |m, feat| feat(&ctx, m)).rounded(round).liveried(f.paint, f.trim)
+    m.rounded(len * bevel(school, f.language.round)).liveried(f.paint, f.trim)
 }

@@ -25,7 +25,12 @@ impl App {
     fn new() -> App {
         let seed = (date::now() * 1000.0) as u64 % 1_000_000;
         let seed = option_env!("DRIFTLIGHT_SEED").and_then(|s| s.parse().ok()).unwrap_or(seed);
-        App { world: Some(gen::new_world(seed)), renderer: Renderer::new(), input: Input::default(), clicks: vec![], widgets: vec![], last: date::now(), acc: 0.0 }
+        let world = gen::new_world(seed);
+        let world = match option_env!("DRIFTLIGHT_DEMO") {
+            Some(stage) => driftlight::sim::demo::stage(world, stage),
+            None => world,
+        };
+        App { world: Some(world), renderer: Renderer::new(), input: Input::default(), clicks: vec![], widgets: vec![], last: date::now(), acc: 0.0 }
     }
 
     fn screen(&self) -> widgets::Screen {

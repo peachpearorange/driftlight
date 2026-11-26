@@ -125,6 +125,7 @@ fn layer_kind(k: LayerKind) -> f32 {
         LayerKind::Overlay => 1.0,
         LayerKind::Windows => 2.0,
         LayerKind::Strip => 3.0,
+        LayerKind::Paint => 4.0,
     }
 }
 

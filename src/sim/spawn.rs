@@ -24,7 +24,7 @@ fn role_of(b: &Brain) -> Option<Job> {
         Brain::Miner(_) => Some(Job::Miner),
         Brain::Patrol { .. } => Some(Job::Patrol),
         Brain::Pirate { .. } => Some(Job::Pirate),
-        Brain::Player => None,
+        Brain::Player | Brain::Escort { .. } | Brain::Guard { .. } | Brain::Assault { .. } | Brain::Raider { .. } => None,
     }
 }
 
@@ -94,8 +94,37 @@ fn spawn(w: World, sys: SysId, role: Job) -> World {
     let rng = w.rng;
     let generation = w.generation();
     let ((design, pos, name, yaw), rng) = rng.run(|g| (design_for(g, role, faction, generation), spawn_point(&w, sys, role, g), names::ship(g), g.range(0.0, 6.28)));
-    let s = new_ship(id, &name, design, sys, Body::at(pos, Quat::from_rotation_y(yaw)), brain_for(role, pos, w.time));
-    World { ships: w.ships.update(id, s), rng, ..w }
+    let w = World { rng, ..w };
+    // Warships travel in squads: a leader and a few escorts in formation.
+    let ((escorts, legend), w) = w.roll(|g| {
+        let n = match role {
+            Job::Patrol => g.int(1, 3),
+            Job::Pirate if g.chance(0.5) => g.int(1, 2),
+            _ => 0,
+        };
+        let escorts: Vec<DesignKey> = (0..n).map(|_| design_for(g, Job::Pirate, faction, generation)).map(|d| if d.role == Role::Courier { DesignKey { role: Role::Fighter, ..d } } else { d }).filter(|d| faction.get().builds(d.role)).collect();
+        let legend = (role == Job::Pirate && g.chance(0.05)).then(|| *g.pick(&LegendFx::ALL));
+        (escorts, legend)
+    });
+    let rot = Quat::from_rotation_y(yaw);
+    let w = if escorts.is_empty() {
+        let s = new_ship(id, &name, design, sys, Body::at(pos, rot), brain_for(role, pos, w.time));
+        World { ships: w.ships.update(id, s), ..w }
+    } else {
+        // The squad gets fresh ids; `id` stays unused.
+        let brain = brain_for(role, pos, w.time);
+        super::fleets::squad(w, sys, pos, rot, design, &escorts, brain, None).0
+    };
+    match legend {
+        Some(fx_) => {
+            let lead = w.ships.values().filter(|s| s.system == sys && s.body.pos.distance(pos) < 1.0).map(|s| s.id).next();
+            match lead {
+                Some(l) => w.with_ship(l, |s| super::sites::legendary(s, fx_)),
+                None => w,
+            }
+        }
+        None => w,
+    }
 }
 
 fn missing(w: &World) -> Vec<(SysId, Job)> {

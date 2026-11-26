@@ -39,6 +39,10 @@ pub fn new_ship(id: Id, name: &str, design: DesignKey, system: SysId, body: Body
         beam: None,
         wanted: None,
         throttle: 0.0,
+        subsys: [1.0; 4],
+        legend: None,
+        fleet: None,
+        wing: false,
     }
     .refit();
     Ship { hull: ship.fit.hull, ..ship }
@@ -286,8 +290,17 @@ pub fn new_world(seed: u64) -> World {
         facilities: OrdMap::new(),
         projectiles: Vector::new(),
         pods: OrdMap::new(),
+        sites: OrdMap::new(),
+        caches: OrdMap::new(),
+        battles: OrdMap::new(),
         fx: Vector::new(),
         player: Player {
+            scrap: OrdMap::new(),
+            stash: Vector::new(),
+            ap: 100.0,
+            wingmen: Vector::new(),
+            orders: Orders::FormUp,
+            cracking: None,
             ship: pid,
             credits: 3_000,
             crew: Vector::new(),
@@ -312,12 +325,15 @@ pub fn new_world(seed: u64) -> World {
             pixel: 1,
             zoom: 1.0,
             showroom: None,
+            scanning: false,
+            tacs: None,
         },
         timers: Timers::default(),
     };
     let world = World { next_id: next, ..world };
     // Let the economy and traffic settle before the player looks.
     let world = super::spawn::populate_all(world);
+    let world = super::sites::seed(world);
     let start = world.sys(SysId(0)).name.clone();
     let home_name = world.stations[&home].name.clone();
     let hull = Design::of(starter(seed)).title();

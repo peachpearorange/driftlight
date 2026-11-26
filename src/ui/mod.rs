@@ -13,5 +13,8 @@ use crate::sim::world::World;
 
 /// One frame of gameplay: messages, piloting, then `n` fixed sim steps.
 pub fn frame(w: World, input: &input::Input, msgs: Vec<msg::Msg>, steps: usize, dt: f32) -> World {
-    w.fold_in(msgs, update::update).pipe(|w| input::pilot(w, input)).pipe(|w| (0..steps).fold(w, |w, _| crate::sim::step::step(w, dt)))
+    let w = w.fold_in(msgs, update::update).pipe(|w| input::pilot(w, input));
+    // The targeting computer slows time to a crawl.
+    let dt = if w.view.tacs.is_some() { dt * crate::sim::world::TACS_TIME } else { dt };
+    (0..steps).fold(w, |w, _| crate::sim::step::step(w, dt))
 }

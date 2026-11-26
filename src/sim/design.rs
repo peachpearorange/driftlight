@@ -397,7 +397,7 @@ impl Design {
             })
             .collect();
         let form = weighted(&mut g, &forms);
-        let n = g.int(2, 4) as usize;
+        let n = g.int(1, 3) as usize;
         let mut motifs: Vec<Motif> = vec![];
         let mut pool = lang.motifs.clone();
         while motifs.len() < n && !pool.is_empty() {
@@ -412,7 +412,7 @@ impl Design {
         }
         // A rare wildcard keeps every catalogue surprising.
         if g.chance(0.15) {
-            let m = *g.pick(&Motif::ALL);
+            let m = g.pick(f.language.school.motifs()).0;
             if !motifs.contains(&m) {
                 motifs.push(m);
             }
@@ -583,6 +583,10 @@ pub enum ModuleKind {
     Gyrostabilizer,
     Nanofiber,
     PowerRelay,
+    /// Resolves cosmic signatures faster.
+    SurveyScanner,
+    /// Cracks relic and data caches faster, and more safely.
+    Analyzer,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -598,7 +602,7 @@ pub struct ModuleStats {
 }
 
 impl ModuleKind {
-    pub const ALL: [ModuleKind; 10] = [
+    pub const ALL: [ModuleKind; 12] = [
         ModuleKind::ShieldBooster,
         ModuleKind::FluxCapacitor,
         ModuleKind::Afterburner,
@@ -609,6 +613,8 @@ impl ModuleKind {
         ModuleKind::Gyrostabilizer,
         ModuleKind::Nanofiber,
         ModuleKind::PowerRelay,
+        ModuleKind::SurveyScanner,
+        ModuleKind::Analyzer,
     ];
     pub fn stats(self) -> ModuleStats {
         use Slot::*;
@@ -626,6 +632,8 @@ impl ModuleKind {
             ModuleKind::Gyrostabilizer => s("Gyrostabilizer", "+10% weapon damage.", Low, 2.0, 15.0, 1.0, 6_500),
             ModuleKind::Nanofiber => s("Nanofiber Frame", "+12% turn, +8% thrust; -5% hull.", Low, 0.0, 10.0, 0.5, 4_000),
             ModuleKind::PowerRelay => s("Power Relay", "+12% powergrid.", Low, 0.0, 15.0, 1.0, 5_000),
+            ModuleKind::SurveyScanner => s("Survey Scanner", "Resolves signatures 2x faster.", Mid, 6.0, 30.0, 1.0, 5_500),
+            ModuleKind::Analyzer => s("Relic Analyzer", "Cracks caches 2x faster, safer.", Mid, 4.0, 30.0, 1.0, 6_000),
         };
         st
     }
@@ -707,6 +715,10 @@ pub struct ShipStats {
     pub cpu_used: f32,
     pub mass: f32,
     pub sig: f32,
+    /// Probe strength for resolving signatures.
+    pub scan: f32,
+    /// Cache-cracking speed.
+    pub hack: f32,
 }
 
 /// Apply a fit to a hull.
@@ -736,6 +748,8 @@ pub fn fitted(h: &HullStats, guns: &[WeaponKind], mods: &[ModuleKind]) -> ShipSt
         cpu_used: rep.cpu,
         mass: h.mass,
         sig: h.sig,
+        scan: 1.0,
+        hack: 1.0,
     };
     let mut hold = h.hold;
     // Each kind applies once, at the summed strength of its copies.
@@ -773,6 +787,8 @@ pub fn fitted(h: &HullStats, guns: &[WeaponKind], mods: &[ModuleKind]) -> ShipSt
                 s.hull *= 1.0 - 0.05 * k;
             }
             ModuleKind::PowerRelay => {}
+            ModuleKind::SurveyScanner => s.scan *= 1.0 + k,
+            ModuleKind::Analyzer => s.hack *= 1.0 + k,
         }
     }
     s.cargo = (hold - rep.volume).max(0.0).round() as u32;

@@ -405,13 +405,9 @@ fn painted(p: Vec2, paint: Vec3, seed: u64) -> Texel {
 #[derive(Clone, Copy, Debug)]
 pub enum Motif {
     Plain,
-    /// Diagonal stripes in the trim colour.
-    Stripe { angle: f32, period: f32, width: f32 },
     /// Hazard chevrons.
     Chevron { period: f32 },
-    /// Blotchy two-tone camouflage.
-    Camo { scale: u32, threshold: f32 },
-    /// Warped "tiger" slashes.
+    /// Warped "tiger" slashes: raider warpaint.
     Tiger { period: f32, warp: f32 },
 }
 
@@ -437,37 +433,37 @@ impl Livery {
     }
 }
 
+/// Livery `k`: a finish, not a colour scheme — the colours come from the
+/// faction, the stripes and two-tones from paint layers on the parts. Paint
+/// schemes are kept clean so a hull reads as one colour with a little trim.
 pub fn livery(k: u8) -> Livery {
     let mut g = crate::rng::Gen::seeded(0x11_7e_ee + k as u64 * 7919);
     let l = Livery { base: Vec3::ONE, trim: Vec3::ONE, cols: 2, rows: 2, rivets: false, chip: 0.2, grime: 0.25, gloss: 0.4, motif: Motif::Plain, seed: g.u64() };
-    let stripe = |g: &mut crate::rng::Gen| Motif::Stripe { angle: *g.pick(&[0.0, 0.785, -0.785, 1.5708]), period: *g.pick(&[16.0, 32.0]), width: g.range(2.0, 6.0) };
-    match k % 6 {
-        // Glossy, seamless, sweeping bands.
-        1 => Livery { cols: 1, rows: g.int(1, 2) as u32, chip: 0.0, grime: 0.05, gloss: 0.18, motif: stripe(&mut g), ..l },
-        // Battered, chevroned, filthy.
-        2 => Livery { cols: g.int(2, 4) as u32, rows: g.int(2, 3) as u32, rivets: true, chip: 0.55, grime: 0.6, gloss: 0.6, motif: if g.chance(0.6) { Motif::Chevron { period: 16.0 } } else { Motif::Camo { scale: 3, threshold: 0.6 } }, ..l },
-        // Crisp riveted plates, pinstripes.
-        3 => Livery { cols: g.int(2, 3) as u32, rows: 4, rivets: true, chip: 0.08, grime: 0.15, gloss: 0.3, motif: Motif::Stripe { angle: 0.0, period: 32.0, width: 1.5 }, ..l },
-        // Tiger slashes over scratched plate.
-        4 => Livery { cols: g.int(1, 3) as u32, rows: g.int(1, 3) as u32, chip: 0.35, grime: 0.4, gloss: 0.35, motif: Motif::Tiger { period: g.range(9.0, 14.0), warp: g.range(3.0, 6.0) }, ..l },
-        // Camouflage blotches, matte.
-        5 => Livery { cols: g.int(1, 2) as u32, rows: g.int(1, 2) as u32, chip: 0.2, grime: 0.3, gloss: 0.7, motif: Motif::Camo { scale: g.int(2, 4) as u32, threshold: g.range(0.5, 0.6) }, ..l },
-        _ => Livery { cols: 2, rows: 2, rivets: g.chance(0.5), chip: g.range(0.05, 0.3), grime: g.range(0.1, 0.4), motif: stripe(&mut g), ..l },
+    match k % 12 {
+        // Showroom gloss: big seamless panels.
+        1 | 7 => Livery { cols: 1, rows: g.int(1, 2) as u32, chip: 0.0, grime: 0.03, gloss: 0.15, ..l },
+        // Raider warpaint over battered plate.
+        2 => Livery { cols: 3, rows: 2, rivets: true, chip: 0.5, grime: 0.5, gloss: 0.6, motif: Motif::Tiger { period: g.range(10.0, 14.0), warp: g.range(3.0, 5.0) }, ..l },
+        8 => Livery { cols: 2, rows: 3, rivets: true, chip: 0.55, grime: 0.55, gloss: 0.6, motif: Motif::Chevron { period: 16.0 }, ..l },
+        // Navy plate: crisp riveted panels.
+        3 | 9 => Livery { cols: g.int(2, 3) as u32, rows: 4, rivets: true, chip: 0.06, grime: 0.12, gloss: 0.35, ..l },
+        // Smooth long panels.
+        4 | 10 => Livery { cols: 1, rows: 3, chip: 0.04, grime: 0.06, gloss: 0.22, ..l },
+        // Workhorse: scuffed and grimy.
+        5 | 11 => Livery { cols: 2, rows: 2, rivets: true, chip: 0.3, grime: 0.35, gloss: 0.5, ..l },
+        // Grown shell: seamless, glossy.
+        6 => Livery { cols: 1, rows: 1, chip: 0.0, grime: 0.0, gloss: 0.12, ..l },
+        _ => Livery { cols: 2, rows: 2, rivets: true, chip: 0.15, grime: 0.25, ..l },
     }
 }
 
 fn motif_mask(p: Vec2, m: Motif, seed: u64) -> f32 {
     match m {
         Motif::Plain => 0.0,
-        Motif::Stripe { angle, period, width } => {
-            let v = p.x * angle.cos() + p.y * angle.sin();
-            ramp(width * 0.5 - (v.rem_euclid(period) - width * 0.5).abs(), -0.3, 0.3)
-        }
         Motif::Chevron { period } => {
             let v = (p.x - 16.0).abs() + p.y;
             if v.rem_euclid(period) < period * 0.5 && p.y > 20.0 { 1.0 } else { 0.0 }
         }
-        Motif::Camo { scale, threshold } => ramp(fbm(p, scale, 3, seed + 5), threshold - 0.02, threshold + 0.02),
         Motif::Tiger { period, warp } => {
             let v = p.y + (fbm(p, 2, 2, seed + 9) - 0.5) * warp * 4.0 + p.x * 0.3;
             let w = 1.0 + 2.5 * vnoise(p, 4, seed + 11);
@@ -502,7 +498,7 @@ pub fn livery_texel(p: Vec2, l: &Livery) -> Texel {
     let paint = Texel::new(mask(shade, trim, 0.0), sheen, 0.4).with_height(0.55 + 0.4 * bevel).with_ao(0.78 + 0.22 * bevel);
 
     // Unpainted panels: dark gunmetal plating.
-    let bare_panel = pl.id < 0.12 + 0.25 * l.grime;
+    let bare_panel = pl.id < 0.02 + 0.12 * l.grime;
     let gunmetal = Texel::new(mask(0.5 * tone * (1.0 - 0.3 * dirt), 0.0, 1.0), 0.45 + 0.2 * dirt, 0.75).with_height(0.5 + 0.4 * bevel).with_ao(0.75 + 0.25 * bevel);
     let surface = if bare_panel { gunmetal } else { paint };
 
@@ -524,7 +520,7 @@ pub fn livery_texel(p: Vec2, l: &Livery) -> Texel {
     let mark_ticks = mark_box && (pl.local.x * 1.5).rem_euclid(1.0) < 0.55;
 
     // A vent plate on a few sub-panels.
-    let vent = sub.id > 0.94 && sub.edge > 0.8 && sub.local.y.rem_euclid(0.8) < 0.4;
+    let vent = l.grime > 0.05 && sub.id > 0.94 && sub.edge > 0.8 && sub.local.y.rem_euclid(0.8) < 0.4;
 
     surface
         .pick(worn, chipped || scratch)

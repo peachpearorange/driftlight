@@ -207,8 +207,16 @@ void main() {
     vec3 tint = v_tint.rgb;
     float wet = v_tint.a;
     if (v_tint2.a > 0.5) {
-        // Livery masks: shade, trim, bare metal -> this part's paint.
-        vec3 paint = mix(v_tint.rgb, v_tint2.rgb, A.g);
+        // Livery masks: shade, trim, bare metal -> this part's paint. A
+        // paint layer swaps in the trim colour inside its band(s).
+        float band = 0.0;
+        if (v_layer.w > 3.5) {
+            float t = v_mask.y;
+            float rows = max(v_band.z, 1.0);
+            float k = (t - v_band.x) / max(v_band.y - v_band.x, 1e-4);
+            band = step(0.0, k) * step(k, 1.0) * (rows > 1.5 ? step(fract(k * rows - 0.0001), 0.55) : 1.0);
+        }
+        vec3 paint = mix(v_tint.rgb, v_tint2.rgb, max(A.g, band));
         // Paint reads as painted metal: a touch desaturated.
         paint = mix(paint, vec3(dot(paint, vec3(0.3, 0.55, 0.15))), 0.12);
         A.rgb = mix(paint, vec3(0.6, 0.62, 0.66), A.b) * A.r;
@@ -219,7 +227,7 @@ void main() {
 
     // ---- layered material: an overlay confined to a band of the part ----
     float kind = v_layer.w;
-    if (kind > 0.5) {
+    if (kind > 0.5 && kind < 3.5) {
         float t = v_mask.y;
         float lo = v_band.x;
         float hi = v_band.y;

@@ -34,7 +34,9 @@ pub fn key_msg(mode: Mode, k: KeyCode) -> Option<Msg> {
     use KeyCode::*;
     let flying = matches!(mode, Mode::Flight);
     Some(match k {
-        F if flying => Msg::Dock,
+        F if flying => Msg::Interact,
+        Y if flying => Msg::Order(Orders::Engage),
+        U if flying => Msg::Order(Orders::FormUp),
         J if flying => Msg::Jump,
         M if matches!(mode, Mode::Flight | Mode::Map) => Msg::ToggleMap,
         Tab if flying => Msg::CycleTarget,
@@ -43,7 +45,8 @@ pub fn key_msg(mode: Mode, k: KeyCode) -> Option<Msg> {
         C if flying => Msg::ToggleCruise,
         H | F1 => Msg::ToggleHelp,
         Z if flying => Msg::ToggleShields,
-        V => Msg::ToggleMouseSteer,
+        V if flying => Msg::Tacs,
+        N => Msg::ToggleMouseSteer,
         K => Msg::Showroom(0),
         P => Msg::PixelScale,
         Escape if matches!(mode, Mode::Map) => Msg::ToggleMap,
@@ -54,6 +57,7 @@ pub fn key_msg(mode: Mode, k: KeyCode) -> Option<Msg> {
         Key4 if !flying => Msg::Tab(crate::sim::world::Tab::Crew),
         Key5 if !flying => Msg::Tab(crate::sim::world::Tab::Industry),
         Key6 if !flying => Msg::Tab(crate::sim::world::Tab::Outfit),
+        Key7 if !flying => Msg::Tab(crate::sim::world::Tab::Workshop),
         _ => return None,
     })
 }
@@ -73,6 +77,19 @@ pub fn messages(w: &World, input: &Input) -> Vec<Msg> {
         let zoom = (input.wheel != 0.0).then(|| Msg::Zoom(-input.wheel.signum() * 0.12));
         return input.pressed.iter().filter_map(|&k| showroom_msg(k)).chain(zoom).collect();
     }
+    // While TACS is up the number keys queue shots.
+    if w.view.tacs.is_some() {
+        let tacs = input.pressed.iter().filter_map(|&k| match k {
+            KeyCode::Key1 => Some(Msg::TacsQueue(Subsystem::Engines)),
+            KeyCode::Key2 => Some(Msg::TacsQueue(Subsystem::Weapons)),
+            KeyCode::Key3 => Some(Msg::TacsQueue(Subsystem::Shields)),
+            KeyCode::Key4 => Some(Msg::TacsQueue(Subsystem::Reactor)),
+            KeyCode::V | KeyCode::Space | KeyCode::Enter => Some(Msg::Tacs),
+            KeyCode::Escape => Some(Msg::TacsCancel),
+            _ => None,
+        });
+        return tacs.collect();
+    }
     let keys = input.pressed.iter().filter_map(|&k| key_msg(w.view.mode, k));
     let zoom = (input.wheel != 0.0).then(|| Msg::Zoom(-input.wheel.signum() * 0.12));
     keys.chain(zoom).collect()
@@ -81,6 +98,8 @@ pub fn messages(w: &World, input: &Input) -> Vec<Msg> {
 /// Translate held keys and the mouse into the player ship's controls.
 pub fn pilot(w: World, input: &Input) -> World {
     use KeyCode::*;
+    let scanning = w.view.mode == Mode::Flight && input.down(B);
+    let w = if w.view.scanning != scanning { w.with_view(|v| View { scanning, ..v }) } else { w };
     if w.view.mode != Mode::Flight || w.view.showroom.is_some() {
         return w;
     }

@@ -241,8 +241,8 @@ impl StationKind {
         use ModuleKind::*;
         match self {
             StationKind::Shipyard | StationKind::Foundry => &ModuleKind::ALL,
-            StationKind::Hub => &[ShieldBooster, FluxCapacitor, CargoExpander, Afterburner],
-            StationKind::Den => &[Afterburner, Gyrostabilizer, Nanofiber, HeatSink],
+            StationKind::Hub => &[ShieldBooster, FluxCapacitor, CargoExpander, Afterburner, SurveyScanner, Analyzer],
+            StationKind::Den => &[Afterburner, Gyrostabilizer, Nanofiber, HeatSink, SurveyScanner],
             StationKind::Outpost | StationKind::Refinery => &[MiningLaser, CargoExpander, ArmorPlate],
             _ => &[],
         }

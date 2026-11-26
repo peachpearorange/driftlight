@@ -55,6 +55,10 @@ pub enum LayerKind {
     Windows,
     /// A dashed emissive line (dash period = `pitch`).
     Strip,
+    /// Livery parts only: the band takes the part's secondary paint — a
+    /// stripe, a nose band or a two-tone belly. `rows` > 1 splits it into
+    /// that many stripes.
+    Paint,
 }
 
 /// Which faces of a part a layer may land on, judged per face.
@@ -131,6 +135,10 @@ impl Layer {
     }
     pub fn overlay(mat: Mat, axis: Vec3) -> Layer {
         Layer { glow: 0.0, ..Layer::new(LayerKind::Overlay, mat, axis) }
+    }
+    /// A band in the part's trim colour (see [`LayerKind::Paint`]).
+    pub fn paint(axis: Vec3) -> Layer {
+        Layer { glow: 0.0, facing: Facing::Any, ..Layer::new(LayerKind::Paint, Mat::Plate, axis) }
     }
     pub fn strip(mat: Mat, axis: Vec3) -> Layer {
         Layer { pitch: 6.0, glow: 4.0, ..Layer::new(LayerKind::Strip, mat, axis) }

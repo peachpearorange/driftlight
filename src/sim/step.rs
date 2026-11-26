@@ -20,6 +20,9 @@ pub const SYSTEMS: &[(&str, System)] = &[
     ("economy", economy::economy),
     ("industry", industry::run),
     ("population", spawn::populate),
+    ("sites", sites::tick),
+    ("fleets", fleets::tick),
+    ("tacs", tacs::tick),
     ("fauna", life::creatures),
     ("effects", life::effects),
     ("contracts", missions::tick),
@@ -49,6 +52,8 @@ pub fn autopilot_goal(w: &World) -> Option<(SysId, Vec3, f32)> {
         Target::Station(_) => DOCK_RANGE * 0.5,
         Target::Gate(_) => 0.0,
         Target::Asteroid(_) => 150.0,
+        Target::Cache(_) => 120.0,
+        Target::Site(id) => w.sites.get(&id).map_or(250.0, |s| if s.kind.rooms() > 0 { 90.0 } else { 1_200.0 }),
         _ => 250.0,
     };
     Some((w.target_system(t)?, w.target_pos(t)?, stop))

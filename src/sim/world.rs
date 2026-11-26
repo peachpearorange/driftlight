@@ -88,6 +88,14 @@ pub enum Brain {
     Miner(MineStage),
     Patrol { waypoint: Vec3, until: f64 },
     Pirate { lurk: Vec3, until: f64 },
+    /// Fly in formation `slot` (leader-local) off `leader`; fight what it fights.
+    Escort { leader: Id, slot: Vec3 },
+    /// Hold `post` in a site's pocket; shoot intruders.
+    Guard { site: Id, post: Vec3 },
+    /// A battle fleet's flagship: drive at `goal` and engage everything hostile.
+    Assault { goal: Vec3 },
+    /// Raiders sent against one of the player's facilities.
+    Raider { facility: Id },
 }
 
 #[derive(Clone, Debug)]
@@ -128,6 +136,189 @@ pub struct Ship {
     /// Bounty mission id if this ship is a wanted mark.
     pub wanted: Option<Id>,
     pub throttle: f32,
+    /// Subsystem integrity, 0..1: engines, weapons, shields, reactor.
+    pub subsys: [f32; 4],
+    /// A legendary: tougher, mutates once when hurt, drops a legendary weapon.
+    pub legend: Option<Legend>,
+    /// Fleet-battle membership: (battle, side).
+    pub fleet: Option<(Id, u8)>,
+    /// One of the player's wingmen.
+    pub wing: bool,
+}
+
+/// Subsystems a targeting computer can single out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Subsystem {
+    Engines,
+    Weapons,
+    Shields,
+    Reactor,
+}
+
+impl Subsystem {
+    pub const ALL: [Subsystem; 4] = [Subsystem::Engines, Subsystem::Weapons, Subsystem::Shields, Subsystem::Reactor];
+    pub fn name(self) -> &'static str {
+        match self {
+            Subsystem::Engines => "ENGINES",
+            Subsystem::Weapons => "WEAPONS",
+            Subsystem::Shields => "SHIELDS",
+            Subsystem::Reactor => "REACTOR",
+        }
+    }
+    /// How hard it is to hit (multiplies the base chance).
+    pub fn exposure(self) -> f32 {
+        match self {
+            Subsystem::Engines => 0.85,
+            Subsystem::Weapons => 0.7,
+            Subsystem::Shields => 0.9,
+            Subsystem::Reactor => 0.5,
+        }
+    }
+}
+
+/// What makes a legendary weapon legendary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LegendFx {
+    /// Every trigger pull throws a second bolt.
+    Twin,
+    /// Hits patch your own hull.
+    Vampiric,
+    /// Bolts burst for extra explosive damage.
+    Explosive,
+    /// +35% damage, +30% flux.
+    Overcharged,
+    /// Cycles 30% faster.
+    Rapid,
+    /// One shot in six lands for triple damage.
+    Lucky,
+}
+
+impl LegendFx {
+    pub const ALL: [LegendFx; 6] = [LegendFx::Twin, LegendFx::Vampiric, LegendFx::Explosive, LegendFx::Overcharged, LegendFx::Rapid, LegendFx::Lucky];
+    pub fn name(self) -> &'static str {
+        match self {
+            LegendFx::Twin => "Twinned",
+            LegendFx::Vampiric => "Vampiric",
+            LegendFx::Explosive => "Explosive",
+            LegendFx::Overcharged => "Overcharged",
+            LegendFx::Rapid => "Rapid",
+            LegendFx::Lucky => "Lucky",
+        }
+    }
+    pub fn blurb(self) -> &'static str {
+        match self {
+            LegendFx::Twin => "fires two bolts",
+            LegendFx::Vampiric => "hits repair your hull",
+            LegendFx::Explosive => "bolts burst on impact",
+            LegendFx::Overcharged => "+35% damage, +30% flux",
+            LegendFx::Rapid => "cycles 30% faster",
+            LegendFx::Lucky => "1 in 6 shots deals triple",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Legend {
+    pub fx: LegendFx,
+    /// Already shrugged off its first brush with death.
+    pub mutated: bool,
+}
+
+/// Workshop modifications, one per weapon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Tune {
+    /// +40% range.
+    LongBarrel,
+    /// +20% damage.
+    Capacitor,
+    /// -35% flux per shot.
+    Coolant,
+    /// -25% cycle time.
+    Loader,
+    /// Near-zero spread, +10% damage.
+    Gyro,
+}
+
+impl Tune {
+    pub const ALL: [Tune; 5] = [Tune::LongBarrel, Tune::Capacitor, Tune::Coolant, Tune::Loader, Tune::Gyro];
+    pub fn name(self) -> &'static str {
+        match self {
+            Tune::LongBarrel => "Long Barrel",
+            Tune::Capacitor => "Capacitor Coils",
+            Tune::Coolant => "Coolant Jacket",
+            Tune::Loader => "Rapid Loader",
+            Tune::Gyro => "Gyro Mount",
+        }
+    }
+    pub fn blurb(self) -> &'static str {
+        match self {
+            Tune::LongBarrel => "+40% range",
+            Tune::Capacitor => "+20% damage",
+            Tune::Coolant => "-35% flux per shot",
+            Tune::Loader => "-25% cycle time",
+            Tune::Gyro => "no spread, +10% dmg",
+        }
+    }
+    /// Components to build it.
+    pub fn recipe(self) -> &'static [(Scrap, u32)] {
+        match self {
+            Tune::LongBarrel => &[(Scrap::Steel, 6), (Scrap::Optics, 2)],
+            Tune::Capacitor => &[(Scrap::Circuits, 4), (Scrap::Plasma, 3)],
+            Tune::Coolant => &[(Scrap::Steel, 3), (Scrap::Polymer, 4)],
+            Tune::Loader => &[(Scrap::Steel, 4), (Scrap::Circuits, 3)],
+            Tune::Gyro => &[(Scrap::Optics, 3), (Scrap::Circuits, 2), (Scrap::Exotics, 1)],
+        }
+    }
+}
+
+/// Salvaged components: what wrecks, caches and junk break down into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Scrap {
+    Steel,
+    Circuits,
+    Optics,
+    Plasma,
+    Polymer,
+    Exotics,
+}
+
+impl Scrap {
+    pub const ALL: [Scrap; 6] = [Scrap::Steel, Scrap::Circuits, Scrap::Optics, Scrap::Plasma, Scrap::Polymer, Scrap::Exotics];
+    pub fn name(self) -> &'static str {
+        match self {
+            Scrap::Steel => "Steel",
+            Scrap::Circuits => "Circuits",
+            Scrap::Optics => "Optics",
+            Scrap::Plasma => "Plasma",
+            Scrap::Polymer => "Polymer",
+            Scrap::Exotics => "Exotics",
+        }
+    }
+}
+
+pub type Parts = OrdMap<Scrap, u32>;
+
+/// An item in the player's stash.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Loot {
+    Weapon { kind: WeaponKind, legend: Option<LegendFx>, tune: Option<Tune> },
+}
+
+impl Loot {
+    pub fn name(&self) -> String {
+        match self {
+            Loot::Weapon { kind, legend, tune } => {
+                let mut n = kind.stats().name.to_string();
+                if let Some(l) = legend {
+                    n = format!("{} {}", l.name(), n);
+                }
+                if tune.is_some() {
+                    n.push('+');
+                }
+                n
+            }
+        }
+    }
 }
 
 /// A weapon in a mount, with its own reload clock.
@@ -135,10 +326,45 @@ pub struct Ship {
 pub struct Mount {
     pub kind: WeaponKind,
     pub cooldown: f32,
+    pub legend: Option<LegendFx>,
+    pub tune: Option<Tune>,
+}
+
+impl Mount {
+    pub fn new(kind: WeaponKind) -> Mount {
+        Mount { kind, cooldown: 0.0, legend: None, tune: None }
+    }
+    /// The weapon's numbers with its workshop tune and legendary effect.
+    pub fn stats(&self) -> WeaponStats {
+        let mut s = self.kind.stats();
+        match self.tune {
+            Some(Tune::LongBarrel) => s.ttl *= 1.4,
+            Some(Tune::Capacitor) => s.damage *= 1.2,
+            Some(Tune::Coolant) => s.flux *= 0.65,
+            Some(Tune::Loader) => s.cooldown *= 0.75,
+            Some(Tune::Gyro) => {
+                s.spread *= 0.1;
+                s.damage *= 1.1;
+            }
+            None => {}
+        }
+        match self.legend {
+            Some(LegendFx::Overcharged) => {
+                s.damage *= 1.35;
+                s.flux *= 1.3;
+            }
+            Some(LegendFx::Rapid) => s.cooldown *= 0.7,
+            _ => {}
+        }
+        s
+    }
+    pub fn loot(&self) -> Loot {
+        Loot::Weapon { kind: self.kind, legend: self.legend, tune: self.tune }
+    }
 }
 
 pub fn mounts(kinds: impl IntoIterator<Item = WeaponKind>) -> Vector<Mount> {
-    kinds.into_iter().map(|kind| Mount { kind, cooldown: 0.0 }).collect()
+    kinds.into_iter().map(Mount::new).collect()
 }
 
 impl Ship {
@@ -157,7 +383,10 @@ impl Ship {
     }
     /// Shields actually standing between us and harm.
     pub fn shielded(&self) -> bool {
-        self.shield_up && self.overload <= 0.0 && !self.venting
+        self.shield_up && self.overload <= 0.0 && !self.venting && self.subsys[2] > 0.0
+    }
+    pub fn broken(&self, s: Subsystem) -> bool {
+        self.subsys[s as usize] <= 0.0
     }
     pub fn flux_frac(&self) -> f32 {
         self.flux / self.stats().flux_cap
@@ -240,6 +469,201 @@ pub struct Facility {
     pub pos: Vec3,
     pub stock: f32,
     pub sold_total: i64,
+    /// 0..1; a wrecked facility produces nothing until repaired.
+    pub health: f32,
+    /// Point-defence turrets built (0..=3).
+    pub defense: u8,
+}
+
+pub const FACILITY_HP: f32 = 400.0;
+
+// ---- exploration ---------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SiteKind {
+    /// A pirate hideout in plain sight (a combat anomaly).
+    Hideout,
+    /// A fortified pirate base behind acceleration gates (a signature).
+    Base,
+    /// Drifting ruins with relic and data caches (a signature).
+    Ruins,
+    /// The wreckage of a battle, ripe for salvage (an anomaly).
+    Wrecks,
+}
+
+impl SiteKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            SiteKind::Hideout => "Pirate Hideout",
+            SiteKind::Base => "Pirate Base",
+            SiteKind::Ruins => "Ancient Ruins",
+            SiteKind::Wrecks => "Battle Wreckage",
+        }
+    }
+    /// Anomalies show up on the overview; signatures must be scanned.
+    pub fn hidden(self) -> bool {
+        matches!(self, SiteKind::Base | SiteKind::Ruins)
+    }
+    /// Pockets behind acceleration gates (0 = it all happens in open space).
+    pub fn rooms(self) -> u8 {
+        match self {
+            SiteKind::Base => 3,
+            SiteKind::Ruins => 1,
+            _ => 0,
+        }
+    }
+}
+
+/// A place worth finding: an anomaly or a cosmic signature, and the
+/// deadspace pockets behind its acceleration gates.
+#[derive(Clone, Debug)]
+pub struct Site {
+    pub id: Id,
+    pub system: SysId,
+    pub kind: SiteKind,
+    pub name: Rc<str>,
+    /// Where it lies in normal space (the entrance gate, for gated sites).
+    pub pos: Vec3,
+    /// Whose it is: the pirates who hold it.
+    pub faction: FactionId,
+    pub level: u8,
+    /// How faint its signal is (0 = an anomaly, visible to all).
+    pub sig: f32,
+    /// The player's scan progress, 0..1.
+    pub scan: f32,
+    /// Where its pockets start, far out in deadspace.
+    pub pocket: Vec3,
+    /// Pockets (or, for open sites, the one area) already populated.
+    pub spawned: u8,
+    /// Pockets cleared of guards.
+    pub cleared: u8,
+    pub expires: f64,
+}
+
+pub const POCKET_GAP: f32 = 30_000.0;
+pub const ACCEL_RANGE: f32 = 220.0;
+
+impl Site {
+    pub fn found(&self) -> bool {
+        self.scan >= 1.0
+    }
+    pub fn room_centre(&self, k: u8) -> Vec3 {
+        self.pocket + Vec3::Z * k as f32 * POCKET_GAP
+    }
+    /// The acceleration gate out of pocket `k` (the last one leads home).
+    pub fn exit_gate(&self, k: u8) -> Vec3 {
+        self.room_centre(k) + Vec3::new(0.0, 0.0, -2_400.0)
+    }
+    /// Which pocket `p` is in, if any.
+    pub fn room_at(&self, p: Vec3) -> Option<u8> {
+        (0..self.kind.rooms()).find(|&k| self.room_centre(k).distance(p) < 12_000.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CacheKind {
+    /// Relic: ancient hardware; cracked slowly, yields exotics and legendaries.
+    Relic,
+    /// Data: encrypted cores; yields credits and circuits.
+    Data,
+    /// A pirate commander's strongbox.
+    Strongbox,
+    /// A hulk to cut apart for components.
+    Hulk,
+}
+
+impl CacheKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            CacheKind::Relic => "Relic Cache",
+            CacheKind::Data => "Data Core",
+            CacheKind::Strongbox => "Strongbox",
+            CacheKind::Hulk => "Derelict Hulk",
+        }
+    }
+}
+
+/// A container to crack open (hold [F] in range).
+#[derive(Clone, Debug)]
+pub struct Cache {
+    pub id: Id,
+    pub system: SysId,
+    pub site: Option<Id>,
+    pub kind: CacheKind,
+    pub pos: Vec3,
+    pub level: u8,
+    /// 0..1 cracked.
+    pub progress: f32,
+    /// Security left; spikes wear it down and at 0 the contents are lost.
+    pub integrity: f32,
+}
+
+pub const CACHE_RANGE: f32 = 260.0;
+
+/// Two fleets meeting in anger.
+#[derive(Clone, Debug)]
+pub struct Battle {
+    pub id: Id,
+    pub system: SysId,
+    pub pos: Vec3,
+    pub sides: [FactionId; 2],
+    pub ends: f64,
+    /// Ships lost per side.
+    pub losses: [u32; 2],
+    /// Enemy ships the player has destroyed, per side.
+    pub player_kills: [u32; 2],
+}
+
+/// A companion who flies alongside you, with opinions about how you live.
+#[derive(Clone, Debug)]
+pub struct Wingman {
+    pub name: Rc<str>,
+    pub persona: Persona,
+    pub design: DesignKey,
+    /// The ship they fly, when they're out.
+    pub ship: Option<Id>,
+    /// -100..100: how they feel about you. At 100 their perk wakes.
+    pub affinity: f32,
+    /// Knocked out of the fight: back on duty after this time.
+    pub down_until: f64,
+    pub wage: i64,
+}
+
+/// What a wingman cares about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Persona {
+    /// Likes bounties and pay; hates charity.
+    Mercenary,
+    /// Likes standing by allies and hunting pirates; hates bullying traders.
+    Idealist,
+    /// Likes salvage and cracked caches; hates waste.
+    Scavenger,
+}
+
+impl Persona {
+    pub fn name(self) -> &'static str {
+        match self {
+            Persona::Mercenary => "Mercenary",
+            Persona::Idealist => "Idealist",
+            Persona::Scavenger => "Scavenger",
+        }
+    }
+    pub fn perk(self) -> &'static str {
+        match self {
+            Persona::Mercenary => "Bounty Hunter: +25% bounties",
+            Persona::Idealist => "Shield Brother: +15% damage vs pirates",
+            Persona::Scavenger => "Scrapper: +50% components",
+        }
+    }
+}
+
+/// Wingman orders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Orders {
+    /// Stay in formation; fight back when the player does.
+    FormUp,
+    /// Engage the player's target.
+    Engage,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -254,6 +678,8 @@ pub struct Projectile {
     pub color: Vec3,
     /// Guided munitions chase this ship.
     pub seek: Option<Id>,
+    /// Legendary effect riding on the bolt.
+    pub fx: Option<LegendFx>,
 }
 
 /// A jettisoned cargo pod or wreck salvage, scooped by flying close.
@@ -266,6 +692,9 @@ pub struct Pod {
     pub cargo: Cargo,
     pub credits: i64,
     pub ttl: f32,
+    /// Components and stash items, scooped along with the cargo.
+    pub scrap: Parts,
+    pub items: Vector<Loot>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -462,6 +891,16 @@ pub struct CrewMember {
 
 #[derive(Clone, Debug)]
 pub struct Player {
+    /// Salvaged components (weightless, kept in the workshop's lockers).
+    pub scrap: Parts,
+    /// Weapons waiting in storage.
+    pub stash: Vector<Loot>,
+    /// Targeting-computer action points (0..100).
+    pub ap: f32,
+    pub wingmen: Vector<Wingman>,
+    pub orders: Orders,
+    /// The cache being cracked.
+    pub cracking: Option<Id>,
     pub ship: Id,
     pub credits: i64,
     pub crew: Vector<CrewMember>,
@@ -481,6 +920,13 @@ impl Player {
     pub fn crew_skill(&self, role: CrewRole) -> f32 {
         self.crew.iter().filter(|c| c.role == role).map(|c| c.skill as f32).sum()
     }
+    /// Does a wingman with this persona ride along, and love you?
+    pub fn perk(&self, p: Persona) -> bool {
+        self.wingmen.iter().any(|w| w.persona == p && w.affinity >= 100.0)
+    }
+    pub fn scrap_of(&self, s: Scrap) -> u32 {
+        self.scrap.get(&s).copied().unwrap_or(0)
+    }
 }
 
 // ---- view state (UI is part of the world, too) ------------------------------------
@@ -493,6 +939,7 @@ pub enum Tab {
     Missions,
     Crew,
     Industry,
+    Workshop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -512,6 +959,8 @@ pub enum Target {
     Creature(Id),
     Facility(Id),
     Pod(Id),
+    Site(Id),
+    Cache(Id),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -546,7 +995,24 @@ pub struct View {
     pub zoom: f32,
     /// Model viewer: index into `content::gallery`.
     pub showroom: Option<usize>,
+    /// Holding the scanner on.
+    pub scanning: bool,
+    /// The targeting computer (time slows while it's up).
+    pub tacs: Option<Tacs>,
 }
+
+/// TACS: Targeting Assist and Combat System. Queue shots at a target's
+/// subsystems while time crawls, then let the computer fire them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tacs {
+    pub target: Id,
+    pub queue: Vec<Subsystem>,
+}
+
+/// Action points per queued TACS shot.
+pub const TACS_COST: f32 = 25.0;
+/// Sim speed while TACS is up.
+pub const TACS_TIME: f32 = 0.06;
 
 // ---- the world ---------------------------------------------------------------------
 
@@ -564,6 +1030,9 @@ pub struct World {
     pub facilities: OrdMap<Id, Facility>,
     pub projectiles: Vector<Projectile>,
     pub pods: OrdMap<Id, Pod>,
+    pub sites: OrdMap<Id, Site>,
+    pub caches: OrdMap<Id, Cache>,
+    pub battles: OrdMap<Id, Battle>,
     pub fx: Vector<Fx>,
     pub player: Player,
     pub view: View,
@@ -576,6 +1045,9 @@ pub struct Timers {
     pub spawn: f32,
     pub facility_sale: f32,
     pub day: u32,
+    pub sites: f32,
+    pub battle: f32,
+    pub raid: f32,
 }
 
 pub const ECON_TICK: f32 = 3.0;
@@ -659,12 +1131,24 @@ impl World {
             Target::Creature(id) => self.creatures.get(&id).map(|c| c.body.pos),
             Target::Facility(id) => self.facilities.get(&id).map(|f| f.pos),
             Target::Pod(id) => self.pods.get(&id).map(|p| p.pos),
+            Target::Site(id) => self.sites.get(&id).map(|s| self.site_waypoint(s)),
+            Target::Cache(id) => self.caches.get(&id).map(|c| c.pos),
+        }
+    }
+
+    /// Where to fly for a site: the gate out of the pocket you're in, else
+    /// the entrance.
+    pub fn site_waypoint(&self, s: &Site) -> Vec3 {
+        let room = self.player_ship().filter(|p| p.system == s.system).and_then(|p| s.room_at(p.body.pos));
+        match room {
+            Some(k) => s.exit_gate(k),
+            None => s.pos,
         }
     }
 
     pub fn target_name(&self, t: Target) -> String {
         match t {
-            Target::Ship(id) => self.ships.get(&id).map_or("?".into(), |s| format!("{} ({})", s.name, s.spec().class)),
+            Target::Ship(id) => self.ships.get(&id).map_or("?".into(), |s| format!("{}{} ({})", if s.legend.is_some() { "* " } else { "" }, s.name, s.spec().class)),
             Target::Station(id) => self.stations.get(&id).map_or("?".into(), |s| format!("{} {}", s.name, s.kind.name())),
             Target::Gate(id) => self.gates.get(&id).map_or("?".into(), |g| format!("Gate to {}", self.sys(g.to).name)),
             Target::Asteroid(id) => self.asteroids.get(&id).map_or("?".into(), |a| format!("Asteroid ({} {:.0})", a.ore.name(), a.amount)),
@@ -673,7 +1157,9 @@ impl World {
                 CreatureKind::VoidEel => "Void Eel".into(),
             }),
             Target::Facility(id) => self.facilities.get(&id).map_or("?".into(), |f| format!("Your {}", f.kind.name())),
-            Target::Pod(id) => self.pods.get(&id).map_or("?".into(), |p| format!("Cargo pod ({})", cargo_total(&p.cargo))),
+            Target::Pod(id) => self.pods.get(&id).map_or("?".into(), |p| if p.items.is_empty() { format!("Cargo pod ({})", cargo_total(&p.cargo)) } else { "Loot".into() }),
+            Target::Site(id) => self.sites.get(&id).map_or("?".into(), |s| format!("{} (L{})", s.name, s.level)),
+            Target::Cache(id) => self.caches.get(&id).map_or("?".into(), |c| c.kind.name().into()),
         }
     }
 
@@ -686,6 +1172,8 @@ impl World {
             Target::Creature(id) => self.creatures.get(&id).map(|c| c.system),
             Target::Facility(id) => self.facilities.get(&id).map(|f| f.system),
             Target::Pod(id) => self.pods.get(&id).map(|p| p.system),
+            Target::Site(id) => self.sites.get(&id).map(|s| s.system),
+            Target::Cache(id) => self.caches.get(&id).map(|c| c.system),
         }
     }
 

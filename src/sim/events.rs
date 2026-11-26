@@ -14,6 +14,7 @@ pub enum Victim {
     Ship(Id),
     Creature(Id),
     Asteroid(Id),
+    Facility(Id),
 }
 
 #[derive(Clone, Debug)]
@@ -23,6 +24,8 @@ pub enum Event {
     Trade { ship: Id, station: Id, item: Commodity, qty: i64 },
     Jump { ship: Id, gate: Id },
     Note(String, Vec3),
+    /// Patch a ship's hull (vampiric hits).
+    Heal { ship: Id, amount: f32 },
 }
 
 pub fn apply_all(w: World, events: Vec<Event>) -> World {
@@ -42,6 +45,7 @@ pub fn apply(w: World, e: Event) -> World {
         Event::Trade { ship, station, item, qty } => super::economy::trade(w.clone(), ship, station, item, qty).unwrap_or(w),
         Event::Jump { ship, gate } => super::nav::jump(w, ship, gate),
         Event::Note(text, color) => w.note(text, color),
+        Event::Heal { ship, amount } => w.with_ship(ship, |s| Ship { hull: (s.hull + amount).min(s.stats().hull), ..s }),
     }
 }
 

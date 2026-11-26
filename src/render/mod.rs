@@ -809,6 +809,9 @@ fn scene(w: &World, cam: &CamMats, sys: &StarSystem) -> Vec<Item> {
             })
         })
     }));
+    // Exploration: acceleration gates of found sites, and caches.
+    v.extend(w.sites.values().filter(|s| s.system == here && s.found() && s.kind.rooms() > 0).flat_map(|s| std::iter::once(s.pos).chain((0..s.spawned).map(|k| s.exit_gate(k))).collect::<Vec<_>>()).filter(|&p| visible(cam, p, 60.0, 30_000.0)).map(|p| item(ModelKey::AccelGate, cam, p, Quat::IDENTITY, 1.0)));
+    v.extend(w.caches.values().filter(|c| c.system == here && visible(cam, c.pos, 40.0, 10_000.0)).map(|c| item(ModelKey::Cache(c.kind), cam, c.pos, Quat::from_rotation_y(t * 0.1 + c.id as f32), 1.0)));
     v.extend(w.pods.values().filter(|p| p.system == here && visible(cam, p.pos, 5.0, 6_000.0)).map(|p| Item { phase: p.id as f32, ..item(ModelKey::Pod, cam, p.pos, Quat::from_rotation_z(t * 0.5 + p.id as f32) * Quat::from_rotation_x(t * 0.3), 1.0) }));
     v.extend(w.creatures.values().filter(|c| c.system == here && visible(cam, c.body.pos, 40.0, 12_000.0)).map(|c| Item { phase: c.phase, ..item(ModelKey::Creature(c.kind), cam, c.body.pos, c.body.rot, 1.0) }));
     v.extend(w.ships.values().filter(|s| s.system == here && visible(cam, s.body.pos, s.stats().radius * 2.0, 12_000.0)).map(|s| Item {
@@ -860,9 +863,16 @@ fn effects(w: &World, cam: &CamMats, here: SysId) -> Vec<Sprite> {
             Sprite::Beam { a: rel(muzzle), b: rel(hit), width: 1.6 + (w.time as f32 * 30.0).sin() * 0.4, color: Vec3::new(1.0, 0.7, 0.3) }
         })
     }));
+    // Legendaries burn with a golden halo.
+    v.extend(w.ships.values().filter(|s| s.system == here && s.legend.is_some()).map(|s| {
+        let pulse = 0.7 + 0.3 * (w.time as f32 * 3.0 + s.id as f32).sin();
+        Sprite::Point { pos: rel(s.body.pos + s.body.up() * s.stats().radius * 1.2), size: s.stats().radius * 0.9, color: Vec3::new(1.0, 0.75, 0.25) * pulse }
+    }));
     v.extend(w.ships.values().filter(|s| s.system == here && s.shielded()).map(|s| {
         let k = s.flux_frac();
-        let color = Vec3::new(0.3, 0.75, 1.0).lerp(Vec3::new(0.85, 0.45, 1.0), k) * (0.55 + 0.6 * k);
+        // Your own bubble wraps the camera's view; keep it faint until it's working.
+        let own = if s.is_player() { 0.25 + 0.75 * k } else { 1.0 };
+        let color = Vec3::new(0.3, 0.75, 1.0).lerp(Vec3::new(0.85, 0.45, 1.0), k) * (0.55 + 0.6 * k) * own;
         Sprite::Bubble { pos: rel(s.body.pos), size: crate::sim::combat::shield_radius(&s.stats()), color }
     }));
     v.extend(w.fx.iter().filter(|f| f.system == here).map(|f| {

@@ -30,6 +30,7 @@ pub fn jump(w: World, ship: Id, gate: Id) -> World {
     if !is_player {
         return w;
     }
+    let w = super::fleets::follow(w, g.system, g.to, pos, rot);
     let name = w.sys(g.to).name.clone();
     let owner = w.sys(g.to).owner;
     let star = w.sys(g.to).star.class;

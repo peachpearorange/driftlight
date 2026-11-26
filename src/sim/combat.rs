@@ -41,7 +41,7 @@ struct Volley {
 
 fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
     let docked = !matches!(w.view.mode, Mode::Flight | Mode::Map) && s.is_player();
-    if docked || s.controls.cruise || s.overload > 0.0 || s.venting || !(s.controls.fire || s.controls.fire2) {
+    if docked || s.controls.cruise || s.overload > 0.0 || s.venting || s.broken(Subsystem::Weapons) || !(s.controls.fire || s.controls.fire2) {
         return None;
     }
     let st = effective_stats(w, s);
@@ -50,7 +50,7 @@ fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
     let mut ammo = if s.is_player() { s.cargo.get(&Commodity::Munitions).copied().unwrap_or(0) * SALVO_PER_MUNITION } else { u32::MAX };
     let mut v = Volley { ship: s.id, shots: vec![], fired: vec![], flux: 0.0, munitions: 0 };
     for (i, m) in s.mounts.iter().enumerate() {
-        let ws = m.kind.stats();
+        let ws = m.stats();
         let trigger = if ws.guided { s.controls.fire2 } else { s.controls.fire };
         if !trigger || m.cooldown > 0.0 || flux + ws.flux > st.flux_cap || (ws.guided && ammo == 0) {
             continue;
@@ -61,19 +61,27 @@ fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
             v.munitions += 1;
         }
         let aim = Quat::from_euler(glam::EulerRot::YXZ, g.range(-1.0, 1.0) * ws.spread, g.range(-1.0, 1.0) * ws.spread, 0.0);
-        let dir = s.body.rot * aim * Vec3::NEG_Z;
-        let launch = if ws.guided { dir * ws.speed * 0.4 + s.body.up() * 30.0 } else { dir * ws.speed };
-        v.shots.push(Projectile {
-            system: s.system,
-            pos: s.body.pos + s.body.rot * muzzle(&st, i, n),
-            vel: s.body.vel + launch,
-            ttl: ws.ttl,
-            damage: ws.damage * st.gunnery,
-            dtype: ws.dtype,
-            owner: s.id,
-            color: if s.is_player() && m.kind == WeaponKind::PulseLaser { Vec3::new(0.4, 1.0, 0.9) } else { bolt_color(s.faction, m.kind) },
-            seek: if ws.guided { s.target } else { None },
-        });
+        let lucky = m.legend == Some(LegendFx::Lucky) && g.chance(1.0 / 6.0);
+        let base_color = if s.is_player() && m.kind == WeaponKind::PulseLaser { Vec3::new(0.4, 1.0, 0.9) } else { bolt_color(s.faction, m.kind) };
+        let bolts = if m.legend == Some(LegendFx::Twin) { 2 } else { 1 };
+        for b in 0..bolts {
+            let aim = if b == 0 { aim } else { aim * Quat::from_rotation_y(0.012) };
+            let dir = s.body.rot * aim * Vec3::NEG_Z;
+            let launch = if ws.guided { dir * ws.speed * 0.4 + s.body.up() * 30.0 } else { dir * ws.speed };
+            let side = s.body.right() * (b as f32 * 0.8);
+            v.shots.push(Projectile {
+                system: s.system,
+                pos: s.body.pos + s.body.rot * muzzle(&st, i, n) + side,
+                vel: s.body.vel + launch,
+                ttl: ws.ttl,
+                damage: ws.damage * st.gunnery * if lucky { 3.0 } else { 1.0 },
+                dtype: ws.dtype,
+                owner: s.id,
+                color: if m.legend.is_some() { base_color.lerp(Vec3::new(1.0, 0.85, 0.3), 0.5) * if lucky { 2.0 } else { 1.2 } } else { base_color },
+                seek: if ws.guided { s.target } else { None },
+                fx: m.legend,
+            });
+        }
         v.fired.push(i);
     }
     v.flux = flux - s.flux;
@@ -99,7 +107,7 @@ fn apply_volley(w: World, v: Volley) -> World {
     let w = World { projectiles: ps, ..w };
     w.with_ship(v.ship, |s| Ship {
         flux: s.flux + v.flux,
-        mounts: s.mounts.iter().enumerate().map(|(i, m)| if fired.contains(&i) { Mount { cooldown: m.kind.stats().cooldown, ..*m } } else { *m }).collect(),
+        mounts: s.mounts.iter().enumerate().map(|(i, m)| if fired.contains(&i) { Mount { cooldown: m.stats().cooldown, ..*m } } else { *m }).collect(),
         cargo: if v.munitions > 0 && s.is_player() { super::economy::add_cargo(s.cargo, Commodity::Munitions, -((v.munitions as f32 / SALVO_PER_MUNITION as f32).ceil() as i64)) } else { s.cargo },
         ..s
     })
@@ -138,10 +146,19 @@ pub fn projectiles(w: World, dt: f32) -> World {
             .find(|s| swept_hit(p.pos, next, s.body.pos, if s.shielded() { shield_radius(&s.stats()) } else { s.stats().radius }))
             .map(|s| Victim::Ship(s.id))
             .or_else(|| w.creatures.values().filter(|c| c.system == p.system).find(|c| swept_hit(p.pos, next, c.body.pos, creature_radius(c.kind))).map(|c| Victim::Creature(c.id)))
-            .or_else(|| w.asteroids.values().filter(|a| a.system == p.system).find(|a| swept_hit(p.pos, next, a.pos, a.radius)).map(|a| Victim::Asteroid(a.id)));
+            .or_else(|| w.asteroids.values().filter(|a| a.system == p.system).find(|a| swept_hit(p.pos, next, a.pos, a.radius)).map(|a| Victim::Asteroid(a.id)))
+            .or_else(|| w.facilities.values().filter(|f| f.system == p.system && f.health > 0.0 && w.ships.get(&p.owner).is_some_and(|o| !o.is_player() && !o.wing)).find(|f| swept_hit(p.pos, next, f.pos, 16.0)).map(|f| Victim::Facility(f.id)));
         match victim {
             Some(v) => {
                 evs.push(Event::Damage { victim: v, amount: p.damage, dtype: p.dtype, by: p.owner, at: next });
+                match p.fx {
+                    Some(LegendFx::Explosive) => {
+                        evs.push(Event::Damage { victim: v, amount: p.damage * 0.4, dtype: DamageType::Explosive, by: p.owner, at: next });
+                        evs.push(fx(p.system, FxKind::Explosion, next, Vec3::ZERO, 0.5, 9.0, Vec3::new(1.0, 0.6, 0.25)));
+                    }
+                    Some(LegendFx::Vampiric) if matches!(v, Victim::Ship(_)) => evs.push(Event::Heal { ship: p.owner, amount: p.damage * 0.25 }),
+                    _ => {}
+                }
                 let big = p.dtype == DamageType::Explosive;
                 evs.push(fx(p.system, if big { FxKind::Flash } else { FxKind::Spark }, next, -vel * 0.02, if big { 0.5 } else { 0.25 }, if big { 14.0 } else { 4.0 }, p.color));
             }
@@ -176,7 +193,15 @@ pub fn hostile(w: &World, a: &Ship, b: &Ship) -> bool {
     if grudge(a, b) || grudge(b, a) {
         return true;
     }
-    match (a.is_player(), b.is_player()) {
+    // Battle lines trump peacetime relations.
+    if let (Some((ba, sa)), Some((bb, sb))) = (a.fleet, b.fleet) {
+        if ba == bb {
+            return sa != sb;
+        }
+    }
+    let side = |s: &Ship| s.is_player() || s.wing;
+    match (side(a), side(b)) {
+        (true, true) => false,
         (true, false) => hostile_to_player(w, b.faction),
         (false, true) => hostile_to_player(w, a.faction),
         _ => a.faction.relation(b.faction) < -0.5,
@@ -213,6 +238,7 @@ pub fn damage(w: World, victim: Victim, amount: f32, dtype: DamageType, by: Id, 
             }
             let st = s.stats();
             let was_hostile = w.ships.get(&by).is_some_and(|b| hostile(&w, b, &s));
+            let amount = amount * if s.broken(Subsystem::Reactor) { 1.5 } else { 1.0 } * if by_player && s.faction.is_pirate() && w.player.perk(Persona::Idealist) { 1.15 } else { 1.0 };
             let s2 = if s.shielded() {
                 let flux = s.flux + amount * dtype.vs_shield() * st.shield_eff;
                 if flux >= st.flux_cap {
@@ -224,6 +250,15 @@ pub fn damage(w: World, victim: Victim, amount: f32, dtype: DamageType, by: Id, 
                 Ship { hull: s.hull - amount * dtype.vs_hull(), ..s.clone() }
             };
             let overloaded = s2.overload > 0.0 && s.overload <= 0.0;
+            // Legendaries shrug off their first brush with death.
+            let mutates = s2.legend.is_some_and(|l| !l.mutated) && s2.hull < st.hull * 0.45 && s2.hull > 0.0;
+            let s2 = if mutates { Ship { hull: s2.hull + st.hull * 0.3, flux: 0.0, overload: 0.0, venting: false, subsys: [1.0; 4], legend: s2.legend.map(|l| Legend { mutated: true, ..l }), ..s2 } } else { s2 };
+            let w = if mutates {
+                let w = events::apply(w, fx(s.system, FxKind::Flash, s.body.pos, Vec3::ZERO, 0.9, st.radius * 4.0, Vec3::new(1.0, 0.8, 0.3)));
+                w.note(format!("* {} MUTATES! Its hull knits and its shields flare back.", s.name.to_uppercase()), Vec3::new(1.0, 0.8, 0.3))
+            } else {
+                w
+            };
             let hull = s2.hull;
             let s2 = Ship { calm: 0.0, grudge: Some((by, w.time + 40.0)), ..s2 };
             let w = World { ships: w.ships.update(id, s2), ..w }.pipe_if(by_player && !was_hostile && !s.is_player(), |w| rep_ripple(w, s.faction, -1.5));
@@ -250,6 +285,17 @@ pub fn damage(w: World, victim: Victim, amount: f32, dtype: DamageType, by: Id, 
                     Ship { cargo: super::economy::add_cargo(s.cargo, Commodity::Biogel, n), ..s }
                 })
                 .note("The creature comes apart in a cloud of light. You recover biogel.", Vec3::new(0.6, 0.9, 1.0))
+            } else {
+                w
+            }
+        }
+        Victim::Facility(id) => {
+            let Some(f) = w.facilities.get(&id).cloned() else { return w };
+            let health = (f.health - amount / FACILITY_HP).max(0.0);
+            let w = World { facilities: w.facilities.update(id, Facility { health, ..f.clone() }), ..w };
+            if health <= 0.0 && f.health > 0.0 {
+                let w = explode(w, f.system, f.pos, 30.0, Vec3::new(1.0, 0.6, 0.25));
+                w.note(format!("Your {} has been wrecked. Repair it from the Industry tab.", f.kind.name()), Vec3::new(1.0, 0.4, 0.3))
             } else {
                 w
             }
@@ -282,13 +328,17 @@ fn destroy(w: World, id: Id, by: Id, at: Vec3) -> World {
         let t = w.time;
         return w.with_view(|v| View { mode: Mode::Dead { since: t }, autopilot: false, ..v });
     }
+    let was_hostile = w.ships.get(&by).is_some_and(|b| hostile(&w, b, &s));
     let w = World { ships: w.ships.without(&id), ..w };
     let w = super::salvage::wreck(w, &s);
     let w = super::missions::on_ship_destroyed(w, &s);
+    let w = super::fleets::on_ship_lost(w, &s, by);
     if by != w.player.ship {
         return w;
     }
-    let bounty = if s.faction.is_pirate() { (s.stats().price / 40).max(250) } else { 0 };
+    let w = super::fleets::affinity(w, if s.faction.is_pirate() { "pirate" } else if was_hostile { "enemy" } else { "innocent" });
+    let bounty = if s.faction.is_pirate() { (s.stats().price / 40).max(250) * if s.legend.is_some() { 4 } else { 1 } } else { 0 };
+    let bounty = if w.player.perk(Persona::Mercenary) { bounty * 5 / 4 } else { bounty };
     let w = World { player: Player { kills: w.player.kills + 1, ..w.player.clone() }, ..w }.pipe(|w| rep_ripple(w, s.faction, -12.0));
     if bounty > 0 {
         w.credit(bounty).note(format!("Destroyed {}. Bounty paid: {} cr.", s.name, bounty), Vec3::new(1.0, 0.85, 0.4))
@@ -300,9 +350,11 @@ fn destroy(w: World, id: Id, by: Id, at: Vec3) -> World {
 /// Mining beams: the nearest well-aligned rock in range feeds the hold.
 pub fn mining(w: World, dt: f32) -> World {
     let docked = !matches!(w.view.mode, Mode::Flight | Mode::Map);
+    // Only ships that are mining, or just stopped, need touching.
     let beams: Vec<(Id, Option<(Id, f32, Vec3)>)> = w
         .ships
         .values()
+        .filter(|s| s.controls.mine || s.beam.is_some())
         .map(|s| {
             if !s.controls.mine || (docked && s.is_player()) {
                 return (s.id, None);

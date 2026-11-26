@@ -1,0 +1,422 @@
+//! Fleets: squads in formation, set-piece battles between hostile factions,
+//! the player's wingmen, and raids on the player's holdings.
+//!
+//! * Patrols and raiders fly as **squads**: a leader and escorts holding a
+//!   wedge off its quarters, fighting what it fights.
+//! * Every few minutes two hostile factions bring **fleets** to a border
+//!   system — flagships, line ships and fighter screens, twenty-odd hulls.
+//!   Anyone can join in: every enemy of a side you kill pays a combat bounty
+//!   from the other, and the winners reward those who stood with them. The
+//!   wreckage stays behind to be picked over.
+//! * **Wingmen** are companions with opinions (Fallout-style affinity): they
+//!   like and dislike what you do, and at full affinity their perk wakes.
+//!   Knocked out, they bail and rejoin after a while.
+//! * Your facilities get **raided** ("another settlement needs your help"):
+//!   fly to their defence, or fortify them with turrets.
+
+use super::data::*;
+use super::design::catalog;
+use super::events::{self, fx};
+use super::gen::new_ship;
+use super::names;
+use super::world::*;
+use crate::fp::Pipe;
+use crate::rng::Gen;
+use glam::{Quat, Vec3};
+use std::rc::Rc;
+
+const BATTLE_EVERY: f32 = 170.0;
+const BATTLE_LENGTH: f64 = 420.0;
+const RAID_EVERY: f32 = 260.0;
+
+const NEWS: Vec3 = Vec3::new(1.0, 0.75, 0.4);
+const GOOD: Vec3 = Vec3::new(0.5, 1.0, 0.6);
+
+/// Formation slot `i` (0-based) in a wedge behind the leader.
+pub fn slot(i: usize, spacing: f32) -> Vec3 {
+    let row = (i / 2 + 1) as f32;
+    let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+    Vec3::new(side * row * spacing, ((i % 3) as f32 - 1.0) * 0.2 * spacing, row * spacing * 0.8)
+}
+
+/// Spawn a leader with `brain` and escorts in wedge formation. Returns the
+/// world and the leader's id.
+#[allow(clippy::too_many_arguments)]
+pub fn squad(w: World, sys: SysId, at: Vec3, rot: Quat, leader: DesignKey, escorts: &[DesignKey], brain: Brain, fleet: Option<(Id, u8)>) -> (World, Id) {
+    let (lid, w) = w.fresh_id();
+    let (name, w) = w.roll(names::ship);
+    let lead = Ship { fleet, ..new_ship(lid, &name, leader, sys, Body::at(at, rot), brain) };
+    let spacing = lead.stats().radius * 3.0 + 40.0;
+    let w = World { ships: w.ships.update(lid, lead), ..w };
+    let w = escorts.iter().enumerate().fold(w, |w, (i, &d)| {
+        let (id, w) = w.fresh_id();
+        let (name, w) = w.roll(names::ship);
+        let s = slot(i, spacing);
+        let e = Ship { fleet, ..new_ship(id, &name, d, sys, Body::at(at + rot * s, rot), Brain::Escort { leader: lid, slot: s }) };
+        World { ships: w.ships.update(id, e), ..w }
+    });
+    (w, lid)
+}
+
+fn pick_design(g: &mut Gen, f: FactionId, roles: &[Role], tiers: &[u8], generation: u32) -> DesignKey {
+    let r = *g.pick(roles);
+    let r = if f.get().builds(r) { r } else { Role::Gunship };
+    let tier = *g.pick(tiers);
+    *g.pick(&catalog(f, r, tier, generation, 3))
+}
+
+// ---- battles --------------------------------------------------------------------------
+
+/// Pairs of factions with a quarrel, and where they'd fight it.
+fn quarrels(w: &World) -> Vec<(SysId, FactionId, FactionId)> {
+    w.galaxy
+        .systems
+        .iter()
+        .filter(|s| s.owner != INDEPENDENT)
+        .flat_map(|s| {
+            let pirates = w.galaxy.pirates_near(s.id);
+            let raid = (!s.owner.is_pirate() && pirates != INDEPENDENT).then_some((s.id, s.owner, pirates));
+            let border = s.lanes.iter().map(|&l| w.sys(l).owner).filter(|&o| o != INDEPENDENT && o != s.owner && s.owner.relation(o) < -0.4).map(|o| (s.id, s.owner, o)).collect::<Vec<_>>();
+            raid.into_iter().chain(border)
+        })
+        .collect()
+}
+
+fn fleet_for(g: &mut Gen, f: FactionId, generation: u32) -> (DesignKey, Vec<DesignKey>, DesignKey, Vec<DesignKey>) {
+    let flag_role = if f.get().builds(Role::Capital) { Role::Capital } else { Role::Gunship };
+    let tier = *g.pick(&[1u8, 2]);
+    let flagship = *g.pick(&catalog(f, flag_role, tier, generation, 3));
+    let screen: Vec<DesignKey> = (0..g.int(3, 5)).map(|_| pick_design(g, f, &[Role::Fighter, Role::Fighter, Role::Gunship], &[0, 1], generation)).collect();
+    let second = pick_design(g, f, &[Role::Gunship], &[1, 2], generation);
+    let wing: Vec<DesignKey> = (0..g.int(2, 4)).map(|_| pick_design(g, f, &[Role::Fighter, Role::Gunship], &[0, 1], generation)).collect();
+    (flagship, screen, second, wing)
+}
+
+fn start_battle(w: World) -> World {
+    let options = quarrels(&w);
+    if options.is_empty() {
+        return w;
+    }
+    let generation = w.generation();
+    let ((sys, a, b), w) = w.roll(|g| *g.pick(&options));
+    let (bid, w) = w.fresh_id();
+    let ((pos, axis, fleets), w) = w.roll(|g| {
+        let ang = g.range(0.0, std::f32::consts::TAU);
+        let pos = Vec3::new(ang.cos(), g.range(-0.05, 0.05), ang.sin()) * g.range(9_000.0, 16_000.0);
+        let axis = Vec3::new(-ang.sin(), 0.0, ang.cos());
+        (pos, axis, [fleet_for(g, a, generation), fleet_for(g, b, generation)])
+    });
+    let battle = Battle { id: bid, system: sys, pos, sides: [a, b], ends: w.time + BATTLE_LENGTH, losses: [0, 0], player_kills: [0, 0] };
+    let w = World { battles: w.battles.update(bid, battle), ..w };
+    let w = fleets.iter().enumerate().fold(w, |w, (side, (flag, screen, second, wing))| {
+        let dir = if side == 0 { -axis } else { axis };
+        let rot = Quat::from_rotation_arc(Vec3::NEG_Z, -dir);
+        let at = pos + dir * 4_500.0;
+        let (w, _) = squad(w, sys, at, rot, *flag, screen, Brain::Assault { goal: pos }, Some((bid, side as u8)));
+        let (w, _) = squad(w, sys, at + rot * Vec3::new(700.0, 120.0, 400.0), rot, *second, wing, Brain::Assault { goal: pos - dir * 400.0 }, Some((bid, side as u8)));
+        w
+    });
+    let msg = format!("FLEET ACTION in {}: {} engages {}. Pick a side - kills pay combat bounties.", w.sys(sys).name, a.name(), b.name());
+    w.note(msg, NEWS)
+}
+
+fn side_left(w: &World, bid: Id, side: u8) -> usize {
+    w.ships.values().filter(|s| s.fleet == Some((bid, side))).count()
+}
+
+fn end_battle(w: World, b: &Battle) -> World {
+    let left = [side_left(&w, b.id, 0), side_left(&w, b.id, 1)];
+    let winner = if left[0] == 0 && left[1] > 0 {
+        Some(1)
+    } else if left[1] == 0 && left[0] > 0 {
+        Some(0)
+    } else {
+        None
+    };
+    // Survivors go home: patrols again, or raiders.
+    let ships = crate::fp::map_vals(w.ships.clone(), |_, s| {
+        if s.fleet.is_some_and(|(id, _)| id == b.id) {
+            let brain = match s.brain {
+                Brain::Escort { .. } => s.brain.clone(),
+                _ if s.faction.is_pirate() => Brain::Pirate { lurk: s.body.pos, until: 0.0 },
+                _ => Brain::Patrol { waypoint: s.body.pos, until: 0.0 },
+            };
+            Ship { fleet: None, brain, ..s }
+        } else {
+            s
+        }
+    });
+    let w = World { ships, battles: w.battles.without(&b.id), ..w };
+    // The player sided with whoever's enemies they killed.
+    let ally = if b.player_kills[1] > b.player_kills[0] { Some(0) } else if b.player_kills[0] > 0 { Some(1) } else { None };
+    let w = match (winner, ally) {
+        (Some(win), Some(a)) if win == a => {
+            let f = b.sides[a];
+            let pay = 1_500 + 900 * (b.player_kills[0] + b.player_kills[1]) as i64;
+            let w = super::combat::rep_ripple(w, f, 10.0).credit(pay);
+            super::fleets::affinity(w, "ally").note(format!("Victory! {} thanks you for standing with them: {} cr and their favour.", f.name(), pay), GOOD)
+        }
+        (Some(win), _) => {
+            let msg = format!("The battle in {} is over: {} holds the field.", w.sys(b.system).name, b.sides[win].name());
+            w.note(msg, NEWS)
+        }
+        (None, _) => {
+            let msg = format!("The fleets in {} break off.", w.sys(b.system).name);
+            w.note(msg, NEWS)
+        }
+    };
+    // What's left of the dead becomes a salvage field.
+    if b.losses[0] + b.losses[1] >= 4 {
+        super::sites::spawn_site(w, b.system, SiteKind::Wrecks, Some(b.pos))
+    } else {
+        w
+    }
+}
+
+pub fn battles(w: World, dt: f32) -> World {
+    let t = w.timers.battle + dt;
+    let w = if t >= BATTLE_EVERY && w.battles.is_empty() {
+        start_battle(World { timers: Timers { battle: 0.0, ..w.timers }, ..w })
+    } else {
+        World { timers: Timers { battle: t.min(BATTLE_EVERY), ..w.timers }, ..w }
+    };
+    let over: Vec<Battle> = w.battles.values().filter(|b| w.time > b.ends || side_left(&w, b.id, 0) == 0 || side_left(&w, b.id, 1) == 0).cloned().collect();
+    over.iter().fold(w, end_battle)
+}
+
+/// Bookkeeping when any ship dies: battle losses and combat pay, wingmen
+/// knocked out.
+pub fn on_ship_lost(w: World, s: &Ship, by: Id) -> World {
+    let w = match s.fleet {
+        Some((bid, side)) if w.battles.contains_key(&bid) => {
+            let by_player = by == w.player.ship;
+            let w = World {
+                battles: crate::fp::update(w.battles.clone(), &bid, |b| {
+                    let mut b = b;
+                    b.losses[side as usize] += 1;
+                    if by_player {
+                        b.player_kills[side as usize] += 1;
+                    }
+                    b
+                }),
+                ..w
+            };
+            if by_player {
+                let payer = w.battles[&bid].sides[1 - side as usize];
+                let pay = (s.stats().price / 60).max(400);
+                w.credit(pay).note(format!("{} pays a combat bounty: {} cr.", payer.short(), pay), Vec3::new(1.0, 0.85, 0.4))
+            } else {
+                w
+            }
+        }
+        _ => w,
+    };
+    if !s.wing {
+        return w;
+    }
+    let t = w.time;
+    let name = s.name.clone();
+    let wingmen = w.player.wingmen.iter().map(|m| if m.ship == Some(s.id) { Wingman { ship: None, down_until: t + DAY_LENGTH * 0.4, ..m.clone() } } else { m.clone() }).collect();
+    w.with_player(|p| Player { wingmen, ..p }).note(format!("{} ejects! They'll be back in the fight before long.", name), Vec3::new(1.0, 0.6, 0.4))
+}
+
+// ---- wingmen --------------------------------------------------------------------------
+
+/// Pilots looking for a berth on your wing. Pure in (station, day).
+pub fn candidates(w: &World, station: Id) -> Vec<Wingman> {
+    let Some(st) = w.stations.get(&station) else { return vec![] };
+    let mut g = Gen::seeded(station as u64 * 977 + w.day() as u64 * 7_919 + 5);
+    let builder = if st.faction.is_pirate() || !st.faction.get().builds(Role::Fighter) { INDEPENDENT } else { st.faction };
+    let generation = w.generation();
+    (0..2)
+        .map(|_| {
+            let persona = *g.pick(&[Persona::Mercenary, Persona::Idealist, Persona::Scavenger]);
+            let role = *g.pick(&[Role::Fighter, Role::Fighter, Role::Gunship]);
+            let tier = g.int(0, 1) as u8;
+            let design = *g.pick(&catalog(builder, if builder.get().builds(role) { role } else { Role::Courier }, tier, generation, 3));
+            Wingman { name: names::person(&mut g).into(), persona, design, ship: None, affinity: g.range(0.0, 30.0), down_until: 0.0, wage: 120 + g.int(0, 4) as i64 * 40 }
+        })
+        .filter(|c| !w.player.wingmen.iter().any(|m| m.name == c.name))
+        .collect()
+}
+
+pub const MAX_WINGMEN: usize = 2;
+
+pub fn hiring_fee(m: &Wingman) -> i64 {
+    super::design::Design::of(m.design).hull.price / 6 + 1_000
+}
+
+pub fn hire(w: World, station: Id, name: &str) -> World {
+    let Some(m) = candidates(&w, station).into_iter().find(|c| &*c.name == name) else { return w };
+    if w.player.wingmen.len() >= MAX_WINGMEN {
+        return w.note("Your wing is full.", Vec3::new(1.0, 0.5, 0.4));
+    }
+    let fee = hiring_fee(&m);
+    if w.player.credits < fee {
+        return w.note("You can't cover their signing fee.", Vec3::new(1.0, 0.5, 0.4));
+    }
+    let msg = format!("{} ({}) joins your wing in a {}.", m.name, m.persona.name(), super::design::Design::of(m.design).title());
+    w.credit(-fee)
+        .with_player(|p| {
+            let mut wingmen = p.wingmen.clone();
+            wingmen.push_back(m);
+            Player { wingmen, ..p }
+        })
+        .note(msg, Vec3::new(0.6, 0.9, 1.0))
+}
+
+pub fn dismiss(w: World, name: &str) -> World {
+    let ship = w.player.wingmen.iter().find(|m| &*m.name == name).and_then(|m| m.ship);
+    let wingmen = w.player.wingmen.iter().filter(|m| &*m.name != name).cloned().collect();
+    let ships = match ship {
+        Some(id) => w.ships.without(&id),
+        None => w.ships.clone(),
+    };
+    World { ships, ..w }.with_player(|p| Player { wingmen, ..p }).note(format!("{} peels off and heads for the nearest bar.", name), Vec3::new(0.8, 0.8, 0.8))
+}
+
+/// Bring wingmen in `from` along to `pos` in `to` (gates, acceleration gates).
+pub fn follow(w: World, from: SysId, to: SysId, pos: Vec3, rot: Quat) -> World {
+    let ids: Vec<Id> = w.player.wingmen.iter().filter_map(|m| m.ship).collect();
+    ids.into_iter().enumerate().fold(w, |w, (i, id)| {
+        if w.ships.get(&id).is_none_or(|s| s.system != from) {
+            return w;
+        }
+        let at = pos + rot * slot(i, 60.0);
+        w.with_ship(id, |s| Ship { system: to, body: Body { pos: at, rot, vel: Vec3::ZERO, spin: Vec3::ZERO }, ..s })
+    })
+}
+
+/// Keep wingmen flying: launch them when they're fit and you're out, and
+/// let stragglers catch up.
+fn wing_upkeep(w: World) -> World {
+    if w.view.mode != Mode::Flight {
+        return w;
+    }
+    let Some(me) = w.player_ship().cloned() else { return w };
+    let pid = me.id;
+    let now = w.time;
+    let list: Vec<(usize, Wingman)> = w.player.wingmen.iter().cloned().enumerate().collect();
+    list.into_iter().fold(w, |w, (i, m)| {
+        let slot_i = slot(i, me.stats().radius * 3.0 + 40.0);
+        match m.ship.and_then(|id| w.ships.get(&id).cloned()) {
+            Some(s) if s.system != me.system || s.body.pos.distance(me.body.pos) > 30_000.0 => {
+                let at = me.body.pos + me.body.rot * slot_i;
+                w.with_ship(s.id, |s| Ship { system: me.system, body: Body { pos: at, rot: me.body.rot, vel: me.body.vel, spin: Vec3::ZERO }, ..s })
+            }
+            Some(_) => w,
+            None if now >= m.down_until => {
+                let (id, w) = w.fresh_id();
+                let at = me.body.pos + me.body.rot * slot_i * 3.0;
+                let s = Ship { wing: true, faction: INDEPENDENT, credits: 0, ..new_ship(id, &m.name, m.design, me.system, Body::at(at, me.body.rot), Brain::Escort { leader: pid, slot: slot_i }) };
+                let wingmen = w.player.wingmen.iter().map(|x| if x.name == m.name { Wingman { ship: Some(id), ..x.clone() } } else { x.clone() }).collect();
+                let w = World { ships: w.ships.update(id, s), ..w }.with_player(|p| Player { wingmen, ..p });
+                events::apply(w, fx(me.system, FxKind::Flash, at, Vec3::ZERO, 0.6, 30.0, Vec3::new(0.5, 0.8, 1.0)))
+            }
+            None => w,
+        }
+    })
+}
+
+/// How a persona takes something the player did.
+fn reaction(p: Persona, what: &str) -> f32 {
+    match (p, what) {
+        (Persona::Mercenary, "pirate" | "enemy") => 2.0,
+        (Persona::Mercenary, "ally") => 4.0,
+        (Persona::Mercenary, "crack") => 2.0,
+        (Persona::Idealist, "pirate") => 3.0,
+        (Persona::Idealist, "ally" | "defend") => 6.0,
+        (Persona::Idealist, "innocent") => -15.0,
+        (Persona::Scavenger, "salvage") => 1.5,
+        (Persona::Scavenger, "crack") => 6.0,
+        (Persona::Scavenger, "innocent") => -4.0,
+        (_, "innocent") => -2.0,
+        (_, "defend") => 3.0,
+        _ => 0.0,
+    }
+}
+
+/// Wingmen react to what the player just did.
+pub fn affinity(w: World, what: &str) -> World {
+    if w.player.wingmen.is_empty() {
+        return w;
+    }
+    let mut notes = vec![];
+    let wingmen = w
+        .player
+        .wingmen
+        .iter()
+        .map(|m| {
+            let d = reaction(m.persona, what);
+            let a = (m.affinity + d).clamp(-100.0, 100.0);
+            if m.affinity < 100.0 && a >= 100.0 {
+                notes.push((format!("{} trusts you completely. Perk: {}.", m.name, m.persona.perk()), Vec3::new(1.0, 0.85, 0.3)));
+            } else if d >= 4.0 {
+                notes.push((format!("{} liked that.", m.name), Vec3::new(0.6, 1.0, 0.7)));
+            } else if d <= -4.0 {
+                notes.push((format!("{} disliked that.", m.name), Vec3::new(1.0, 0.5, 0.4)));
+            }
+            if a <= -100.0 && m.affinity > -100.0 {
+                notes.push((format!("{} has had enough of you and leaves your wing.", m.name), Vec3::new(1.0, 0.4, 0.3)));
+            }
+            Wingman { affinity: a, ..m.clone() }
+        })
+        .collect::<im::Vector<_>>();
+    let quitters: Vec<Rc<str>> = wingmen.iter().filter(|m| m.affinity <= -100.0).map(|m| m.name.clone()).collect();
+    let w = w.with_player(|p| Player { wingmen, ..p });
+    let w = quitters.iter().fold(w, |w, n| dismiss(w, n));
+    notes.into_iter().fold(w, |w, (t, c)| w.note(t, c))
+}
+
+// ---- raids -----------------------------------------------------------------------------
+
+fn raid(w: World) -> World {
+    let targets: Vec<Facility> = w.facilities.values().filter(|f| f.health > 0.0).cloned().collect();
+    if targets.is_empty() || w.ships.values().any(|s| matches!(s.brain, Brain::Raider { .. })) {
+        return w;
+    }
+    let generation = w.generation();
+    let galaxy = w.galaxy.clone();
+    let ((f, dir, designs), w) = w.roll(|g| {
+        let f = g.pick(&targets).clone();
+        let pirates = galaxy.pirates_near(f.system);
+        let n = g.int(2, 3);
+        let designs: Vec<DesignKey> = (0..n).map(|_| pick_design(g, pirates, &[Role::Fighter, Role::Gunship], &[0, 1], generation)).collect();
+        (f, g.unit_vec3() * Vec3::new(1.0, 0.2, 1.0), designs)
+    });
+    let at = f.pos + dir.normalize_or_zero() * 3_500.0;
+    let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (f.pos - at).normalize_or_zero());
+    let (w, _) = squad(w, f.system, at, rot, designs[0], &designs[1..], Brain::Raider { facility: f.id }, None);
+    // Escorts raid too, rather than just flying formation.
+    let raiders: Vec<Id> = w.ships.values().filter(|s| matches!(s.brain, Brain::Escort { .. }) && s.body.pos.distance(at) < 800.0 && s.system == f.system).map(|s| s.id).collect();
+    let w = raiders.into_iter().fold(w, |w, id| w.with_ship(id, |s| Ship { brain: Brain::Raider { facility: f.id }, ..s }));
+    let st = w.stations.get(&f.station).map_or("?".into(), |s| s.name.to_string());
+    let msg = format!("RAID! Pirates are hitting your {} at {} ({}). Defend it!", f.kind.name(), st, w.sys(f.system).name);
+    w.note(msg, Vec3::new(1.0, 0.45, 0.35))
+}
+
+/// Facility turrets: point defence against anything hostile close by.
+fn defences(w: World) -> World {
+    let shots: Vec<Projectile> = w
+        .facilities
+        .values()
+        .filter(|f| f.defense > 0 && f.health > 0.0)
+        .filter_map(|f| {
+            let target = crate::fp::min_by_f32(w.ships.values().filter(|s| s.system == f.system && (matches!(s.brain, Brain::Raider { .. }) || super::combat::hostile_to_player(&w, s.faction)) && s.body.pos.distance(f.pos) < 1_600.0), |s| s.body.pos.distance(f.pos))?;
+            let lead = target.body.pos + target.body.vel * (target.body.pos.distance(f.pos) / 1_400.0);
+            let dir = (lead - f.pos).normalize_or_zero();
+            Some(Projectile { system: f.system, pos: f.pos + dir * 20.0, vel: dir * 1_400.0, ttl: 1.3, damage: 9.0 * f.defense as f32, dtype: DamageType::Energy, owner: f.id, color: Vec3::new(0.5, 1.0, 0.6), seek: None, fx: None })
+        })
+        .collect();
+    let mut ps = w.projectiles.clone();
+    ps.extend(shots);
+    World { projectiles: ps, ..w }
+}
+
+pub fn tick(w: World, dt: f32) -> World {
+    let t = w.timers.raid + dt;
+    let w = if t >= RAID_EVERY { raid(World { timers: Timers { raid: 0.0, ..w.timers }, ..w }) } else { World { timers: Timers { raid: t, ..w.timers }, ..w } };
+    // Turrets cycle twice a second.
+    let volley = (w.time * 2.0).floor() != ((w.time - dt as f64) * 2.0).floor();
+    w.pipe(|w| battles(w, dt)).pipe(wing_upkeep).pipe_if(volley, defences)
+}

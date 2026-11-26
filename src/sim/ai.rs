@@ -298,6 +298,90 @@ fn pirate(w: &World, s: &Ship, lurk: Vec3, until: f64) -> Decision {
     Decision { controls: c, brain: s.brain.clone(), target: None, events: vec![] }
 }
 
+/// Hold station at `slot` off a leader: match its velocity, close the
+/// gap, face where it faces; boost or cruise with it to keep up.
+pub fn formation(s: &Ship, leader: &Ship, slot: Vec3) -> Controls {
+    let goal = leader.body.pos + leader.body.rot * slot + leader.body.vel * 0.5;
+    let to = goal - s.body.pos;
+    let gap = to.length();
+    let cruise = leader.controls.cruise && gap < 2_500.0;
+    let boost = !cruise && gap > 500.0;
+    let mult = if cruise { super::flight::CRUISE_MULT } else if boost { super::flight::BOOST_MULT } else { 1.0 };
+    let speed = s.stats().speed * mult;
+    let want = (leader.body.vel + to * 0.9).clamp_length_max(speed);
+    let local = s.body.rot.inverse() * want / speed.max(1.0);
+    let thrust = Vec3::new(local.x * 2.0, local.y * 2.0, local.z).clamp(Vec3::splat(-1.0), Vec3::splat(1.0));
+    let heading = if gap > 250.0 { to } else { leader.body.forward() };
+    Controls { thrust, turn: face(&s.body, heading), boost, cruise, shield: leader.controls.shield, ..Controls::default() }
+}
+
+/// Who an escort should be shooting: the leader's mark, whoever is shooting
+/// at it or us, or any hostile close by.
+fn escort_target<'a>(w: &'a World, s: &Ship, leader: &Ship) -> Option<&'a Ship> {
+    let engage = if s.wing { w.player.orders == Orders::Engage } else { true };
+    let mark = leader.target.and_then(|t| w.ships.get(&t)).filter(|t| t.system == s.system && engage && hostile(w, s, t) && t.body.pos.distance(s.body.pos) < 4_000.0);
+    let player_mark = if s.wing && engage { match w.view.target { Some(Target::Ship(t)) => w.ships.get(&t).filter(|t| t.system == s.system && hostile(w, s, t)), _ => None } } else { None };
+    player_mark
+        .or(mark)
+        .or_else(|| attacker(w, s))
+        .or_else(|| attacker(w, leader))
+        .or_else(|| if s.wing { None } else { nearest_hostile(w, s, 1_800.0) })
+}
+
+fn escort(w: &World, s: &Ship, leader_id: Id, slot: Vec3) -> Decision {
+    let Some(leader) = w.ships.get(&leader_id).filter(|l| l.system == s.system) else {
+        // Leaderless: carry on alone — or, for a wingman, wait to be found.
+        if s.wing {
+            return idle(s, s.brain.clone());
+        }
+        let brain = if s.faction.is_pirate() { Brain::Pirate { lurk: s.body.pos, until: w.time } } else { Brain::Patrol { waypoint: s.body.pos, until: w.time } };
+        return idle(s, brain);
+    };
+    if let Some(e) = escort_target(w, s, leader) {
+        return Decision { controls: attack(s, e), brain: s.brain.clone(), target: Some(e.id), events: vec![] };
+    }
+    // Follow the leader through gates.
+    let jump = w.gates.values().find(|g| g.system == s.system && g.pos.distance(s.body.pos) < GATE_RANGE && leader.body.pos.distance(g.pos) < GATE_RANGE * 1.5);
+    let events = jump.filter(|_| leader.body.vel.length() > 5.0).map(|g| vec![Event::Jump { ship: s.id, gate: g.id }]).unwrap_or_default();
+    Decision { controls: formation(s, leader, slot), brain: s.brain.clone(), target: None, events }
+}
+
+fn guard(w: &World, s: &Ship, post: Vec3) -> Decision {
+    if let Some(e) = attacker(w, s).or_else(|| nearest_hostile(w, s, 3_500.0)) {
+        return Decision { controls: attack(s, e), brain: s.brain.clone(), target: Some(e.id), events: vec![] };
+    }
+    let mut c = arrive(&s.body, s.stats().speed, post, 40.0, false);
+    c.thrust *= 0.6;
+    Decision { controls: c, brain: s.brain.clone(), target: None, events: vec![] }
+}
+
+fn assault(w: &World, s: &Ship, goal: Vec3) -> Decision {
+    if let Some(e) = attacker(w, s).or_else(|| nearest_hostile(w, s, 7_000.0)) {
+        return Decision { controls: attack(s, e), brain: s.brain.clone(), target: Some(e.id), events: vec![] };
+    }
+    let mut c = arrive(&s.body, s.stats().speed, goal, 300.0, false);
+    c.thrust *= 0.7;
+    c.shield = true;
+    Decision { controls: c, brain: s.brain.clone(), target: None, events: vec![] }
+}
+
+fn raider(w: &World, s: &Ship, facility: Id) -> Decision {
+    let Some(f) = w.facilities.get(&facility).filter(|f| f.health > 0.0 && f.system == s.system) else {
+        return idle(s, Brain::Pirate { lurk: s.body.pos, until: w.time });
+    };
+    if let Some(e) = attacker(w, s).filter(|e| e.body.pos.distance(s.body.pos) < 2_000.0) {
+        return Decision { controls: attack(s, e), brain: s.brain.clone(), target: Some(e.id), events: vec![] };
+    }
+    let dist = f.pos.distance(s.body.pos);
+    let mut c = arrive(&s.body, s.stats().speed, f.pos, 380.0, true);
+    if dist < 900.0 {
+        c.turn = face(&s.body, f.pos - s.body.pos);
+        c.fire = facing(&s.body, f.pos) > 0.98;
+        c.thrust.x = (hash01(s.id as u64, (w.time / 3.0) as i64, 0, 0) - 0.5) * 1.5;
+    }
+    Decision { controls: c, brain: s.brain.clone(), target: None, events: vec![] }
+}
+
 pub fn decide(w: &World, s: &Ship) -> Decision {
     match &s.brain {
         Brain::Player => idle(s, Brain::Player),
@@ -305,6 +389,10 @@ pub fn decide(w: &World, s: &Ship) -> Decision {
         Brain::Miner(stage) => miner(w, s, stage),
         Brain::Patrol { waypoint, until } => patrol(w, s, *waypoint, *until),
         Brain::Pirate { lurk, until } => pirate(w, s, *lurk, *until),
+        Brain::Escort { leader, slot } => escort(w, s, *leader, *slot),
+        Brain::Guard { post, .. } => guard(w, s, *post),
+        Brain::Assault { goal } => assault(w, s, *goal),
+        Brain::Raider { facility } => raider(w, s, *facility),
     }
 }
 

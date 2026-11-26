@@ -1,0 +1,131 @@
+//! The workshop: salvage becomes upgrades, Fallout-style. Components from
+//! wrecks, hulks and caches build weapon tunes; looted weapons wait in the
+//! stash until you bolt them on or break them down.
+
+use super::shipyard::report;
+use super::world::*;
+use glam::Vec3;
+
+const BAD: Vec3 = Vec3::new(1.0, 0.5, 0.4);
+const GOOD: Vec3 = Vec3::new(0.5, 1.0, 0.6);
+
+pub fn can_afford(p: &Player, recipe: &[(Scrap, u32)]) -> bool {
+    recipe.iter().all(|&(s, n)| p.scrap_of(s) >= n)
+}
+
+fn spend(p: Player, recipe: &[(Scrap, u32)]) -> Player {
+    let scrap = recipe.iter().fold(p.scrap.clone(), |acc, &(s, n)| acc.update(s, acc.get(&s).copied().unwrap_or(0).saturating_sub(n)));
+    Player { scrap, ..p }
+}
+
+/// Build `tune` onto the weapon in mount `slot` (replacing any other).
+pub fn craft(w: World, slot: usize, tune: Tune) -> World {
+    let Some(me) = w.player_ship().cloned() else { return w };
+    let Some(m) = me.mounts.get(slot).copied() else { return w.note("No weapon in that mount.", BAD) };
+    if m.tune == Some(tune) {
+        return w;
+    }
+    if !can_afford(&w.player, tune.recipe()) {
+        return w.note("Not enough components.", BAD);
+    }
+    let mut mounts = me.mounts.clone();
+    mounts.set(slot, Mount { tune: Some(tune), ..m });
+    w.with_player(|p| spend(p, tune.recipe())).with_ship(me.id, |s| Ship { mounts, ..s }).note(format!("Fitted a {} to your {}.", tune.name(), m.kind.stats().name), GOOD)
+}
+
+/// Swap stash item `i` into mount `slot`; whatever was there goes to the stash.
+pub fn equip(w: World, i: usize, slot: usize) -> World {
+    let Some(me) = w.player_ship().cloned() else { return w };
+    let Some(Loot::Weapon { kind, legend, tune }) = w.player.stash.get(i).copied() else { return w };
+    if slot >= me.stats().slots as usize {
+        return w.note("No such mount.", BAD);
+    }
+    let mut mounts = me.mounts.clone();
+    let old = mounts.get(slot).copied();
+    let m = Mount { kind, cooldown: 0.0, legend, tune };
+    if slot < mounts.len() {
+        mounts.set(slot, m);
+    } else {
+        mounts.push_back(m);
+    }
+    let next = Ship { mounts, ..me.clone() };
+    if !report(&next).ok() {
+        return w.note("That won't fit: not enough powergrid or CPU.", BAD);
+    }
+    let mut stash = w.player.stash.clone();
+    stash.remove(i);
+    if let Some(o) = old {
+        stash.push_back(o.loot());
+    }
+    let name = w.player.stash[i].name();
+    w.with_player(|p| Player { stash, ..p }).with_ship(me.id, |_| next.refit()).note(format!("Bolted the {} onto mount {}.", name, slot + 1), GOOD)
+}
+
+/// What an item breaks down into.
+pub fn breakdown(l: &Loot) -> Vec<(Scrap, u32)> {
+    match l {
+        Loot::Weapon { legend, tune, .. } => {
+            let mut v = vec![(Scrap::Steel, 4), (Scrap::Circuits, 2)];
+            if legend.is_some() {
+                v.push((Scrap::Exotics, 2));
+                v.push((Scrap::Plasma, 2));
+            }
+            if tune.is_some() {
+                v.push((Scrap::Optics, 1));
+            }
+            v
+        }
+    }
+}
+
+pub fn scrap_item(w: World, i: usize) -> World {
+    let Some(item) = w.player.stash.get(i).copied() else { return w };
+    let parts = breakdown(&item);
+    let mut stash = w.player.stash.clone();
+    stash.remove(i);
+    let scrap = parts.iter().fold(w.player.scrap.clone(), |acc, &(s, n)| acc.update(s, acc.get(&s).copied().unwrap_or(0) + n));
+    let what = parts.iter().map(|(s, n)| format!("{} {}", n, s.name())).collect::<Vec<_>>().join(", ");
+    w.with_player(|p| Player { stash, scrap, ..p }).note(format!("Broke down the {}: {}.", item.name(), what), Vec3::new(0.9, 0.85, 0.6))
+}
+
+/// Unbolt mount `slot` into the stash (keeps legendaries and tunes).
+pub fn unmount(w: World, slot: usize) -> World {
+    let Some(me) = w.player_ship().cloned() else { return w };
+    let Some(m) = me.mounts.get(slot).copied() else { return w };
+    let mut mounts = me.mounts.clone();
+    mounts.remove(slot);
+    w.with_player(|p| {
+        let mut stash = p.stash.clone();
+        stash.push_back(m.loot());
+        Player { stash, ..p }
+    })
+    .with_ship(me.id, |s| Ship { mounts, ..s }.refit())
+    .note(format!("Stowed the {} in your stash.", m.loot().name()), Vec3::new(0.7, 0.9, 1.0))
+}
+
+/// Facility repairs and fortifications, paid in components and credits.
+pub const REPAIR: &[(Scrap, u32)] = &[(Scrap::Steel, 6), (Scrap::Polymer, 2)];
+pub const FORTIFY: &[(Scrap, u32)] = &[(Scrap::Steel, 8), (Scrap::Circuits, 4), (Scrap::Optics, 2)];
+
+pub fn repair_facility(w: World, id: Id) -> World {
+    let Some(f) = w.facilities.get(&id).cloned() else { return w };
+    if f.health >= 1.0 {
+        return w;
+    }
+    let cost = ((1.0 - f.health) * 3_000.0) as i64;
+    if !can_afford(&w.player, REPAIR) || w.player.credits < cost {
+        return w.note(format!("Repairs need {} cr, 6 steel and 2 polymer.", cost), BAD);
+    }
+    World { facilities: w.facilities.update(id, Facility { health: 1.0, ..f.clone() }), ..w }.credit(-cost).with_player(|p| spend(p, REPAIR)).note(format!("Your {} is back in working order.", f.kind.name()), GOOD)
+}
+
+pub fn fortify(w: World, id: Id) -> World {
+    let Some(f) = w.facilities.get(&id).cloned() else { return w };
+    if f.defense >= 3 {
+        return w.note("Fully fortified.", BAD);
+    }
+    if !can_afford(&w.player, FORTIFY) || w.player.credits < 2_000 {
+        return w.note("Turrets need 2000 cr, 8 steel, 4 circuits, 2 optics.", BAD);
+    }
+    World { facilities: w.facilities.update(id, Facility { defense: f.defense + 1, ..f.clone() }), ..w }.credit(-2_000).with_player(|p| spend(p, FORTIFY)).note(format!("Turret battery {} installed on your {}.", f.defense + 1, f.kind.name()), GOOD)
+}

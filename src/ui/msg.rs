@@ -36,4 +36,19 @@ pub enum Msg {
     Zoom(f32),
     Showroom(i32),
     CloseShowroom,
+    /// [F]: crack a cache in reach, else dock.
+    Interact,
+    /// TACS: bring it up, or fire the queue.
+    Tacs,
+    TacsQueue(Subsystem),
+    TacsCancel,
+    Order(Orders),
+    Craft(u8, Tune),
+    Equip(u8, u8),
+    ScrapItem(u8),
+    Unmount(u8),
+    RepairFacility(Id),
+    Fortify(Id),
+    HireWing(Rc<str>),
+    DismissWing(Rc<str>),
 }

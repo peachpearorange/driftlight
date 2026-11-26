@@ -53,6 +53,16 @@ pub fn wages(w: World, _dt: f32) -> World {
         return w;
     }
     let w = World { timers: Timers { day, ..w.timers }, ..w };
+    // Wingmen draw pay too; unpaid, they fly off.
+    let wing: Vec<Wingman> = w.player.wingmen.iter().cloned().collect();
+    let w = wing.into_iter().fold(w, |w, m| {
+        if w.player.credits >= m.wage {
+            w.credit(-m.wage)
+        } else {
+            let msg = format!("{} won't fly for free.", m.name);
+            super::fleets::dismiss(w, &m.name).note(msg, Vec3::new(1.0, 0.5, 0.4))
+        }
+    });
     let crew: Vec<CrewMember> = w.player.crew.iter().cloned().collect();
     crew.into_iter().fold(w, |w, c| {
         if w.player.credits >= c.wage {

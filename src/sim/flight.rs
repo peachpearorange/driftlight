@@ -30,7 +30,10 @@ pub fn effective_stats(w: &World, s: &Ship) -> ShipStats {
 
 fn fly_ship(st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship {
     let c = s.controls;
-    let speed_mult = if c.cruise { CRUISE_MULT } else if c.boost { BOOST_MULT } else { 1.0 };
+    // A shot-out drive limps: no boost, no cruise, a third of the thrust.
+    let crippled = s.subsys[0] <= 0.0;
+    let c = if crippled { Controls { boost: false, cruise: false, ..c } } else { c };
+    let speed_mult = if c.cruise { CRUISE_MULT } else if c.boost { BOOST_MULT } else { 1.0 } * if crippled { 0.35 } else { 1.0 };
     let turn_mult = if c.cruise { 0.45 } else { 1.0 };
 
     // Rotation: spin eases toward the requested rate.
@@ -61,6 +64,8 @@ fn fly_ship(st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship {
         shield_up: c.shield && overload <= 0.0 && !venting,
         mounts: s.mounts.iter().map(|m| Mount { cooldown: (m.cooldown - dt).max(0.0), ..*m }).collect(),
         hull: if calm > 6.0 { (s.hull + repair * dt).min(st.hull) } else { s.hull },
+        // Damage-control crews bring subsystems back once the shooting stops.
+        subsys: if calm > 8.0 { s.subsys.map(|x| (x + 0.04 * dt).min(1.0)) } else { s.subsys },
         throttle: (thrust.z.abs() * speed_mult).max(vel.length() / (st.speed * 4.0)).min(6.0),
         calm,
         ..s

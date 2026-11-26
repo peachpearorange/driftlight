@@ -19,7 +19,7 @@ pub fn build(w: World, station: Id, kind: FacilityKind) -> World {
     let n = w.facilities.values().filter(|f| f.station == station).count() as f32;
     let a = n * 1.1 + 0.4;
     let pos = st.pos + Vec3::new(a.cos(), 0.15 * (n % 3.0 - 1.0), a.sin()) * (STATION_RADIUS * 2.6 + n * 25.0);
-    let f = Facility { id, kind, system: st.system, station, pos, stock: 0.0, sold_total: 0 };
+    let f = Facility { id, kind, system: st.system, station, pos, stock: 0.0, sold_total: 0, health: 1.0, defense: 0 };
     World { facilities: w.facilities.update(id, f), ..w }
         .credit(-cost)
         .note(format!("Construction complete: {} at {}.", kind.name(), st.name), Vec3::new(0.5, 1.0, 0.6))

@@ -62,6 +62,13 @@ pub fn buy(w: World, station: Id, key: DesignKey) -> World {
         Ok(cost) => {
             let d = Design::of(key);
             let pid = w.player.ship;
+            // Legendary and tuned guns are worth keeping: they go to the stash.
+            let keep: Vec<Loot> = w.player_ship().map(|s| s.mounts.iter().filter(|m| m.legend.is_some() || m.tune.is_some()).map(|m| m.loot()).collect()).unwrap_or_default();
+            let w = w.with_player(|p| {
+                let mut stash = p.stash.clone();
+                stash.extend(keep);
+                Player { stash, ..p }
+            });
             let w = w.with_ship(pid, |s| {
                 let fresh = super::gen::new_ship(s.id, &s.name, key, s.system, s.body, Brain::Player);
                 // Cargo that no longer fits is left on the dock (sold at a pittance).
@@ -131,7 +138,7 @@ pub fn fit(w: World, station: Id, slot: usize, kind: WeaponKind) -> World {
         return w.note("Insufficient credits.", BAD);
     }
     let mut ms = me.mounts.clone();
-    let m = Mount { kind, cooldown: 0.0 };
+    let m = Mount::new(kind);
     if slot < ms.len() {
         ms.set(slot, m);
     } else {

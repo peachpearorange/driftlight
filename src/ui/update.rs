@@ -6,7 +6,7 @@ use crate::sim::combat::hostile_to_player;
 use crate::sim::data::*;
 use crate::sim::events::{self, Event};
 use crate::sim::world::*;
-use crate::sim::{crew, economy, industry, missions, shipyard};
+use crate::sim::{crew, economy, fleets, industry, missions, shipyard, sites, tacs, workshop};
 use glam::{Quat, Vec3};
 
 const WARN: Vec3 = Vec3::new(1.0, 0.55, 0.4);
@@ -46,7 +46,7 @@ fn dock(w: World) -> World {
     }
     let pid = w.player.ship;
     // Station crews patch you up for free while you're aboard.
-    w.with_ship(pid, |s| Ship { body: Body { vel: Vec3::ZERO, spin: Vec3::ZERO, ..s.body }, controls: Controls::default(), hull: s.stats().hull, flux: 0.0, overload: 0.0, venting: false, ..s })
+    w.with_ship(pid, |s| Ship { body: Body { vel: Vec3::ZERO, spin: Vec3::ZERO, ..s.body }, controls: Controls::default(), hull: s.stats().hull, flux: 0.0, overload: 0.0, venting: false, subsys: [1.0; 4], ..s })
         .with_view(|v| View { mode: Mode::Docked { station: st.id, tab: Tab::Market }, autopilot: false, cruise: false, ..v })
         .with_player(|p| Player { home: st.id, ..p })
         .note(format!("Docked at {} ({}).", st.name, st.kind.name()), INFO)
@@ -78,6 +78,8 @@ pub fn contacts(w: &World) -> Vec<(Target, f32)> {
         .chain(w.creatures.values().filter(|c| c.system == sys).map(|c| (Target::Creature(c.id), c.body.pos.distance(p))))
         .chain(w.facilities.values().filter(|f| f.system == sys).map(|f| (Target::Facility(f.id), f.pos.distance(p))))
         .chain(w.pods.values().filter(|f| f.system == sys).map(|f| (Target::Pod(f.id), f.pos.distance(p))))
+        .chain(w.sites.values().filter(|s| s.system == sys && s.found() && s.cleared == 0).map(|s| (Target::Site(s.id), w.site_waypoint(s).distance(p))))
+        .chain(w.caches.values().filter(|c| c.system == sys && c.pos.distance(p) < 20_000.0).map(|c| (Target::Cache(c.id), c.pos.distance(p))))
         .collect();
     v.sort_by(|a, b| a.1.total_cmp(&b.1));
     v
@@ -108,6 +110,9 @@ fn target_ahead(w: World) -> World {
 
 fn jump(w: World) -> World {
     let pid = w.player.ship;
+    if let Some((site, from)) = sites::gate_here(&w) {
+        return sites::accelerate(w, &site, from);
+    }
     match nearest_gate(&w).map(|g| g.id) {
         Some(gate) => events::apply(w, Event::Jump { ship: pid, gate }),
         None => w.note("No jump gate in range. Fly into a gate ring (or target one and engage autopilot with G).", WARN),
@@ -231,5 +236,47 @@ pub fn update(w: World, msg: Msg) -> World {
         }
         Msg::CloseShowroom => w.with_view(|v| View { showroom: None, ..v }),
         Msg::Zoom(d) => w.with_view(|v| View { zoom: (v.zoom * (1.0 + d)).clamp(0.4, 4.0), ..v }),
+        Msg::Interact => match sites::cache_here(&w).map(|c| c.id) {
+            Some(c) if w.player.cracking != Some(c) => sites::start_cracking(w, c),
+            Some(_) => w,
+            None => update(w, Msg::Dock),
+        },
+        Msg::Tacs => match w.view.tacs {
+            Some(_) => tacs::execute(w),
+            None if w.view.mode == Mode::Flight => tacs::open(w),
+            None => w,
+        },
+        Msg::TacsQueue(sub) => tacs::queue(w, sub),
+        Msg::TacsCancel => tacs::close(w),
+        Msg::Order(o) => {
+            if w.player.wingmen.is_empty() {
+                return w.note("You have no wingmen. Hire some at a station bar (CREW tab).", INFO);
+            }
+            let text = match o {
+                Orders::Engage => "Wingmen: engaging your target.",
+                Orders::FormUp => "Wingmen: forming up on you.",
+            };
+            w.with_player(|p| Player { orders: o, ..p }).note(text, INFO)
+        }
+        Msg::Craft(slot, t) => match docked_at(&w) {
+            Some(_) => workshop::craft(w, slot as usize, t),
+            None => w,
+        },
+        Msg::Equip(i, slot) => match docked_at(&w) {
+            Some(_) => workshop::equip(w, i as usize, slot as usize),
+            None => w,
+        },
+        Msg::ScrapItem(i) => workshop::scrap_item(w, i as usize),
+        Msg::Unmount(slot) => match docked_at(&w) {
+            Some(_) => workshop::unmount(w, slot as usize),
+            None => w,
+        },
+        Msg::RepairFacility(id) => workshop::repair_facility(w, id),
+        Msg::Fortify(id) => workshop::fortify(w, id),
+        Msg::HireWing(name) => match docked_at(&w) {
+            Some(st) => fleets::hire(w, st, &name),
+            None => w,
+        },
+        Msg::DismissWing(name) => fleets::dismiss(w, &name),
     }
 }

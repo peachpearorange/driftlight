@@ -6,6 +6,7 @@
 //! Id 0 is reserved for the independents (and the player).
 
 use super::design::{Form, Motif, Role};
+
 use crate::rng::{mix64, Gen};
 use glam::Vec3;
 use std::cell::RefCell;
@@ -46,11 +47,84 @@ impl Ethos {
     }
 }
 
+/// A school of ship design: the silhouette family every hull a faction
+/// builds belongs to. Factions of one school still differ in proportions,
+/// details and paint, but you can tell a Wedge fleet from a Seed swarm at a
+/// glance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum School {
+    /// Angular arrowheads with stepped superstructure and a row of engines.
+    Wedge,
+    /// Long needles: a slim spine, a collar, cruciform fins, one great bell.
+    Lancer,
+    /// Exposed truss with a cab up front and modules clamped along it.
+    Frame,
+    /// Grown, not built: smooth ovoids, swept petals, glowing seams.
+    Seed,
+    /// Scrap welded to an oversized engine; plates, rams and spikes.
+    Junker,
+    /// Discs and rings, the odd saucer-and-nacelles cruiser.
+    Saucer,
+    /// Tall, dark, pointed: a prow blade, spires and gilded windows.
+    Cathedral,
+    /// Streamliners: teardrop fuselages, tall fins, chrome and racing stripes.
+    Deco,
+}
+
+impl School {
+    pub const ALL: [School; 8] = [School::Wedge, School::Lancer, School::Frame, School::Seed, School::Junker, School::Saucer, School::Cathedral, School::Deco];
+    pub fn name(self) -> &'static str {
+        match self {
+            School::Wedge => "Wedge",
+            School::Lancer => "Lancer",
+            School::Frame => "Frame",
+            School::Seed => "Seed",
+            School::Junker => "Junker",
+            School::Saucer => "Saucer",
+            School::Cathedral => "Cathedral",
+            School::Deco => "Deco",
+        }
+    }
+    /// Which hull forms the school builds, and how often.
+    pub fn forms(self) -> &'static [(Form, f32)] {
+        use Form::*;
+        match self {
+            School::Wedge => &[(Delta, 3.0), (Block, 1.2), (Spine, 1.0)],
+            School::Lancer => &[(Spine, 3.0), (Spindle, 1.5), (Ring, 1.0)],
+            School::Frame => &[(Block, 2.0), (Spindle, 2.0), (Spine, 1.0), (Twin, 1.0)],
+            School::Seed => &[(Cluster, 2.5), (Spindle, 1.2), (Disc, 1.0)],
+            School::Junker => &[(Spine, 2.0), (Twin, 1.5), (Delta, 1.0)],
+            School::Saucer => &[(Disc, 3.0), (Ring, 1.5)],
+            School::Cathedral => &[(Spine, 2.0), (Block, 1.5), (Delta, 1.0)],
+            School::Deco => &[(Spine, 2.0), (Spindle, 1.5), (Twin, 1.0)],
+        }
+    }
+    /// Which motifs belong to the school's vocabulary, and how strongly.
+    pub fn motifs(self) -> &'static [(Motif, f32)] {
+        use Motif::*;
+        match self {
+            School::Wedge => &[(Armoured, 1.5), (Hammerhead, 0.8), (Stacked, 1.2), (Monolith, 1.0), (Winged, 0.4), (Ceramic, 0.6), (Spined, 0.4)],
+            School::Lancer => &[(Sleek, 1.6), (Ringed, 1.0), (Podded, 0.8), (Chrome, 0.7), (Winged, 0.5), (Ceramic, 0.5)],
+            School::Frame => &[(Industrial, 1.6), (Trussed, 1.4), (Stacked, 0.8), (Bulbous, 0.9), (Armoured, 0.6), (Podded, 0.6), (Asymmetric, 0.3)],
+            School::Seed => &[(Organic, 2.0), (Bulbous, 1.0), (Crystal, 0.8), (Sleek, 0.6), (Ringed, 0.5), (Podded, 0.6)],
+            School::Junker => &[(Spined, 1.4), (Asymmetric, 1.4), (Industrial, 0.8), (Armoured, 0.8), (Winged, 0.6), (Podded, 0.7), (Hammerhead, 0.4)],
+            School::Saucer => &[(Ringed, 1.4), (Chrome, 0.9), (Sleek, 0.7), (Bulbous, 0.6), (Crystal, 0.5), (Podded, 0.9)],
+            School::Cathedral => &[(Spined, 1.4), (Armoured, 1.0), (Monolith, 1.0), (Stacked, 0.8), (Hammerhead, 0.7), (Crystal, 0.4)],
+            School::Deco => &[(Sleek, 1.4), (Chrome, 1.2), (Winged, 1.0), (Podded, 1.0), (Ringed, 0.4)],
+        }
+    }
+}
+
 /// A faction's way of building ships: visual habits plus how strongly it
 /// reaches for each hull form and motif. All knobs are tendencies in [0,1]
 /// unless stated otherwise.
 #[derive(Clone, Debug)]
 pub struct Language {
+    /// The silhouette family.
+    pub school: School,
+    /// Faction-wide habits the school's builder reads (each in [0,1]): the
+    /// same knobs give every hull of a faction its family resemblance.
+    pub habits: [f32; 8],
     /// Polygon sides of hull cross-sections (3..=10).
     pub sides: usize,
     /// Cross-section squareness exponent (2 = ellipse, 6+ = rounded box).
@@ -145,64 +219,99 @@ pub fn hsv(h: f32, s: f32, v: f32) -> Vec3 {
     Vec3::new(r, g, b) + Vec3::splat(v - c)
 }
 
-fn language(ethos: Ethos, g: &mut Gen) -> Language {
-    use Form::*;
-    use Motif::*;
+/// Which school a faction of this temperament tends to build in.
+fn school_for(ethos: Ethos, g: &mut Gen) -> School {
+    use School::*;
+    let table: &[(School, f32)] = match ethos {
+        Ethos::Military => &[(Wedge, 3.0), (Cathedral, 2.0), (Lancer, 1.5), (Frame, 0.4)],
+        Ethos::Mercantile => &[(Deco, 3.0), (Lancer, 2.0), (Saucer, 1.5), (Wedge, 0.5)],
+        Ethos::Industrial => &[(Frame, 4.0), (Wedge, 0.8), (Lancer, 0.6)],
+        Ethos::Pirate => &[(Junker, 5.0), (Frame, 0.4)],
+        Ethos::Collective => &[(Seed, 3.0), (Saucer, 2.0), (Cathedral, 1.0)],
+    };
+    let total: f32 = table.iter().map(|t| t.1).sum();
+    let mut r = g.range(0.0, total);
+    for &(s, w) in table {
+        if r < w {
+            return s;
+        }
+        r -= w;
+    }
+    table[0].0
+}
+
+fn language(ethos: Ethos, school: School, g: &mut Gen) -> Language {
     let mut l = Language {
-        sides: *g.pick(&[4, 5, 6, 6, 8, 8, 10]),
-        squircle: g.range(2.0, 7.0),
-        round: g.range(0.02, 0.3),
-        slender: g.range(0.85, 1.3),
-        flat: g.range(0.4, 0.85),
-        wings: g.range(0.0, 0.8),
-        sweep: g.range(-0.4, 0.7),
-        nacelles: g.range(0.0, 0.9),
-        fins: g.range(0.0, 0.9),
-        greebles: g.range(0.2, 0.9),
-        asym: if g.chance(0.25) { g.range(0.2, 0.6) } else { 0.0 },
-        banding: g.range(0.1, 0.6),
-        metal: g.range(0.0, 0.6),
+        school,
+        habits: [0.0; 8].map(|_| g.f32()),
+        sides: *g.pick(&[4, 6, 6, 8, 8, 10, 12]),
+        squircle: g.range(2.2, 6.0),
+        round: g.range(0.02, 0.2),
+        slender: g.range(0.9, 1.2),
+        flat: g.range(0.45, 0.8),
+        wings: g.range(0.0, 0.6),
+        sweep: g.range(0.1, 0.7),
+        nacelles: g.range(0.0, 0.7),
+        fins: g.range(0.2, 0.9),
+        greebles: g.range(0.2, 0.7),
+        asym: 0.0,
+        banding: g.range(0.1, 0.5),
+        metal: g.range(0.0, 0.4),
         hot_engines: g.chance(0.5),
-        forms: Form::ALL.iter().map(|&f| (f, g.range(0.05, 1.0).powi(2))).collect(),
-        motifs: Motif::ALL.iter().map(|&m| (m, g.range(0.0, 1.0).powi(3))).collect(),
+        // Forms and motifs come from the school, each weight nudged so two
+        // factions of one school still lean differently.
+        forms: school.forms().iter().map(|&(f, w)| (f, w * g.range(0.5, 1.5))).collect(),
+        motifs: school.motifs().iter().map(|&(m, w)| (m, w * g.range(0.3, 1.7))).collect(),
     };
-    // Every faction has a signature: two forms and three motifs it loves.
-    for _ in 0..2 {
-        let i = g.int(0, l.forms.len() as i32 - 1) as usize;
-        l.forms[i].1 += 2.5;
+    match school {
+        School::Seed | School::Deco => l.round = l.round.max(0.15),
+        School::Junker => l.asym = g.range(0.3, 0.7),
+        School::Cathedral | School::Wedge => l.round = l.round.min(0.06),
+        _ => {}
     }
-    for _ in 0..3 {
-        let i = g.int(0, l.motifs.len() as i32 - 1) as usize;
-        l.motifs[i].1 += 1.5;
-    }
-    // ...and its temperament leans the dice.
-    let lean = |l: &mut Language, f: &[Form], m: &[Motif], k: f32| {
-        l.forms.iter_mut().filter(|(x, _)| f.contains(x)).for_each(|(_, w)| *w += k);
-        l.motifs.iter_mut().filter(|(x, _)| m.contains(x)).for_each(|(_, w)| *w += k * 0.6);
-    };
-    match ethos {
-        Ethos::Mercantile => {
-            lean(&mut l, &[Spine, Disc, Spindle], &[Sleek, Chrome, Ringed], 1.0);
-            l.round = l.round.max(0.12);
-        }
-        Ethos::Industrial => {
-            lean(&mut l, &[Block, Spine, Spindle], &[Industrial, Trussed, Armoured, Stacked], 1.2);
-            l.greebles = l.greebles.max(0.7);
-        }
-        Ethos::Military => {
-            lean(&mut l, &[Spine, Delta, Block], &[Armoured, Spined, Monolith, Hammerhead], 1.2);
-            l.asym *= 0.3;
-        }
-        Ethos::Pirate => {
-            lean(&mut l, &[Spine, Twin, Delta], &[Spined, Asymmetric, Industrial, Winged], 1.2);
-            l.asym = l.asym.max(0.3);
-        }
-        Ethos::Collective => {
-            lean(&mut l, &[Cluster, Disc, Ring], &[Organic, Bulbous, Crystal, Ringed], 1.4);
-            l.round = l.round.max(0.2);
-        }
+    if ethos == Ethos::Military {
+        l.asym = 0.0;
     }
     l
+}
+
+/// Paint and trim (sRGB) in the school's manner: a dominant hull colour, a
+/// secondary for stripes and trim. Hue is the faction's own.
+fn colours(school: School, ethos: Ethos, hue: f32, g: &mut Gen) -> (Vec3, Vec3) {
+    let comp = hue + 0.5;
+    match school {
+        // Navy greys and off-whites; the faction hue lives in the trim.
+        School::Wedge => (
+            if g.chance(0.5) { hsv(hue, g.range(0.04, 0.12), g.range(0.62, 0.8)) } else { hsv(hue, g.range(0.1, 0.25), g.range(0.32, 0.45)) },
+            hsv(hue, g.range(0.55, 0.8), g.range(0.6, 0.85)),
+        ),
+        // White or silver needles with a coloured band.
+        School::Lancer => (hsv(hue, g.range(0.0, 0.08), g.range(0.78, 0.9)), hsv(hue, g.range(0.6, 0.85), g.range(0.55, 0.8))),
+        // Safety yellow, orange or white workhorses with dark trim.
+        School::Frame => {
+            let h = if g.chance(0.6) { g.range(0.08, 0.15) } else { hue };
+            (hsv(h, g.range(0.6, 0.85), g.range(0.7, 0.88)), hsv(h, g.range(0.1, 0.3), g.range(0.16, 0.26)))
+        }
+        // Living colours: deep, slightly iridescent hues.
+        School::Seed => (hsv(hue, g.range(0.35, 0.6), g.range(0.45, 0.7)), hsv(hue + g.range(-0.12, 0.12), g.range(0.3, 0.6), g.range(0.75, 0.92))),
+        // Rust, oxblood or black, with bone or hazard warpaint.
+        School::Junker => (
+            hsv(g.range(-0.03, 0.06), g.range(0.45, 0.8), g.range(0.22, 0.42)),
+            if g.chance(0.5) { hsv(0.12, g.range(0.15, 0.35), g.range(0.78, 0.9)) } else { hsv(g.range(0.1, 0.15), 0.85, 0.85) },
+        ),
+        // Pale hulls with a cool trim.
+        School::Saucer => (hsv(hue, g.range(0.05, 0.15), g.range(0.75, 0.88)), hsv(comp, g.range(0.4, 0.65), g.range(0.45, 0.7))),
+        // Dark lacquer with gilt or blood-red trim.
+        School::Cathedral => (
+            hsv(hue, g.range(0.2, 0.5), g.range(0.14, 0.26)),
+            if g.chance(0.6) { hsv(0.11, g.range(0.55, 0.75), g.range(0.7, 0.85)) } else { hsv(0.99, 0.75, 0.6) },
+        ),
+        // Cream, mint or sky hulls with a bold stripe.
+        School::Deco => (
+            hsv(hue, g.range(0.1, 0.28), g.range(0.82, 0.93)),
+            hsv(if ethos == Ethos::Mercantile && g.chance(0.4) { 0.0 } else { comp }, g.range(0.6, 0.85), g.range(0.55, 0.75)),
+        ),
+    }
 }
 
 impl Faction {
@@ -222,9 +331,7 @@ impl Faction {
         let mut g = Gen::seeded(seed);
         let ethos = Faction::ethos_of(id);
         if id == INDEPENDENT {
-            let mut lang = language(Ethos::Mercantile, &mut g);
-            lang.forms.iter_mut().for_each(|(f, w)| *w = if matches!(f, Form::Spine | Form::Block) { 1.0 } else { 0.15 });
-            lang.motifs.iter_mut().for_each(|(_, w)| *w = 0.3);
+            let lang = language(Ethos::Industrial, School::Frame, &mut g);
             return Faction {
                 id,
                 name: "Independent".into(),
@@ -243,29 +350,25 @@ impl Faction {
         let name = title(ethos, &mut g);
         let short: String = name.split(|c: char| !c.is_alphabetic()).filter(|w| w.len() > 2 && *w != "of").flat_map(|w| w.chars().next()).take(3).collect::<String>().to_uppercase();
         let short = if short.len() < 3 { name.chars().filter(|c| c.is_alphabetic()).take(3).collect::<String>().to_uppercase() } else { short };
-        // Colour: a hue of its own; temperament picks saturation and value.
+        // Colour: a hue of its own; the school decides how it is worn.
         let hue = match ethos {
             Ethos::Pirate if g.chance(0.6) => g.range(-0.04, 0.06),
             Ethos::Military if g.chance(0.5) => g.range(0.55, 0.68),
             _ => g.f32(),
         };
-        // Paint reads as paint on metal: mostly muted, the odd bold scheme.
-        let (s, v) = match ethos {
-            Ethos::Pirate => (g.range(0.45, 0.8), g.range(0.3, 0.55)),
-            Ethos::Military => (g.range(0.15, 0.45), g.range(0.3, 0.55)),
-            Ethos::Industrial => (g.range(0.45, 0.75), g.range(0.55, 0.8)),
-            Ethos::Mercantile => (g.range(0.1, 0.5), g.range(0.5, 0.82)),
-            Ethos::Collective => (g.range(0.15, 0.55), g.range(0.45, 0.8)),
+        let school = school_for(ethos, &mut g);
+        let (paint, trim) = colours(school, ethos, hue, &mut g);
+        let color = hsv(hue, 0.65, 1.0);
+        let lamp = hsv(if g.chance(0.6) { hue } else { g.f32() }, 0.55, 1.0);
+        // Liveries: clean paint for most, battered for raiders and miners.
+        let pattern = match school {
+            School::Junker => *g.pick(&[2u8, 8]),
+            School::Frame => *g.pick(&[5u8, 11]),
+            School::Wedge | School::Cathedral => *g.pick(&[3u8, 9]),
+            School::Deco | School::Saucer => *g.pick(&[1u8, 7]),
+            School::Lancer => *g.pick(&[4u8, 10]),
+            School::Seed => *g.pick(&[6u8, 1]),
         };
-        let paint = hsv(hue, s, v);
-        let trim = match g.int(0, 4) {
-            0 => hsv(hue + 0.5, s * 0.45, 0.85 - v * 0.4),
-            1 | 2 => Vec3::splat(if v > 0.55 { g.range(0.12, 0.25) } else { g.range(0.75, 0.88) }),
-            3 => hsv(hue + g.range(-0.08, 0.08), s * 0.5, (v + 0.3).min(0.92)),
-            _ => hsv(g.f32(), g.range(0.25, 0.6), g.range(0.5, 0.85)),
-        };
-        let color = hsv(hue, (s + 0.15).min(0.8), 1.0);
-        let lamp = hsv(if g.chance(0.5) { hue } else { g.f32() }, 0.55, 1.0);
         Faction {
             id,
             name: name.into(),
@@ -274,14 +377,14 @@ impl Faction {
             color,
             paint,
             trim,
-            pattern: g.int(1, crate::gfx::materials::LIVERY_PATTERNS as i32 - 1) as u8,
+            pattern,
             lamp,
             aggression: match ethos {
                 Ethos::Pirate => g.range(0.8, 1.0),
                 Ethos::Military => g.range(0.4, 0.8),
                 _ => g.range(0.0, 0.5),
             },
-            language: language(ethos, &mut g),
+            language: language(ethos, school, &mut g),
             seed,
         }
     }

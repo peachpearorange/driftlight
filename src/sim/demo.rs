@@ -1,0 +1,84 @@
+//! Staged starts for screenshots and quick testing: build with
+//! `DRIFTLIGHT_DEMO=battle|pocket|tacs|workshop|crew` to begin in the thick
+//! of something. Each is a pure `World -> World`.
+
+use super::world::*;
+use super::{fleets, sites, tacs};
+use glam::{Quat, Vec3};
+
+fn undock(w: World) -> World {
+    crate::ui::update::update(w, crate::ui::msg::Msg::Undock)
+}
+
+fn loaded(w: World) -> World {
+    w.with_player(|p| Player {
+        scrap: Scrap::ALL.iter().map(|&s| (s, 18u32)).collect(),
+        stash: im::vector![
+            Loot::Weapon { kind: super::data::WeaponKind::Autocannon, legend: Some(LegendFx::Twin), tune: None },
+            Loot::Weapon { kind: super::data::WeaponKind::Railgun, legend: Some(LegendFx::Explosive), tune: Some(Tune::Gyro) },
+            Loot::Weapon { kind: super::data::WeaponKind::PulseLaser, legend: None, tune: Some(Tune::Loader) },
+        ],
+        credits: p.credits + 60_000,
+        ..p
+    })
+}
+
+fn wing(w: World) -> World {
+    let st = w.player.home;
+    let names: Vec<std::rc::Rc<str>> = fleets::candidates(&w, st).into_iter().map(|c| c.name).collect();
+    let w = w.credit(200_000);
+    names.into_iter().fold(w, |w, n| fleets::hire(w, st, &n))
+}
+
+pub fn stage(w: World, name: &str) -> World {
+    match name {
+        "battle" => {
+            let w = undock(wing(w));
+            let w = World { timers: Timers { battle: 1_000.0, ..w.timers }, ..w };
+            let w = super::step::step(w, 0.01);
+            let Some(b) = w.battles.values().next().cloned() else { return w };
+            // Fly the player to the edge of the fight, friends with side 0.
+            let pid = w.player.ship;
+            let side0 = b.sides[0];
+            let w = w.with_player(|p| Player { rep: p.rep.update(side0, 50.0), ..p });
+            // Let the lines close before we look.
+            let w = (0..220).fold(w, |w, _| super::step::step(w, 0.1));
+            let centre = w.ships.values().filter(|s| s.fleet.is_some_and(|(id, _)| id == b.id)).map(|s| s.body.pos).fold((Vec3::ZERO, 0.0), |(a, n), p| (a + p, n + 1.0));
+            let centre = if centre.1 > 0.0 { centre.0 / centre.1 } else { b.pos };
+            let pos = centre + Vec3::new(1_700.0, 350.0, 900.0);
+            let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (centre - pos).normalize());
+            let sys = b.system;
+            let w = w.with_ship(pid, |s| Ship { system: sys, body: Body { pos, rot, vel: Vec3::ZERO, spin: Vec3::ZERO }, ..s });
+            w.with_view(|v| View { cam: Camera { pos, rot, ..v.cam }, help: false, shields: false, ..v })
+        }
+        "pocket" | "tacs" => {
+            let w = undock(wing(loaded(w)));
+            let Some(id) = w.sites.values().find(|s| s.system == w.here() && s.kind == SiteKind::Base).map(|s| s.id) else { return w };
+            let w = World { sites: crate::fp::update(w.sites.clone(), &id, |s| Site { scan: 1.0, ..s }), ..w };
+            let site = w.sites[&id].clone();
+            let w = sites::accelerate(w, &site, None).with_view(|v| View { help: false, ..v });
+            if name == "pocket" {
+                return w;
+            }
+            let me = w.player_ship().unwrap().body.pos;
+            let guard = crate::fp::min_by_f32(w.ships.values().filter(|s| matches!(s.brain, Brain::Guard { .. })), |s| s.body.pos.distance(me)).map(|s| s.id);
+            let Some(g) = guard else { return w };
+            let pid = w.player.ship;
+            let gpos = w.ships[&g].body.pos;
+            let pos = gpos + Vec3::new(120.0, 60.0, 700.0);
+            let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (gpos - pos).normalize());
+            let w = w.with_ship(pid, |s| Ship { body: Body { pos, rot, vel: Vec3::ZERO, spin: Vec3::ZERO }, ..s }).with_view(|v| View { target: Some(Target::Ship(g)), cam: Camera { pos, rot, ..v.cam }, ..v });
+            let w = tacs::open(w);
+            tacs::queue(tacs::queue(w, Subsystem::Engines), Subsystem::Reactor)
+        }
+        "workshop" => {
+            let st = w.player.home;
+            loaded(w).with_view(|v| View { mode: Mode::Docked { station: st, tab: Tab::Workshop }, ..v })
+        }
+        "crew" => {
+            let st = w.player.home;
+            wing(w).with_view(|v| View { mode: Mode::Docked { station: st, tab: Tab::Crew }, ..v })
+        }
+        _ => w,
+    }
+}

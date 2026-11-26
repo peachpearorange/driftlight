@@ -2,32 +2,39 @@
 
 A sandbox space sim in Rust, in the spirit of open-ended "fly anywhere, be anyone"
 games. You can fly between star systems, trade, mine asteroids, run contracts for
-factions, hunt pirates, hire crew, buy bigger ships and build your own production
-facilities. You can also just look at things: stars, ringed gas giants, lumen rays
-flapping through nebula light.
+factions, hunt pirates, hire crew and wingmen, buy bigger ships and build your own
+production facilities. You can scan down hidden pirate bases and ruins and ride their
+acceleration gates into deadspace, join fleet battles on the side you favour, loot
+legendary weapons and tune them at the workbench, and freeze time with a targeting
+computer to shoot out a ship's engines. You can also just look at things: stars,
+ringed gas giants, lumen rays flapping through nebula light.
 
 It runs in the browser (wasm + WebGL2) and natively, and all of it is single-threaded.
 
 Nothing is hand-made. Factions, their ship designs, liveries and planets all grow from
 seeds, and there's no end to any of them.
 
-![Generated ship designs from sixteen generated factions](docs/shots/ships.png)
+![Ships from the eight design schools, two factions each](docs/shots/ships.png)
+![Stations: every school builds its own architecture](docs/shots/structures.png)
+![A fleet action, seen from the edge](docs/shots/battle.png)
+![TACS: queueing shots at a pirate's subsystems with time slowed](docs/shots/tacs.png)
 ![Planets baked and lit per pixel](docs/shots/planets.png)
 
-More in `docs/shots/`: stations, the shipyard and outfitting tabs, the galaxy map and
-flight.
+More in `docs/shots/`: a deadspace pocket, scanning, the workshop, wingmen at the bar,
+the shipyard and outfitting tabs, the galaxy map and flight.
 
 ```
 ./build_web.sh && python3 -m http.server -d web 8080   # then open http://localhost:8080
 cargo run --release                                     # native window
-cargo test --release                                    # 33 tests, incl. 10 min of headless universe
+cargo test --release                                    # 42 tests, incl. 20 min of headless universe
+DRIFTLIGHT_DEMO=battle ./build_web.sh                   # start mid-battle (also pocket, tacs, workshop, crew)
 ```
 
 ## Controls
 
 | | |
 |---|---|
-| Mouse | steer (V toggles mouse steering; arrow keys also pitch/yaw) |
+| Mouse | steer (N toggles mouse steering; arrow keys also pitch/yaw) |
 | W / S, A / D | thrust / reverse, strafe |
 | Space / Ctrl, Q / E | lift, roll |
 | Shift / C | boost / toggle cruise drive (cuts out near hostiles) |
@@ -36,9 +43,13 @@ cargo test --release                                    # 33 tests, incl. 10 min
 | Z / X | toggle shields / vent flux (fast, but defenceless) |
 | Tab / T | cycle targets / target what's under the crosshair (or click the contacts list) |
 | G | autopilot to target or along a plotted route |
-| F / J | dock / jump (near a station / inside a gate) |
+| F | dock at a station, or crack open a cache beside you (hold still) |
+| J | jump through a gate, or ride an acceleration gate |
+| B (hold) | scanner: resolve cosmic signatures (fly toward the fuzzy circles) |
+| V | TACS: freeze time on your target; 1–4 queue shots at subsystems, V/Space fires |
+| Y / U | wingmen: engage my target / form up |
 | M | galaxy map: click a system to plot a route |
-| 1–6, Esc | station tabs (6 = outfitting), undock |
+| 1–7, Esc | station tabs (5 assets, 6 outfitting, 7 workshop), undock |
 | K | showroom: browse every model in the game |
 | P, wheel, H | pixel size, camera zoom, help |
 
@@ -54,8 +65,9 @@ untouched structure. A frame is a left fold:
 pub const SYSTEMS: &[(&str, System)] = &[
     ("autopilot", autopilot), ("ai", ai::think), ("flight", flight::fly),
     ("guns", combat::fire), ("bolts", combat::projectiles), ("mining", combat::mining),
-    ("economy", economy::economy), ("industry", industry::run), ("population", spawn::populate),
-    ("fauna", life::creatures), ("effects", life::effects), ("contracts", missions::tick),
+    ("salvage", salvage::salvage), ("economy", economy::economy), ("industry", industry::run),
+    ("population", spawn::populate), ("sites", sites::tick), ("fleets", fleets::tick),
+    ("tacs", tacs::tick), ("fauna", life::creatures), ("effects", life::effects), ("contracts", missions::tick),
     ("wages", crew::wages), ("respawn", respawn), ("camera", camera), ("clock", clock),
 ];
 
@@ -80,7 +92,9 @@ the program is the `Option<World>` in `main.rs`, which is replaced once per fram
 
 Because the core is pure, the tests drive whole player journeys without a window: dock,
 jump, autopilot across several systems, mine, kill a pirate for a bounty, buy a ship,
-hire crew, build a facility, die and respawn. One test runs ten minutes of the full
+hire crew, build a facility, die and respawn, scan down a base and fight through its
+pockets to the strongbox, loot a legendary, tune a gun, shoot out an engine with TACS,
+fly with wingmen, join a battle and fend off a raid. One test runs ten minutes of the full
 universe and checks that the markets moved and that ships traded and jumped.
 
 ### Combat: flux, shields and fittings
@@ -106,6 +120,65 @@ outfitting tab (6) shows the grid and CPU gauges and refuses fits that don't fit
 is half price. Each yard-fresh design comes with a stock fit chosen for its role and
 trimmed to its grid. Missiles home on your target and burn one unit of Munitions per four shots.
 Destroyed ships spill cargo pods (salvage), which your tractor scoops when you fly close.
+
+### Exploration: signatures, acceleration gates, deadspace
+
+Every system holds **sites** (`sim/sites.rs`). *Anomalies* (pirate hideouts, battle
+wreckage) show up on the contact list. *Cosmic signatures* (pirate bases, ancient ruins)
+have to be scanned down. Hold **B** and every unresolved signature firms up, faster the
+closer you are: the HUD draws a fuzzy circle where the scanner thinks each one is,
+shrinking as the scan converges, so you triangulate by flying toward it. A Survey
+Scanner (mid slot) doubles the strength.
+
+A resolved base can be targeted like anything else. Its **acceleration gate** flings
+you, and your wingmen, into a deadspace pocket 160 km above the ecliptic. Pirate bases
+are three pockets deep. Each gate out stays locked until its pocket's guards are dead,
+and the last pocket holds a **legendary** commander and his strongbox. This is the
+ratting loop: bounties for every kill, then the spoils. Ruins hold **relic and data
+caches**: park beside one and hold F to crack it, but security spikes wear down its
+integrity and can slag the contents (a Relic Analyzer and engineers help). Battle
+wreckage is full of hulks to cut apart for components.
+
+### Fleets and battles
+
+Patrols and raiders fly as **squads**: a leader and escorts holding a wedge formation
+off its quarters (`ai::formation` matches the leader's velocity, closes the gap and
+cruises or boosts with it), and the escorts fight whatever the leader fights. Every few
+minutes two factions with a quarrel (a border feud, or pirates raiding a lawful system)
+bring **fleets** to a system: flagships, line ships and fighter screens, twenty-odd
+hulls each. Battle lines override peacetime relations for the duration. You can join
+in: every kill on one side pays a combat bounty from the other, and if your side wins
+they reward you and remember it. The dead are left behind as a wreckage site.
+
+### Fallout in space
+
+Some loops are borrowed from Fallout 4:
+
+* **Legendaries.** One pirate in twenty, and every base commander, is legendary: a gold
+  halo, two and a half times the hull, and guns with a legendary effect (Twinned,
+  Vampiric, Explosive, Overcharged, Rapid, Lucky). The first time one nearly dies it
+  *mutates*, its hull knitting and its shields flaring back. Kill it and its weapon
+  drops, legendary effect and all.
+* **Scrap and the workshop.** Wrecks, hulks and caches break down into components
+  (steel, circuits, optics, plasma, polymer, exotics). At the workbench (tab 7) they
+  become weapon tunes: long barrels, capacitor coils, coolant jackets, rapid loaders,
+  gyro mounts. Looted weapons wait in the stash until you bolt them onto a mount or
+  break them down.
+* **TACS** (VATS, in a cockpit). Press V on a target and time slows to a crawl. Each
+  subsystem shows its hit chance (range, the target's speed and size, your gunners).
+  Spend action points queueing shots, then let the computer fire. Shooting out
+  engines strands a ship, weapons silences it, shields strips them, and a cracked
+  reactor overloads it and makes every hit count half again. Damage control patches
+  subsystems once the shooting stops.
+* **Companions.** Wingmen hired at the bar fly their own ships in formation, follow
+  you through gates and pockets, and take orders (Y engage, U form up). Each has a
+  persona with *affinity*: the Mercenary likes bounties, the Idealist likes standing by
+  allies and hates it when you shoot traders, the Scavenger loves salvage and cracked
+  caches. "Ryn liked that." At full affinity their perk wakes (+25% bounties, +15%
+  damage against pirates, +50% components). Knocked out, they eject and rejoin later.
+* **Settlements need your help.** Pirates raid your facilities. Fly to their defence,
+  or fortify them with turret batteries; a wrecked facility produces nothing until
+  repaired.
 
 ### Models are convex hulls
 
@@ -211,31 +284,46 @@ traffic while older ones keep flying, so the supply of designs never runs out. T
 showroom (K) shows the current fleets of this galaxy's factions, then a parade of
 designs from factions that live in other galaxies.
 
-`content/shipgen.rs` turns a design into hulls. First it bends the faction's language
-by the motifs into a per-design `Style`. The cross-section profile is an n-gon,
-superellipse, keel, lens or diamond, with rounding from razor-sharp (crystalline) to
-moulded (organic, with soft normals). A form-specific **body builder** lays down the
-main hull and leaves an attachment spine behind. Then comes a fold of *features*, each
-`fn(&Ctx, Model) -> Model`:
+#### Schools: fleets that look like fleets
 
-armour plates and hammerhead prows · bridge towers or canopies (domes, teardrops, gems) ·
-wings (swept slabs, forward blades, biplanes, with tip pods) · nacelles (frustum, capsule
-or box pods, one or two pairs) · engines (nozzle clusters, slot exhausts or ring
-exhausts) · fins · spines and dorsal blades · field hoops · spherical tanks · glowing
-crystal growths · trusses with strapped-on tanks and cross-bracing · role equipment
-(cargo pods, tanks or spheres; drills and claw arms; sponsons and hangars) · one weapon
-hardpoint per **high slot** (fixed guns on fighters, turrets of three kinds on bigger
-hulls) · greebles · lights.
+Early versions folded random features over random bodies with random materials, and
+every ship came out as colour soup and shape soup. Now every faction builds in one of
+eight **schools**, each a silhouette family with its own builder in
+`content/shipgen.rs`:
 
-Each feature draws from its own forked RNG, so tweaking one never reshuffles the
-others. Plating mixes paint with the faction's preferred bare metals: brushed steel,
-heat-tinted titanium, gunmetal, chrome or brass, plus ceramic tiles on ceramic designs.
+| School | Silhouette | Who builds it |
+|---|---|---|
+| **Wedge** | one great faceted arrowhead, stepped superstructure on the stern deck, T-bar bridge, a row of engines across the transom | navies |
+| **Lancer** | a lathe-turned needle: long spine, collar, cruciform fins, one great bell | navies, traders |
+| **Frame** | glazed cab, exposed truss or keel, containers and tanks clamped along it, engine block, hazard trim | miners, independents |
+| **Seed** | smooth seed-pod body, swept petals in the second colour, bulbs on stalks, glowing seams and heart | collectives |
+| **Junker** | a hull welded to an engine too big for it, plates bolted on askew, rams, spikes, warpaint | pirates |
+| **Saucer** | disc and dome; bigger hulls hang a secondary hull and two nacelles | collectives, traders |
+| **Cathedral** | tall, dark and pointed: prow blade, spires, flying buttresses, banks of gilded windows | navies, collectives |
+| **Deco** | streamliners: teardrop fuselage, chrome nose, tall swept tail, nacelles on pylons, racing stripes | traders |
 
-Liveries are generated too, and **paint-swappable**. Twelve patterns (panel grids,
-rivets, chips, grime, gloss and a motif: stripes, chevrons, camo or tiger slashes) are
-baked as masks: shade, trim and bare metal. Each part carries its faction's two paint
-colours in the vertex stream, and the shader mixes them, so any number of factions can
-share the atlas.
+A faction also carries eight **habits** (nose shape, engine layout, fin count, stripe
+style, ...), the same for every hull it builds. The design's seed only nudges proportions
+within that family, and its role and motifs add the equipment: cargo canisters or
+containers, drills and claws, bridges, hammer prows, outrigger pods, field rings,
+crystals. So two Wedge navies look related but different, and you can tell a Wedge
+fleet from a Seed swarm at a glance. Schools also restrict which hull forms and motifs
+a faction can pick, so the spec sheet matches the silhouette.
+
+Builders lay down a few big, clean primary masses, then secondary ones, then detail.
+They place attachments by **casting rays** against the convex parts already there
+(`Solid::exit`), so turrets sit on the deck, fins root in the hull and nothing floats.
+
+Colour follows a **60/30/10 rule**. The faction's paint covers the big masses. One
+structural material (gunmetal, brushed steel, rust, chrome) takes frames, recesses and
+machinery. The trim colour is spent sparingly on stripes, nose bands, fin tips and
+petals, through a *paint layer*: a band, or several, in which the shader swaps a
+part's livery to its secondary colour. Liveries are finishes rather than colour
+schemes (navy plate, showroom gloss, workhorse grime, raider warpaint), baked as masks
+so any faction can wear any of them. Stations use the same school and palette at
+station scale (`content/stations.rs`): Wedge citadels, Lancer spires, Frame lattices,
+Seed blooms, Saucer discs, Cathedral minsters and Deco towers, plus the works their
+trade needs (refinery tanks, shipyard gantries, farm domes, foundries).
 
 ### Materials are functions
 
@@ -333,8 +421,9 @@ upload, and `EXT_color_buffer_float` is enabled for the half-float HDR targets.
 src/fp.rs, rng.rs        functional helpers, pure RNG
 src/geom/                convex hull, shape DSL, 3D noise
 src/gfx/                 texel DSL, materials, atlas, models, mesh baking, skinning
-src/content/             procedural ships, stations, gates, asteroids, planets, stars, creatures, greebles
-src/sim/                 world, generation, factions, ship designs & fitting, AI, flight, combat, economy, missions, crew, industry
+src/content/             procedural ships (8 schools), stations, gates, caches, asteroids, planets, stars, creatures, greebles
+src/sim/                 world, generation, factions, ship designs & fitting, AI, flight, combat, economy, missions, crew,
+                         industry, sites & scanning, fleets & battles, wingmen, raids, TACS, workshop, demo stages
 src/ui/                  Elm-style view / update / input, camera math
 src/render/              miniquad renderer (HDR, sky bake, shadows, bloom), planet bake & shading, GLSL, 5×7 pixel font, icons
 src/main.rs              the one stateful shell

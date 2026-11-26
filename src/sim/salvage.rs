@@ -9,23 +9,48 @@ use glam::Vec3;
 pub const SCOOP_RANGE: f32 = 70.0;
 pub const POD_LIFETIME: f32 = 240.0;
 
-/// What a destroyed ship leaves behind: some of its hold, plus parts.
+/// Components a hull of radius `r` breaks down into.
+pub fn scrap_from(g: &mut crate::rng::Gen, r: f32, rich: f32) -> Parts {
+    let mut p = Parts::new();
+    let exotic = g.chance(0.12 * rich);
+    let mut add = |k: Scrap, n: f32| {
+        let n = (n * g.range(0.5, 1.5)).round() as u32;
+        if n > 0 {
+            *p.entry(k).or_insert(0) += n;
+        }
+    };
+    add(Scrap::Steel, r * 0.35 * rich);
+    add(Scrap::Circuits, r * 0.12 * rich);
+    add(Scrap::Polymer, r * 0.1 * rich);
+    add(Scrap::Optics, r * 0.06 * rich);
+    add(Scrap::Plasma, r * 0.06 * rich);
+    add(Scrap::Exotics, if exotic { 1.0 } else { 0.0 });
+    p
+}
+
+/// What a destroyed ship leaves behind: some of its hold, components, and
+/// — from a legendary — its weapon.
 pub fn wreck(w: World, s: &Ship) -> World {
     let (pod, w) = w.roll(|g| {
         let mut cargo: Cargo = s.cargo.iter().filter_map(|(&c, &n)| {
             let k = (n as f32 * g.range(0.2, 0.6)) as u32;
             (k > 0).then_some((c, k))
         }).collect();
-        let parts = (s.stats().radius * g.range(0.1, 0.4)) as i64;
+        let parts = (s.stats().radius * g.range(0.05, 0.2)) as i64;
         cargo = add_cargo(cargo, *g.pick(&[Commodity::Alloy, Commodity::Electronics, Commodity::Munitions]), parts);
-        (cargo, (s.credits as f32 * g.range(0.0, 0.08)) as i64, g.unit_vec3() * 6.0)
+        let scrap = scrap_from(g, s.stats().radius, if s.legend.is_some() { 3.0 } else { 1.0 });
+        let items: im::Vector<Loot> = match s.legend {
+            Some(l) => {
+                let kind = s.mounts.iter().map(|m| m.kind).find(|k| !k.stats().guided).unwrap_or(WeaponKind::Autocannon);
+                im::vector![Loot::Weapon { kind, legend: Some(l.fx), tune: if g.chance(0.5) { Some(*g.pick(&Tune::ALL)) } else { None } }]
+            }
+            None => im::Vector::new(),
+        };
+        (cargo, (s.credits as f32 * g.range(0.0, 0.08)) as i64, g.unit_vec3() * 6.0, scrap, items)
     });
-    let (cargo, credits, drift) = pod;
-    if cargo.is_empty() && credits == 0 {
-        return w;
-    }
+    let (cargo, credits, drift, scrap, items) = pod;
     let (id, w) = w.fresh_id();
-    let pod = Pod { id, system: s.system, pos: s.body.pos, vel: s.body.vel * 0.3 + drift, cargo, credits, ttl: POD_LIFETIME };
+    let pod = Pod { id, system: s.system, pos: s.body.pos, vel: s.body.vel * 0.3 + drift, cargo, credits, ttl: POD_LIFETIME * if items.is_empty() { 1.0 } else { 4.0 }, scrap, items };
     World { pods: w.pods.update(id, pod), ..w }
 }
 
@@ -55,12 +80,34 @@ fn scoop(w: World, pod: Pod) -> World {
         }
         (taken, left)
     });
-    if taken.is_empty() && pod.credits == 0 {
+    if taken.is_empty() && pod.credits == 0 && pod.scrap.is_empty() && pod.items.is_empty() {
         return w;
     }
     let cargo = taken.iter().fold(me.cargo.clone(), |c, (&k, &n)| add_cargo(c, k, n as i64));
-    let what = taken.iter().map(|(c, n)| format!("{} {}", n, c.name())).collect::<Vec<_>>().join(", ");
-    let pods = if left.is_empty() { w.pods.without(&pod.id) } else { w.pods.update(pod.id, Pod { cargo: left, credits: 0, ..pod.clone() }) };
-    let msg = if pod.credits > 0 { format!("Salvaged {} and {} cr.", what, pod.credits) } else { format!("Salvaged {}.", what) };
-    World { pods, ..w }.with_ship(me.id, |s| Ship { cargo, ..s }).credit(pod.credits).note(msg, Vec3::new(1.0, 0.85, 0.45))
+    let mut what: Vec<String> = taken.iter().map(|(c, n)| format!("{} {}", n, c.name())).collect();
+    let scrap_n: u32 = pod.scrap.values().sum();
+    let (w, scrap_n) = gain_scrap(w, &pod.scrap, scrap_n);
+    if scrap_n > 0 {
+        what.push(format!("{} components", scrap_n));
+    }
+    what.extend(pod.items.iter().map(|i| i.name().to_uppercase()));
+    let pods = if left.is_empty() { w.pods.without(&pod.id) } else { w.pods.update(pod.id, Pod { cargo: left, credits: 0, scrap: Parts::new(), items: im::Vector::new(), ..pod.clone() }) };
+    let msg = if pod.credits > 0 { format!("Salvaged {} and {} cr.", what.join(", "), pod.credits) } else { format!("Salvaged {}.", what.join(", ")) };
+    let legendary = !pod.items.is_empty();
+    let items = pod.items.clone();
+    let w = World { pods, ..w }.with_ship(me.id, |s| Ship { cargo, ..s }).credit(pod.credits).with_player(|p| {
+        let mut stash = p.stash.clone();
+        stash.extend(items);
+        Player { stash, ..p }
+    });
+    let w = w.note(msg, if legendary { Vec3::new(1.0, 0.8, 0.3) } else { Vec3::new(1.0, 0.85, 0.45) });
+    if scrap_n > 0 { super::fleets::affinity(w, "salvage") } else { w }
+}
+
+/// Add components to the player's lockers (Scavengers find more).
+pub fn gain_scrap(w: World, scrap: &Parts, n: u32) -> (World, u32) {
+    let k = if w.player.perk(Persona::Scavenger) { 1.5 } else { 1.0 };
+    let total = (n as f32 * k).round() as u32;
+    let w = w.with_player(|p| Player { scrap: scrap.iter().fold(p.scrap.clone(), |acc, (&s, &c)| acc.update(s, acc.get(&s).copied().unwrap_or(0) + (c as f32 * k).round() as u32)), ..p });
+    (w, total)
 }

@@ -4,13 +4,15 @@ pub mod celestial;
 pub mod creatures;
 pub mod greeble;
 pub mod shipgen;
+pub mod stations;
 pub mod structures;
 
 use crate::gfx::anim::Pose;
 use crate::gfx::model::Model;
 use crate::sim::data::{Commodity, FacilityKind, FactionId, StationKind};
 use crate::sim::design::{catalog, Design, DesignKey, Role};
-use crate::sim::world::{CreatureKind, Galaxy, SysId};
+use crate::sim::faction::School;
+use crate::sim::world::{CacheKind, CreatureKind, Galaxy, SysId};
 use glam::Quat;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,6 +29,8 @@ pub enum ModelKey {
     Star(u8),
     Creature(CreatureKind),
     Pod,
+    AccelGate,
+    Cache(CacheKind),
 }
 
 pub fn build(key: ModelKey, galaxy: &Galaxy) -> Model {
@@ -42,6 +46,8 @@ pub fn build(key: ModelKey, galaxy: &Galaxy) -> Model {
         ModelKey::Creature(CreatureKind::LumenRay) => creatures::lumen_ray().rounded(1.5),
         ModelKey::Creature(CreatureKind::VoidEel) => creatures::void_eel().rounded(1.2),
         ModelKey::Pod => structures::pod(),
+        ModelKey::AccelGate => structures::accel_gate().uv_scale(0.6).rounded(1.2),
+        ModelKey::Cache(k) => structures::cache(k).rounded(0.6),
     }
 }
 
@@ -50,14 +56,15 @@ pub fn pose(key: ModelKey, bones: usize, t: f32, phase: f32) -> Pose {
     match key {
         ModelKey::Station(..) => Pose::rest(bones).rotate(1, Quat::from_rotation_y(t * 0.06 + phase)),
         ModelKey::Gate => Pose::rest(bones).rotate(1, Quat::from_rotation_z(t * 0.4)),
+        ModelKey::AccelGate => Pose::rest(bones).rotate(1, Quat::from_rotation_z(t * 1.2)),
         ModelKey::Creature(CreatureKind::LumenRay) => creatures::lumen_ray_pose(phase),
         ModelKey::Creature(CreatureKind::VoidEel) => creatures::void_eel_pose(phase),
         _ => Pose::rest(bones),
     }
 }
 
-/// Designs from elsewhere in the showroom parade.
-const PARADE: usize = 120;
+/// Where the showroom's school parade starts looking for factions.
+const PARADE_SKIP: usize = 3;
 
 /// Everything worth admiring, for the showroom. Planets come from `sys`.
 pub fn gallery(galaxy: &Galaxy, sys: SysId) -> Vec<(ModelKey, String)> {
@@ -68,18 +75,27 @@ pub fn gallery(galaxy: &Galaxy, sys: SysId) -> Vec<(ModelKey, String)> {
     // This galaxy's fleets: one current design per faction and role...
     let ship = |k: DesignKey| {
         let d = Design::of(k);
-        (ModelKey::Ship(k), format!("{} - {} ({})", d.title(), k.faction.short(), d.motifs.iter().map(|m| m.name()).collect::<Vec<_>>().join(", ")))
+        (ModelKey::Ship(k), format!("{} - {} {} ({})", d.title(), k.faction.short(), k.faction.get().language.school.name(), d.motifs.iter().map(|m| m.name()).collect::<Vec<_>>().join(", ")))
     };
     v.extend(galaxy.factions.iter().flat_map(|&f| Role::ALL.into_iter().filter(move |&r| f.get().builds(r)).map(move |r| ship(catalog(f, r, 1, 0, 1)[0]))));
-    // ...then a parade from factions that live in other galaxies.
-    v.extend((0..PARADE).map(|i| {
-        let h = crate::rng::mix64(0x9a4a_de ^ i as u64);
-        let f = FactionId(1 + (h % 60000) as u16);
-        ship(DesignKey { faction: f, role: Role::ALL[(h >> 20) as usize % 6], tier: ((h >> 28) % 3) as u8, seed: (h >> 32) as u32 })
+    // ...then a parade from other galaxies: two factions of every school,
+    // each with its whole line-up.
+    v.extend(School::ALL.iter().flat_map(|&school| {
+        (1..u16::MAX).map(FactionId).filter(move |f| f.get().language.school == school).skip(PARADE_SKIP).take(2).flat_map(move |f| {
+            Role::ALL.into_iter().filter(move |&r| f.get().builds(r)).enumerate().map(move |(i, r)| ship(DesignKey { faction: f, role: r, tier: (i % 3) as u8, seed: 7 + f.0 as u32 }))
+        })
     }));
     let owner = galaxy.factions.first().copied().unwrap_or_default();
     v.extend([StationKind::Hub, StationKind::Refinery, StationKind::Shipyard, StationKind::Farm, StationKind::Foundry, StationKind::Outpost, StationKind::Den].map(|k| (ModelKey::Station(k, owner), k.name().to_string())));
+    // Every school's architecture.
+    let kinds = [StationKind::Hub, StationKind::Shipyard, StationKind::Refinery, StationKind::Farm, StationKind::Foundry, StationKind::Hub, StationKind::Shipyard, StationKind::Farm];
+    v.extend(School::ALL.iter().zip(kinds).filter_map(|(&school, k)| {
+        let f = (1..u16::MAX).map(FactionId).find(|f| f.get().language.school == school)?;
+        Some((ModelKey::Station(k, f), format!("{} {} ({})", f.short(), k.name(), school.name())))
+    }));
     v.push((ModelKey::Gate, "Jump Gate".into()));
+    v.push((ModelKey::AccelGate, "Acceleration Gate".into()));
+    v.extend([CacheKind::Relic, CacheKind::Data, CacheKind::Strongbox, CacheKind::Hulk].map(|k| (ModelKey::Cache(k), k.name().to_string())));
     v.extend(FacilityKind::ALL.map(|k| (ModelKey::Facility(k), k.name().to_string())));
     v.extend([(0, Commodity::Ore), (1, Commodity::Ore), (2, Commodity::Ice), (5, Commodity::Crystal)].map(|(i, c)| (ModelKey::Asteroid(i, c), format!("{} asteroid", c.name()))));
     v.push((ModelKey::Debris(0), "Debris cluster".into()));
