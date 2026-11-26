@@ -1,0 +1,34 @@
+//! Messages: everything the player can *ask for*, as data.
+
+use crate::sim::data::*;
+use crate::sim::world::*;
+use std::rc::Rc;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Msg {
+    Dock,
+    Undock,
+    Jump,
+    ToggleMap,
+    ToggleHelp,
+    ToggleCruise,
+    ToggleAutopilot,
+    ToggleMouseSteer,
+    CycleTarget,
+    TargetAhead,
+    SetTarget(Target),
+    Tab(Tab),
+    Buy(Commodity, u32),
+    Sell(Commodity, u32),
+    BuyShip(ShipClass),
+    Accept(u8),
+    Abandon(Id),
+    Hire(Rc<str>),
+    Dismiss(Rc<str>),
+    Build(FacilityKind),
+    PlotRoute(SysId),
+    PixelScale,
+    Zoom(f32),
+    Showroom(i32),
+    CloseShowroom,
+}

@@ -1,0 +1,305 @@
+//! NPC minds. `decide : (&World, &Ship) -> Decision` is pure; `think` maps it
+//! over every NPC and folds the results in.
+//!
+//! Brains are small state machines stored *in* the ship value, so an NPC's
+//! entire mental state is visible, serialisable data.
+
+use super::combat::{hostile, BOLT_SPEED};
+use super::data::*;
+use super::economy::{ask, bid, held, stock};
+use super::events::{self, Event};
+use super::world::*;
+use crate::fp::{max_by_f32, min_by_f32};
+use crate::rng::hash01;
+use glam::Vec3;
+
+pub struct Decision {
+    pub controls: Controls,
+    pub brain: Brain,
+    pub target: Option<Id>,
+    pub events: Vec<Event>,
+}
+
+// ---- steering primitives (shared with the player's autopilot) -------------------
+
+/// Turn request that swings the nose toward `dir` (world space), and
+/// gently rolls the ship upright.
+pub fn face(body: &Body, dir: Vec3) -> Vec3 {
+    let local = body.rot.inverse() * dir.normalize_or_zero();
+    let yaw = (-local.x).atan2(-local.z);
+    let pitch = local.y.atan2((-local.z).max(0.0).hypot(local.x));
+    let up = body.rot.inverse() * Vec3::Y;
+    let roll = -up.x * 0.8;
+    Vec3::new((pitch * 3.0).clamp(-1.0, 1.0), (yaw * 3.0).clamp(-1.0, 1.0), roll.clamp(-1.0, 1.0))
+}
+
+pub fn facing(body: &Body, target: Vec3) -> f32 {
+    (target - body.pos).normalize_or_zero().dot(body.forward())
+}
+
+/// Fly to `target` and come to rest about `stop` units short of it.
+pub fn arrive(body: &Body, speed: f32, target: Vec3, stop: f32, may_cruise: bool) -> Controls {
+    let to = target - body.pos;
+    let dist = to.length();
+    let aligned = facing(body, target);
+    let remaining = (dist - stop).max(0.0);
+    // Ease off as we close: ~2.5s of travel out, start braking.
+    let throttle = (remaining / (speed * 2.5)).min(1.0) * aligned.max(0.0).powi(2);
+    Controls {
+        thrust: Vec3::new(0.0, 0.0, -throttle),
+        turn: face(body, to),
+        cruise: may_cruise && remaining > 1_200.0 && aligned > 0.97,
+        ..Controls::default()
+    }
+}
+
+/// Where to steer to reach `dest` in `dest_sys`: the point itself, or the
+/// gate that starts the route there.
+pub fn waypoint(w: &World, from: SysId, dest_sys: SysId, dest: Vec3) -> (Vec3, Option<Id>) {
+    if from == dest_sys {
+        return (dest, None);
+    }
+    let next = w.galaxy.route(from, dest_sys).and_then(|r| r.first().copied());
+    match next.and_then(|n| w.gate_between(from, n)) {
+        Some(g) => (g.pos, Some(g.id)),
+        None => (dest, None),
+    }
+}
+
+/// Head for a destination anywhere in the galaxy; jump when at the gate.
+pub fn travel(w: &World, s: &Ship, dest_sys: SysId, dest: Vec3, stop: f32, threat: bool) -> (Controls, Vec<Event>) {
+    let (point, gate) = waypoint(w, s.system, dest_sys, dest);
+    let speed = s.stats().speed;
+    match gate {
+        Some(g) if point.distance(s.body.pos) < GATE_RANGE => (Controls::default(), vec![Event::Jump { ship: s.id, gate: g }]),
+        Some(_) => (arrive(&s.body, speed, point, 0.0, !threat), vec![]),
+        None => (arrive(&s.body, speed, point, stop, !threat), vec![]),
+    }
+}
+
+/// Dogfight: lead the target, keep some distance, shoot when lined up.
+pub fn attack(s: &Ship, enemy: &Ship) -> Controls {
+    let to = enemy.body.pos - s.body.pos;
+    let dist = to.length();
+    let t = dist / BOLT_SPEED;
+    let aim = enemy.body.pos + (enemy.body.vel - s.body.vel) * t;
+    let lined = facing(&s.body, aim);
+    let thrust_z = if dist > 450.0 { -1.0 } else if dist < 150.0 { 0.6 } else { -0.3 };
+    let strafe = if dist < 400.0 { (hash01(s.id as u64, (dist / 100.0) as i64, 0, 0) - 0.5) * 2.0 } else { 0.0 };
+    Controls {
+        thrust: Vec3::new(strafe, 0.0, thrust_z),
+        turn: face(&s.body, aim - s.body.pos),
+        fire: lined > 0.985 && dist < 1_150.0,
+        boost: dist > 1_200.0,
+        ..Controls::default()
+    }
+}
+
+pub fn flee(s: &Ship, from: Vec3) -> Controls {
+    let away = (s.body.pos - from).normalize_or_zero();
+    let jink = Vec3::new((s.id as f32 * 1.7).sin(), 0.3, 0.0) * 0.4;
+    Controls { thrust: Vec3::NEG_Z, turn: face(&s.body, away + jink), boost: true, ..Controls::default() }
+}
+
+fn nearest_hostile<'a>(w: &'a World, s: &Ship, range: f32) -> Option<&'a Ship> {
+    min_by_f32(w.ships.values().filter(|o| o.system == s.system && o.id != s.id && o.body.pos.distance(s.body.pos) < range && hostile(w, s, o)), |o| o.body.pos.distance(s.body.pos))
+}
+
+fn attacker<'a>(w: &'a World, s: &Ship) -> Option<&'a Ship> {
+    s.grudge.filter(|(_, until)| *until > w.time && s.calm < 8.0).and_then(|(id, _)| w.ships.get(&id)).filter(|a| a.system == s.system)
+}
+
+// ---- trade planning ---------------------------------------------------------
+
+fn can_dock(s: &Ship, st: &Station) -> bool {
+    (st.kind == StationKind::Den) == (s.faction == DRIFT) || st.faction == s.faction
+}
+
+/// Best (buy-at, item, sell-at) within one jump. Pure search over markets.
+fn plan_trade(w: &World, s: &Ship) -> Option<(Id, Commodity, Id)> {
+    let reachable: Vec<&Station> = w.stations.values().filter(|st| can_dock(s, st) && w.galaxy.hops(s.system, st.system) <= 1).collect();
+    let cap = s.stats().cargo as f32;
+    let options = reachable.iter().flat_map(|a| reachable.iter().filter(move |b| b.id != a.id).flat_map(move |b| Commodity::ALL.iter().map(move |&c| (*a, *b, c))));
+    max_by_f32(options.filter(|(a, _, c)| stock(a, *c) > 25.0), |(a, b, c)| {
+        let qty = cap.min(stock(a, *c) - 10.0).min(s.credits as f32 / ask(a, *c) as f32);
+        let margin = (bid(b, *c) - ask(a, *c)) as f32;
+        let hops = (w.galaxy.hops(s.system, a.system) + w.galaxy.hops(a.system, b.system)) as f32;
+        margin * qty - hops * 250.0 - a.pos.distance(b.pos) * 0.02
+    })
+    .filter(|(a, b, c)| bid(b, *c) > ask(a, *c) + 2)
+    .map(|(a, b, c)| (a.id, c, b.id))
+}
+
+fn best_buyer(w: &World, s: &Ship, item: Commodity, same_system: bool) -> Option<Id> {
+    max_by_f32(w.stations.values().filter(|st| can_dock(s, st) && (!same_system || st.system == s.system) && w.galaxy.hops(s.system, st.system) <= 1), |st| {
+        bid(st, item) as f32 - 3.0 * w.galaxy.hops(s.system, st.system) as f32
+    })
+    .map(|st| st.id)
+}
+
+fn dock_close(s: &Ship, st: &Station) -> bool {
+    s.system == st.system && s.body.pos.distance(st.pos) < DOCK_RANGE * 0.7
+}
+
+// ---- brains -----------------------------------------------------------------
+
+fn idle(s: &Ship, brain: Brain) -> Decision {
+    Decision { controls: Controls { turn: Vec3::ZERO, ..Default::default() }, brain, target: s.target, events: vec![] }
+}
+
+fn trader(w: &World, s: &Ship, stage: &TradeStage) -> Decision {
+    if let Some(a) = attacker(w, s) {
+        return Decision { controls: flee(s, a.body.pos), brain: Brain::Trader(stage.clone()), target: Some(a.id), events: vec![] };
+    }
+    let goto = |st: &Station, next: TradeStage, on_arrive: Vec<Event>| {
+        if dock_close(s, st) {
+            Decision { controls: Controls::default(), brain: Brain::Trader(next), target: None, events: on_arrive }
+        } else {
+            let (controls, events) = travel(w, s, st.system, st.pos, DOCK_RANGE * 0.4, false);
+            Decision { controls, brain: Brain::Trader(stage.clone()), target: None, events }
+        }
+    };
+    match stage {
+        TradeStage::Pick => {
+            if let Some((&item, _)) = s.cargo.iter().next() {
+                return match best_buyer(w, s, item, false) {
+                    Some(b) => idle(s, Brain::Trader(TradeStage::Sell { at: b, item })),
+                    None => idle(s, Brain::Trader(TradeStage::Pick)),
+                };
+            }
+            match plan_trade(w, s) {
+                Some((at, item, sell_at)) => idle(s, Brain::Trader(TradeStage::Buy { at, item, sell_at })),
+                // Nothing worth hauling: drift toward a random market and look again.
+                None => match w.stations.values().filter(|st| can_dock(s, st)).nth((hash01(s.id as u64, w.day() as i64, 0, 0) * 3.0) as usize) {
+                    Some(st) => goto(st, TradeStage::Pick, vec![]),
+                    None => idle(s, Brain::Trader(TradeStage::Pick)),
+                },
+            }
+        }
+        TradeStage::Buy { at, item, sell_at } => match w.stations.get(at) {
+            None => idle(s, Brain::Trader(TradeStage::Pick)),
+            Some(st) => {
+                let qty = (s.free_cargo() as f32).min(stock(st, *item) - 5.0).min(s.credits as f32 / ask(st, *item).max(1) as f32).max(0.0) as i64;
+                goto(st, TradeStage::Sell { at: *sell_at, item: *item }, vec![Event::Trade { ship: s.id, station: *at, item: *item, qty }])
+            }
+        },
+        TradeStage::Sell { at, item } => match w.stations.get(at) {
+            None => idle(s, Brain::Trader(TradeStage::Pick)),
+            Some(st) => goto(st, TradeStage::Pick, vec![Event::Trade { ship: s.id, station: *at, item: *item, qty: -(held(s, *item) as i64) }]),
+        },
+    }
+}
+
+fn miner(w: &World, s: &Ship, stage: &MineStage) -> Decision {
+    if let Some(a) = attacker(w, s) {
+        return Decision { controls: flee(s, a.body.pos), brain: Brain::Miner(stage.clone()), target: Some(a.id), events: vec![] };
+    }
+    let speed = s.stats().speed;
+    match stage {
+        MineStage::Pick => {
+            if s.free_cargo() < 4 {
+                let item = s.cargo.iter().max_by_key(|(_, n)| **n).map(|(c, _)| *c).unwrap_or(Commodity::Ore);
+                return match best_buyer(w, s, item, true) {
+                    Some(at) => idle(s, Brain::Miner(MineStage::Sell { at })),
+                    None => idle(s, Brain::Miner(MineStage::Pick)),
+                };
+            }
+            match min_by_f32(w.asteroids.values().filter(|a| a.system == s.system && a.amount > 10.0), |a| a.pos.distance(s.body.pos) - a.ore.base_price() * 10.0) {
+                Some(a) => idle(s, Brain::Miner(MineStage::Mine { rock: a.id })),
+                None => idle(s, Brain::Miner(MineStage::Pick)),
+            }
+        }
+        MineStage::Mine { rock } => match w.asteroids.get(rock) {
+            Some(a) if s.free_cargo() > 0 => {
+                let dist = a.pos.distance(s.body.pos) - a.radius;
+                let mut c = arrive(&s.body, speed, a.pos, a.radius + 90.0, true);
+                c.mine = dist < super::combat::MINE_RANGE * 0.8 && facing(&s.body, a.pos) > 0.95;
+                Decision { controls: c, brain: Brain::Miner(stage.clone()), target: None, events: vec![] }
+            }
+            _ => idle(s, Brain::Miner(MineStage::Pick)),
+        },
+        MineStage::Sell { at } => match w.stations.get(at) {
+            None => idle(s, Brain::Miner(MineStage::Pick)),
+            Some(st) if dock_close(s, st) => Decision {
+                controls: Controls::default(),
+                brain: Brain::Miner(MineStage::Pick),
+                target: None,
+                events: s.cargo.iter().map(|(&item, &n)| Event::Trade { ship: s.id, station: *at, item, qty: -(n as i64) }).collect(),
+            },
+            Some(st) => {
+                let (controls, events) = travel(w, s, st.system, st.pos, DOCK_RANGE * 0.4, false);
+                Decision { controls, brain: Brain::Miner(stage.clone()), target: None, events }
+            }
+        },
+    }
+}
+
+fn pick_point(w: &World, s: &Ship, salt: i64) -> Vec3 {
+    let anchors: Vec<Vec3> = w
+        .stations
+        .values()
+        .filter(|st| st.system == s.system)
+        .map(|st| st.pos)
+        .chain(w.gates.values().filter(|g| g.system == s.system).map(|g| g.pos))
+        .chain(w.sys(s.system).fields.iter().map(|&f| w.galaxy.fields[f].center))
+        .collect();
+    let i = (hash01(s.id as u64, salt, 1, 0) * anchors.len() as f32) as usize;
+    let jitter = Vec3::new(hash01(s.id as u64, salt, 2, 0) - 0.5, (hash01(s.id as u64, salt, 3, 0) - 0.5) * 0.3, hash01(s.id as u64, salt, 4, 0) - 0.5) * 1_200.0;
+    anchors.get(i.min(anchors.len().saturating_sub(1))).copied().unwrap_or(Vec3::ZERO) + jitter
+}
+
+fn patrol(w: &World, s: &Ship, waypoint: Vec3, until: f64) -> Decision {
+    if let Some(e) = attacker(w, s).or_else(|| nearest_hostile(w, s, 2_200.0)) {
+        return Decision { controls: attack(s, e), brain: s.brain.clone(), target: Some(e.id), events: vec![] };
+    }
+    if w.time > until || s.body.pos.distance(waypoint) < 200.0 {
+        let next = pick_point(w, s, (w.time / 7.0) as i64);
+        return idle(s, Brain::Patrol { waypoint: next, until: w.time + 120.0 });
+    }
+    let mut c = arrive(&s.body, s.stats().speed, waypoint, 100.0, true);
+    c.thrust *= 0.7;
+    Decision { controls: c, brain: s.brain.clone(), target: None, events: vec![] }
+}
+
+fn pirate(w: &World, s: &Ship, lurk: Vec3, until: f64) -> Decision {
+    let st = s.stats();
+    if let Some(a) = attacker(w, s).filter(|_| s.hull < st.hull * 0.3) {
+        return Decision { controls: flee(s, a.body.pos), brain: s.brain.clone(), target: Some(a.id), events: vec![] };
+    }
+    // Prefer soft targets: whoever's closest, but patrols count double distance.
+    let prey = attacker(w, s).or_else(|| {
+        min_by_f32(w.ships.values().filter(|o| o.system == s.system && o.id != s.id && hostile(w, s, o) && o.body.pos.distance(s.body.pos) < 2_400.0), |o| {
+            o.body.pos.distance(s.body.pos) * if matches!(o.brain, Brain::Patrol { .. }) { 2.0 } else { 1.0 }
+        })
+    });
+    if let Some(p) = prey {
+        return Decision { controls: attack(s, p), brain: s.brain.clone(), target: Some(p.id), events: vec![] };
+    }
+    if w.time > until {
+        return idle(s, Brain::Pirate { lurk: pick_point(w, s, (w.time / 11.0) as i64), until: w.time + 150.0 });
+    }
+    // Circle the lurk point lazily.
+    let ang = (w.time as f32 * 0.05 + s.id as f32) % std::f32::consts::TAU;
+    let orbit = lurk + Vec3::new(ang.cos(), 0.0, ang.sin()) * 350.0;
+    let mut c = arrive(&s.body, st.speed, orbit, 0.0, true);
+    c.thrust *= 0.5;
+    Decision { controls: c, brain: s.brain.clone(), target: None, events: vec![] }
+}
+
+pub fn decide(w: &World, s: &Ship) -> Decision {
+    match &s.brain {
+        Brain::Player => idle(s, Brain::Player),
+        Brain::Trader(stage) => trader(w, s, stage),
+        Brain::Miner(stage) => miner(w, s, stage),
+        Brain::Patrol { waypoint, until } => patrol(w, s, *waypoint, *until),
+        Brain::Pirate { lurk, until } => pirate(w, s, *lurk, *until),
+    }
+}
+
+pub fn think(w: World, _dt: f32) -> World {
+    let decisions: Vec<(Id, Decision)> = w.ships.values().filter(|s| !s.is_player()).map(|s| (s.id, decide(&w, s))).collect();
+    decisions.into_iter().fold(w, |w, (id, d)| {
+        let w = w.with_ship(id, |s| Ship { controls: d.controls, brain: d.brain, target: d.target, ..s });
+        events::apply_all(w, d.events)
+    })
+}

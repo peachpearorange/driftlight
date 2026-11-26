@@ -1,0 +1,117 @@
+//! Flight model: `Ship -> Ship`, with flight-assist that chases a desired
+//! velocity. Also crew-derived stat modifiers and collision push-out.
+
+use super::data::*;
+use super::world::*;
+use crate::fp::{damp, map_vals};
+use glam::{Quat, Vec3};
+
+pub const CRUISE_MULT: f32 = 9.0;
+pub const BOOST_MULT: f32 = 2.2;
+
+/// Stats after crew perks (crew only serve the player).
+pub fn effective_stats(w: &World, s: &Ship) -> ClassStats {
+    let base = s.stats();
+    if !s.is_player() {
+        return base;
+    }
+    let p = &w.player;
+    let pilot = 1.0 + 0.04 * p.crew_skill(CrewRole::Pilot);
+    ClassStats {
+        speed: base.speed * pilot,
+        turn: base.turn * pilot,
+        accel: base.accel * pilot,
+        damage: base.damage * (1.0 + 0.06 * p.crew_skill(CrewRole::Gunner)),
+        shield_regen: base.shield_regen * (1.0 + 0.10 * p.crew_skill(CrewRole::Engineer)),
+        mining: base.mining * (1.0 + 0.12 * p.crew_skill(CrewRole::Prospector)),
+        ..base
+    }
+}
+
+fn fly_ship(st: &ClassStats, repair: f32, s: Ship, dt: f32) -> Ship {
+    let c = s.controls;
+    let speed_mult = if c.cruise { CRUISE_MULT } else if c.boost { BOOST_MULT } else { 1.0 };
+    let turn_mult = if c.cruise { 0.45 } else { 1.0 };
+
+    // Rotation: spin eases toward the requested rate.
+    let want_spin = c.turn.clamp(Vec3::splat(-1.0), Vec3::splat(1.0)) * Vec3::new(st.turn, st.turn, st.turn * 1.4) * turn_mult;
+    let spin = s.body.spin.lerp(want_spin, damp(6.0, dt));
+    let rot = (s.body.rot * Quat::from_euler(glam::EulerRot::YXZ, spin.y * dt, spin.x * dt, spin.z * dt)).normalize();
+
+    // Translation: flight assist steers velocity toward the commanded one.
+    let thrust = c.thrust.clamp(Vec3::splat(-1.0), Vec3::splat(1.0)) * Vec3::new(0.5, 0.5, 1.0);
+    let want_vel = rot * thrust * st.speed * speed_mult;
+    let accel = st.accel * speed_mult.sqrt() * if c.cruise { 2.5 } else { 1.0 };
+    let vel = s.body.vel + (want_vel - s.body.vel).clamp_length_max(accel * dt);
+
+    let calm = s.calm + dt;
+    let regen = if calm > 3.0 { st.shield_regen } else { 0.0 };
+    Ship {
+        body: Body { pos: s.body.pos + vel * dt, vel, rot, spin },
+        shield: (s.shield + regen * dt).min(st.shield),
+        hull: if calm > 6.0 { (s.hull + repair * dt).min(st.hull) } else { s.hull },
+        cooldown: (s.cooldown - dt).max(0.0),
+        throttle: (thrust.z.abs() * speed_mult).max(vel.length() / (st.speed * 4.0)).min(6.0),
+        calm,
+        ..s
+    }
+}
+
+/// Keep ships out of stations and big rocks: a soft push along the normal.
+fn collide(w: &World, s: Ship) -> Ship {
+    let (sys, here) = (s.system, s.body.pos);
+    let obstacles: Vec<(Vec3, f32)> = w
+        .stations
+        .values()
+        .filter(|st| st.system == sys)
+        .map(|st| (st.pos, STATION_RADIUS * 0.8))
+        .chain(w.asteroids.values().filter(|a| a.system == sys && a.pos.distance_squared(here) < 160.0 * 160.0).map(|a| (a.pos, a.radius * 0.9)))
+        .chain(std::iter::once((Vec3::ZERO, w.sys(sys).star.radius)))
+        .chain(w.sys(sys).planets.iter().map(|p| (p.pos(w.time), p.radius)))
+        .collect();
+    let r = s.stats().radius;
+    obstacles.into_iter().fold(s, |s, (c, rad)| {
+        let d = s.body.pos - c;
+        let min = rad + r;
+        let dist = d.length();
+        if dist >= min || dist < 1e-3 {
+            return s;
+        }
+        let n = d / dist;
+        let vn = s.body.vel.dot(n).min(0.0);
+        Ship { body: Body { pos: c + n * min, vel: s.body.vel - n * vn * 1.3, ..s.body }, ..s }
+    })
+}
+
+pub fn fly(w: World, dt: f32) -> World {
+    let docked = match w.view.mode {
+        Mode::Docked { .. } | Mode::Dead { .. } => Some(w.player.ship),
+        _ => None,
+    };
+    let repair = 0.5 * w.player.crew_skill(CrewRole::Engineer);
+    let ships = map_vals(w.ships.clone(), |&id, s| {
+        if Some(id) == docked {
+            return s;
+        }
+        let st = effective_stats(&w, &s);
+        let s = fly_ship(&st, if s.is_player() { repair } else { 0.0 }, s, dt);
+        collide(&w, s)
+    });
+    World { ships, ..w }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::gen::new_ship;
+
+    #[test]
+    fn full_throttle_approaches_top_speed_forward() {
+        let s = new_ship(1, "t", ShipClass::Kestrel, COMBINE, SysId(0), Body::default(), Brain::Player);
+        let s = Ship { controls: Controls { thrust: Vec3::NEG_Z, ..Default::default() }, ..s };
+        let st = s.stats();
+        let s = (0..600).fold(s, |s, _| fly_ship(&st, 0.0, s, 1.0 / 60.0));
+        assert!((s.body.vel.length() - st.speed).abs() < 1.0);
+        assert!(s.body.vel.normalize().dot(Vec3::NEG_Z) > 0.999);
+    }
+}

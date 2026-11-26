@@ -1,0 +1,311 @@
+//! The material library — declarative definitions, one expression each.
+//!
+//! A material is `{ surface: pixel -> Texel, emissive strength, texel density }`.
+//! Everything that can be seen in the game is drawn from this list.
+
+use super::texel::*;
+use glam::{Vec2, Vec3};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Mat {
+    Plate,
+    DarkPlate,
+    /// Faction livery (index into `FACTION_PAINT`).
+    Paint(u8),
+    /// Secondary livery accent.
+    Accent(u8),
+    Chrome,
+    GoldFoil,
+    Copper,
+    Glass,
+    EngineHot,
+    EngineCold,
+    Windows,
+    Carbon,
+    Rust,
+    Grille,
+    Hazard,
+    Solar,
+    Ceramic,
+    GateCore,
+    Rock,
+    OreRock,
+    IceRock,
+    CrystalRock,
+    Star,
+    PlanetRock,
+    PlanetGas,
+    PlanetLava,
+    Skin,
+    Chitin,
+    Membrane,
+    Biolume,
+}
+
+/// Livery colours by faction id (0 = independent / player).
+pub const FACTION_PAINT: [(u32, u32); 5] = [
+    (0xd8d2c4, 0x3a7bd5), // independent: bone white + blue
+    (0x2fa39a, 0xe8e4d8), // Aurelian Combine: teal + ivory
+    (0xe0902c, 0x3b3530), // Free Prospectors: safety orange + soot
+    (0x2b3f73, 0xc9b25a), // Vesper Navy: navy + brass
+    (0x9b1f24, 0x1b1718), // Red Drift: blood red + black
+];
+
+pub struct MaterialDef {
+    pub surface: Box<dyn Fn(Vec2) -> Texel>,
+    /// Emission multiplier (HDR) applied to `albedo * emit`.
+    pub emissive: f32,
+    /// Texels per world unit.
+    pub density: f32,
+}
+
+impl Mat {
+    pub fn all() -> Vec<Mat> {
+        use Mat::*;
+        let mut v = vec![
+            Plate, DarkPlate, Chrome, GoldFoil, Copper, Glass, EngineHot, EngineCold, Windows, Carbon, Rust, Grille, Hazard, Solar, Ceramic, GateCore, Rock,
+            OreRock, IceRock, CrystalRock, Star, PlanetRock, PlanetGas, PlanetLava, Skin, Chitin, Membrane, Biolume,
+        ];
+        v.extend((0..FACTION_PAINT.len() as u8).flat_map(|f| [Paint(f), Accent(f)]));
+        v
+    }
+
+    pub fn def(self) -> MaterialDef {
+        use Mat::*;
+        let d = |surface: Box<dyn Fn(Vec2) -> Texel>, emissive: f32, density: f32| MaterialDef { surface, emissive, density };
+        match self {
+            Plate => d(Box::new(|p| plating(p, hex(0xa3a8ae), 0.4, 0.6, 11)), 0.0, 6.0),
+            DarkPlate => d(Box::new(|p| plating(p, hex(0x4a5056), 0.5, 0.6, 23)), 0.0, 6.0),
+            Paint(f) => {
+                let base = hex(FACTION_PAINT[f as usize].0);
+                d(Box::new(move |p| painted(p, base, 31 + f as u64)), 0.0, 6.0)
+            }
+            Accent(f) => {
+                let base = hex(FACTION_PAINT[f as usize].1);
+                d(Box::new(move |p| painted(p, base, 47 + f as u64).rougher(-0.05)), 0.0, 6.0)
+            }
+            Chrome => d(
+                Box::new(|p| {
+                    let streak = steps(vnoise(Vec2::new(p.x * 0.2, p.y * 3.0), 4, 3), 4.0);
+                    Texel::metal(hex(0xd9dde2) * (0.9 + 0.1 * streak), 0.1 + 0.06 * streak)
+                }),
+                0.0,
+                6.0,
+            ),
+            GoldFoil => d(
+                Box::new(|p| {
+                    let (cell, id) = worley(p, 6, 5);
+                    let crinkle = steps(id, 5.0);
+                    Texel::metal(hex(0xd8a637).lerp(hex(0xf4d27a), crinkle), 0.22 + 0.25 * crinkle).with_ao(0.75 + 0.25 * cell.min(1.0))
+                }),
+                0.0,
+                5.0,
+            ),
+            Copper => d(
+                Box::new(|p| {
+                    let patina = fbm(p, 4, 3, 77);
+                    Texel::metal(hex(0xb86a3c), 0.35).pick(Texel::dielectric(hex(0x4f9e86), 0.8), patina > 0.6)
+                }),
+                0.0,
+                6.0,
+            ),
+            Glass => d(
+                Box::new(|p| {
+                    let frame = stripes(p.x, 16.0, 1.0) || stripes(p.y, 16.0, 1.0);
+                    let glint = (p.x - p.y).rem_euclid(24.0) < 2.0;
+                    Texel::dielectric(hex(0x0b1a2e), 0.04)
+                        .pick(Texel::dielectric(hex(0x9fd8ff), 0.1).with_emit(0.25), glint)
+                        .pick(Texel::metal(hex(0x30353b), 0.4), frame)
+                }),
+                0.6,
+                6.0,
+            ),
+            EngineHot => d(Box::new(|p| Texel::glow(hex(0xffb35a).lerp(hex(0xfff2d0), fbm(p, 4, 2, 9)), 1.0)), 6.0, 4.0),
+            EngineCold => d(Box::new(|p| Texel::glow(hex(0x5ad1ff).lerp(hex(0xe0fbff), fbm(p, 4, 2, 10)), 1.0)), 5.0, 4.0),
+            Windows => d(
+                Box::new(|p| {
+                    let lit = hash_cell(p, 4.0, 2.0, 12) > 0.35;
+                    let window = p.x.rem_euclid(4.0) >= 1.0 && p.y.rem_euclid(8.0) >= 5.0;
+                    let warm = hash_cell(p, 4.0, 8.0, 13);
+                    let light = hex(0xffd88a).lerp(hex(0xbfe6ff), steps(warm, 2.0));
+                    plating(p, hex(0x5c6168), 0.55, 0.6, 14).pick(Texel::glow(light, 1.0).pick(Texel::dielectric(hex(0x101418), 0.1), !lit), window)
+                }),
+                2.5,
+                5.0,
+            ),
+            Carbon => d(
+                Box::new(|p| {
+                    let weave = ((p.x as i32 / 2 + p.y as i32 / 2) % 2 == 0) ^ ((p.x as i32 + p.y as i32) % 4 < 2);
+                    Texel::dielectric(if weave { hex(0x24272b) } else { hex(0x191b1e) }, 0.35)
+                }),
+                0.0,
+                8.0,
+            ),
+            Rust => d(
+                Box::new(|p| {
+                    let r = fbm(p, 4, 4, 55);
+                    let metal = Texel::metal(hex(0x6c6f73), 0.5);
+                    let rust = Texel::dielectric(hex(0x8a4a24).lerp(hex(0xb5652b), steps(dither(p, 3), 3.0)), 0.92);
+                    metal.pick(rust, r > 0.45)
+                }),
+                0.0,
+                6.0,
+            ),
+            Grille => d(
+                Box::new(|p| {
+                    let slot = p.y.rem_euclid(4.0) < 2.0 && p.x.rem_euclid(16.0) > 1.0;
+                    Texel::metal(hex(0x55595e), 0.5).pick(Texel::dielectric(hex(0x0a0a0a), 0.9).with_ao(0.3), slot)
+                }),
+                0.0,
+                8.0,
+            ),
+            Hazard => d(
+                Box::new(|p| {
+                    let yellow = (p.x + p.y).rem_euclid(16.0) < 8.0;
+                    let wear = dither(p, 8) > 0.9;
+                    painted(p, if yellow { hex(0xf2c230) } else { hex(0x1c1c1c) }, 60).pick(Texel::metal(hex(0x888888), 0.4), wear)
+                }),
+                0.0,
+                6.0,
+            ),
+            Solar => d(
+                Box::new(|p| {
+                    let gap = p.x.rem_euclid(8.0) < 1.0 || p.y.rem_euclid(8.0) < 1.0;
+                    let cell = hash_cell(p, 8.0, 8.0, 15);
+                    Texel::new(hex(0x1d3d8f).lerp(hex(0x2c5cc5), steps(cell, 3.0)), 0.15, 0.3).pick(Texel::metal(hex(0xc8ccd0), 0.3), gap)
+                }),
+                0.0,
+                6.0,
+            ),
+            Ceramic => d(
+                Box::new(|p| {
+                    let tile = p.x.rem_euclid(8.0) < 1.0 || p.y.rem_euclid(8.0) < 1.0;
+                    let dirt = fbm(p, 4, 3, 16);
+                    Texel::dielectric(hex(0xe6e2d8) * (1.0 - 0.25 * steps(dirt, 3.0)), 0.6).pick(Texel::dielectric(hex(0x8d8a84), 0.9).with_ao(0.6), tile)
+                }),
+                0.0,
+                5.0,
+            ),
+            GateCore => d(
+                Box::new(|p| {
+                    let swirl = fbm(p + Vec2::new(p.y * 0.5, 0.0), 4, 3, 17);
+                    Texel::glow(hex(0x5a2ccf).lerp(hex(0x8ee3ff), steps(swirl, 4.0)), 0.5 + 0.5 * steps(swirl, 3.0))
+                }),
+                1.1,
+                2.0,
+            ),
+            Rock => d(Box::new(|p| rock(p, hex(0x6b625a), 20)), 0.0, 2.0),
+            OreRock => d(
+                Box::new(|p| {
+                    let (vein, _) = worley(p, 5, 21);
+                    rock(p, hex(0x5a514b), 21).pick(Texel::metal(hex(0xc7a46a), 0.35), vein < 0.18)
+                }),
+                0.0,
+                2.0,
+            ),
+            IceRock => d(
+                Box::new(|p| {
+                    let (crack, _) = worley(p, 4, 22);
+                    let frost = steps(fbm(p, 4, 3, 23), 4.0);
+                    Texel::dielectric(hex(0xbfe3f2).lerp(hex(0xf2fbff), frost), 0.15 + 0.4 * frost).pick(Texel::dielectric(hex(0x5f9bbd), 0.3), crack > 0.92)
+                }),
+                0.0,
+                2.0,
+            ),
+            CrystalRock => d(
+                Box::new(|p| {
+                    let (c, id) = worley(p, 4, 24);
+                    let facet = steps(id, 4.0);
+                    rock(p, hex(0x4a4250), 24).pick(Texel::new(hex(0xa45cff).lerp(hex(0xff7ae0), facet), 0.08, 0.0).with_emit(0.5 * facet), c < 0.45)
+                }),
+                1.5,
+                2.0,
+            ),
+            Star => d(Box::new(|p| Texel::glow(Vec3::splat(0.85 + 0.15 * steps(fbm(p, 4, 3, 25), 4.0)), 1.0)), 9.0, 0.08),
+            PlanetRock => d(Box::new(|p| Texel::dielectric(Vec3::splat(0.85 + 0.15 * steps(fbm(p, 4, 4, 26), 4.0)), 0.85)), 0.0, 0.05),
+            PlanetGas => d(
+                Box::new(|p| {
+                    let band = vnoise(Vec2::new(p.x * 0.05, p.y), 8, 27);
+                    Texel::dielectric(Vec3::splat(0.8 + 0.2 * steps(band, 4.0)), 0.7)
+                }),
+                0.0,
+                0.04,
+            ),
+            PlanetLava => d(
+                Box::new(|p| {
+                    let (c, _) = worley(p, 5, 28);
+                    Texel::dielectric(Vec3::splat(0.6), 0.9).pick(Texel::glow(hex(0xff6a1a), 1.0), c > 0.85)
+                }),
+                3.0,
+                0.05,
+            ),
+            Skin => d(
+                Box::new(|p| {
+                    let mottle = steps(fbm(p, 4, 3, 30), 4.0);
+                    let spot = dot_grid(p, 8.0, 1.5) && hash_cell(p, 8.0, 8.0, 31) > 0.5;
+                    Texel::dielectric(hex(0x3a2d5c).lerp(hex(0x5b4c8a), mottle), 0.55).pick(Texel::glow(hex(0x7ff7ff), 1.0), spot)
+                }),
+                2.0,
+                3.0,
+            ),
+            Chitin => d(
+                Box::new(|p| {
+                    let pl = panels(p, 2, 4, 32);
+                    let sheen = steps(pl.local.y / pl.size.y, 3.0);
+                    Texel::dielectric(hex(0x1b2a2a).lerp(hex(0x2e5a50), sheen), 0.2).pick(Texel::dielectric(hex(0x0b0f0f), 0.6), pl.edge < 1.0)
+                }),
+                0.0,
+                3.0,
+            ),
+            Membrane => d(
+                Box::new(|p| {
+                    let vein = worley(p, 4, 33).0 > 0.8;
+                    Texel::dielectric(hex(0x7d5fb2), 0.45).pick(Texel::glow(hex(0x9fe9ff), 0.6), vein)
+                }),
+                1.5,
+                2.0,
+            ),
+            Biolume => d(Box::new(|p| Texel::glow(hex(0x8ffcff).lerp(hex(0xffffff), steps(fbm(p, 4, 2, 34), 3.0)), 1.0)), 4.0, 3.0),
+        }
+    }
+}
+
+fn hash_cell(p: Vec2, w: f32, h: f32, seed: u64) -> f32 {
+    crate::rng::hash01(seed, (p.x / w).floor() as i64, (p.y / h).floor() as i64, 0)
+}
+
+/// Generic hull plating: large panels, thin seams, the odd greeble strip,
+/// rivets at the corners and a little grime.
+fn plating(p: Vec2, base: Vec3, rough: f32, metal: f32, seed: u64) -> Texel {
+    let big = p.y < 16.0;
+    let pl = if big { panels(p, 1, 1, seed) } else { panels(p, 2, 1, seed + 5) };
+    let tone = 0.9 + 0.1 * steps(pl.id, 3.0);
+    let grime = steps(fbm(p, 4, 3, seed + 1), 3.0);
+    let seam = pl.edge < 1.0 || (p.y as i32 == 16);
+    let corner = (pl.local.x - 2.5).abs() < 0.6 && (pl.local.y - 2.5).abs() < 0.6;
+    let greeble = !big && (p.y - 22.0).abs() < 1.5 && (p.x as i32 % 6) < 3;
+    Texel::new(base * tone * (1.0 - 0.12 * grime), rough + 0.15 * grime, metal)
+        .pick(Texel::new(base * 0.72, rough + 0.1, metal).with_ao(0.85), greeble)
+        .pick(Texel::new(base * 0.5, 0.75, metal * 0.6).with_ao(0.55), seam)
+        .pick(Texel::metal(base * 1.2, 0.25), corner)
+}
+
+/// Painted metal with chipped edges revealing bare metal underneath.
+fn painted(p: Vec2, paint: Vec3, seed: u64) -> Texel {
+    let pl = panels(p, 2, 2, seed);
+    let chip = fbm(p, 8, 2, seed + 3) > 0.68 && pl.edge < 4.0;
+    let seam = pl.edge < 1.0;
+    Texel::dielectric(paint * (0.92 + 0.08 * steps(pl.id, 2.0)), 0.38)
+        .pick(Texel::metal(hex(0xa7abb0), 0.3), chip)
+        .pick(Texel::dielectric(paint * 0.4, 0.8).with_ao(0.5), seam)
+}
+
+fn rock(p: Vec2, base: Vec3, seed: u64) -> Texel {
+    let n = fbm(p, 4, 4, seed);
+    let (crater, _) = worley(p, 3, seed + 1);
+    let rim = crater > 0.55 && crater < 0.65;
+    let pit = crater < 0.3;
+    Texel::dielectric(base * (0.7 + 0.5 * steps(n, 5.0)), 0.92)
+        .pick(Texel::dielectric(base * 1.3, 0.9), rim)
+        .pick(Texel::dielectric(base * 0.5, 0.95).with_ao(0.6), pit)
+}

@@ -1,0 +1,65 @@
+//! Hiring hands, paying wages.
+
+use super::data::*;
+use super::names;
+use super::world::*;
+use crate::rng::Gen;
+use glam::Vec3;
+
+/// Who's drinking in the station bar today. Pure in (station, day).
+pub fn candidates(w: &World, station: Id) -> Vec<CrewMember> {
+    let mut g = Gen::seeded(station as u64 * 31 + w.day() as u64 * 1_000_003 + 17);
+    (0..3)
+        .map(|_| {
+            let skill = g.int(1, 5) as u8;
+            CrewMember { name: names::person(&mut g).into(), role: *g.pick(&CrewRole::ALL), skill, wage: 40 + skill as i64 * 45 }
+        })
+        .filter(|c| !w.player.crew.iter().any(|h| h.name == c.name))
+        .collect()
+}
+
+pub fn signing_fee(c: &CrewMember) -> i64 {
+    c.skill as i64 * c.skill as i64 * 120 + 200
+}
+
+pub fn hire(w: World, station: Id, name: &str) -> World {
+    let Some(c) = candidates(&w, station).into_iter().find(|c| &*c.name == name) else { return w };
+    let slots = w.player_ship().map_or(0, |s| s.stats().crew) as usize;
+    if w.player.crew.len() >= slots {
+        return w.note("No free bunks on this ship.", Vec3::new(1.0, 0.5, 0.4));
+    }
+    let fee = signing_fee(&c);
+    if w.player.credits < fee {
+        return w.note("You can't cover the signing bonus.", Vec3::new(1.0, 0.5, 0.4));
+    }
+    let msg = format!("{} signs on as {} (skill {}).", c.name, c.role.name(), c.skill);
+    w.credit(-fee).with_player(|p| {
+        let mut crew = p.crew.clone();
+        crew.push_back(c);
+        Player { crew, ..p }
+    })
+    .note(msg, Vec3::new(0.6, 0.9, 1.0))
+}
+
+pub fn dismiss(w: World, name: &str) -> World {
+    let crew = w.player.crew.iter().filter(|c| &*c.name != name).cloned().collect();
+    w.with_player(|p| Player { crew, ..p }).note(format!("{} packs their bag.", name), Vec3::new(0.8, 0.8, 0.8))
+}
+
+/// Pay crew at the turn of each day; unpaid crew walk.
+pub fn wages(w: World, _dt: f32) -> World {
+    let day = w.day();
+    if day == w.timers.day {
+        return w;
+    }
+    let w = World { timers: Timers { day, ..w.timers }, ..w };
+    let crew: Vec<CrewMember> = w.player.crew.iter().cloned().collect();
+    crew.into_iter().fold(w, |w, c| {
+        if w.player.credits >= c.wage {
+            w.credit(-c.wage)
+        } else {
+            let msg = format!("{} quits over unpaid wages.", c.name);
+            dismiss(w, &c.name).note(msg, Vec3::new(1.0, 0.5, 0.4))
+        }
+    })
+}

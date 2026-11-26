@@ -1,0 +1,214 @@
+//! `update : (World, Msg) -> World` — the player's will, applied.
+
+use super::msg::Msg;
+use crate::fp::{min_by_f32, Pipe};
+use crate::sim::combat::hostile_to_player;
+use crate::sim::data::*;
+use crate::sim::events::{self, Event};
+use crate::sim::world::*;
+use crate::sim::{crew, economy, industry, missions, shipyard};
+use glam::{Quat, Vec3};
+
+const WARN: Vec3 = Vec3::new(1.0, 0.55, 0.4);
+const INFO: Vec3 = Vec3::new(0.7, 0.9, 1.0);
+
+fn docked_at(w: &World) -> Option<Id> {
+    match w.view.mode {
+        Mode::Docked { station, .. } => Some(station),
+        _ => None,
+    }
+}
+
+pub fn may_dock(w: &World, st: &Station) -> Result<(), String> {
+    if st.kind == StationKind::Den {
+        return if w.player.standing(DRIFT) >= -40.0 { Ok(()) } else { Err("The Den's guns track you. Not today.".into()) };
+    }
+    if hostile_to_player(w, st.faction) {
+        return Err(format!("{} denies docking clearance.", st.faction.name()));
+    }
+    Ok(())
+}
+
+pub fn nearest_station(w: &World) -> Option<&Station> {
+    let s = w.player_ship()?;
+    min_by_f32(w.stations.values().filter(|st| st.system == s.system && st.pos.distance(s.body.pos) < DOCK_RANGE), |st| st.pos.distance(s.body.pos))
+}
+
+pub fn nearest_gate(w: &World) -> Option<&Gate> {
+    let s = w.player_ship()?;
+    w.gates.values().find(|g| g.system == s.system && g.pos.distance(s.body.pos) < GATE_RANGE)
+}
+
+fn dock(w: World) -> World {
+    let Some(st) = nearest_station(&w).cloned() else { return w.note("No station in docking range.", WARN) };
+    if let Err(e) = may_dock(&w, &st) {
+        return w.note(e, WARN);
+    }
+    let pid = w.player.ship;
+    // Station crews patch you up for free while you're aboard.
+    w.with_ship(pid, |s| Ship { body: Body { vel: Vec3::ZERO, spin: Vec3::ZERO, ..s.body }, controls: Controls::default(), hull: s.stats().hull, shield: s.stats().shield, ..s })
+        .with_view(|v| View { mode: Mode::Docked { station: st.id, tab: Tab::Market }, autopilot: false, cruise: false, ..v })
+        .with_player(|p| Player { home: st.id, ..p })
+        .note(format!("Docked at {} ({}).", st.name, st.kind.name()), INFO)
+        .pipe(|w| missions::on_dock(w, st.id))
+}
+
+fn undock(w: World) -> World {
+    let Some(sid) = docked_at(&w) else { return w };
+    let st = w.stations[&sid].clone();
+    let pid = w.player.ship;
+    let out = st.rot * Vec3::Z;
+    let rot = st.rot * Quat::from_rotation_y(std::f32::consts::PI);
+    let pos = st.pos + st.rot * Vec3::new(0.0, -6.0, 150.0);
+    w.with_ship(pid, |s| Ship { body: Body { pos, rot, vel: out * 30.0, spin: Vec3::ZERO }, ..s })
+        .with_view(|v| View { mode: Mode::Flight, cam: Camera { rot, ..v.cam }, ..v })
+}
+
+/// Everything worth pointing at in the current system, nearest first.
+pub fn contacts(w: &World) -> Vec<(Target, f32)> {
+    let Some(me) = w.player_ship() else { return vec![] };
+    let (sys, p) = (me.system, me.body.pos);
+    let mut v: Vec<(Target, f32)> = w
+        .ships
+        .values()
+        .filter(|s| s.system == sys && s.id != me.id)
+        .map(|s| (Target::Ship(s.id), s.body.pos.distance(p)))
+        .chain(w.stations.values().filter(|s| s.system == sys).map(|s| (Target::Station(s.id), s.pos.distance(p))))
+        .chain(w.gates.values().filter(|g| g.system == sys).map(|g| (Target::Gate(g.id), g.pos.distance(p))))
+        .chain(w.creatures.values().filter(|c| c.system == sys).map(|c| (Target::Creature(c.id), c.body.pos.distance(p))))
+        .chain(w.facilities.values().filter(|f| f.system == sys).map(|f| (Target::Facility(f.id), f.pos.distance(p))))
+        .collect();
+    v.sort_by(|a, b| a.1.total_cmp(&b.1));
+    v
+}
+
+fn cycle_target(w: World) -> World {
+    let list = contacts(&w);
+    if list.is_empty() {
+        return w;
+    }
+    let i = w.view.target.and_then(|t| list.iter().position(|(x, _)| *x == t)).map_or(0, |i| (i + 1) % list.len());
+    let t = list[i].0;
+    w.with_view(|v| View { target: Some(t), ..v })
+}
+
+fn target_ahead(w: World) -> World {
+    let Some(me) = w.player_ship() else { return w };
+    let fwd = w.view.cam.rot * Vec3::NEG_Z;
+    let eye = w.view.cam.pos;
+    let rocks = w.asteroids.values().filter(|a| a.system == me.system && a.pos.distance(me.body.pos) < 4_000.0).map(|a| Target::Asteroid(a.id));
+    let all = contacts(&w).into_iter().map(|(t, _)| t).chain(rocks);
+    let best = min_by_f32(all.filter_map(|t| w.target_pos(t).map(|p| (t, (p - eye).normalize_or_zero().dot(fwd)))).filter(|(_, c)| *c > 0.96), |(_, c)| -c);
+    match best {
+        Some((t, _)) => w.with_view(|v| View { target: Some(t), ..v }),
+        None => w,
+    }
+}
+
+fn jump(w: World) -> World {
+    let pid = w.player.ship;
+    match nearest_gate(&w).map(|g| g.id) {
+        Some(gate) => events::apply(w, Event::Jump { ship: pid, gate }),
+        None => w.note("No jump gate in range. Fly into a gate ring (or target one and engage autopilot with G).", WARN),
+    }
+}
+
+fn plot(w: World, to: SysId) -> World {
+    let here = w.here();
+    match w.galaxy.route(here, to) {
+        Some(r) if !r.is_empty() => {
+            let n = r.len();
+            let name = w.sys(to).name.clone();
+            w.with_view(|v| View { route: r, autopilot: true, mode: if v.mode == Mode::Map { Mode::Flight } else { v.mode }, ..v })
+                .note(format!("Route to {} plotted: {} jump{}. Autopilot engaged.", name, n, if n == 1 { "" } else { "s" }), INFO)
+        }
+        _ => w.with_view(|v| View { route: vec![], ..v }),
+    }
+}
+
+fn trade(w: World, item: Commodity, qty: i64) -> World {
+    let Some(sid) = docked_at(&w) else { return w };
+    let pid = w.player.ship;
+    match economy::trade(w.clone(), pid, sid, item, qty) {
+        Ok(w) => w,
+        Err(e) => w.note(
+            match e {
+                economy::TradeError::NoFunds => "Not enough credits.",
+                economy::TradeError::NoStock => "The station doesn't have that many.",
+                economy::TradeError::NoSpace => "Not enough cargo space.",
+                economy::TradeError::NotHeld => "You don't have that many.",
+            },
+            WARN,
+        ),
+    }
+}
+
+pub fn update(w: World, msg: Msg) -> World {
+    match msg {
+        Msg::Dock => match w.view.mode {
+            Mode::Flight => dock(w),
+            _ => w,
+        },
+        Msg::Undock => undock(w),
+        Msg::Jump if w.view.mode == Mode::Flight => jump(w),
+        Msg::Jump => w,
+        Msg::ToggleMap => w.with_view(|v| View {
+            mode: match v.mode {
+                Mode::Flight => Mode::Map,
+                Mode::Map => Mode::Flight,
+                m => m,
+            },
+            ..v
+        }),
+        Msg::ToggleHelp => w.with_view(|v| View { help: !v.help, ..v }),
+        Msg::ToggleCruise => {
+            let on = !w.view.cruise;
+            w.with_view(|v| View { cruise: on, ..v }).note(if on { "Cruise drive engaged." } else { "Cruise drive off." }, INFO)
+        }
+        Msg::ToggleAutopilot => {
+            let on = !w.view.autopilot && (w.view.target.is_some() || !w.view.route.is_empty());
+            let w = w.with_view(|v| View { autopilot: on, ..v });
+            if on { w.note("Autopilot engaged.", INFO) } else { w.note("Autopilot off. (Select a target or plot a route on the map first.)", INFO) }
+        }
+        Msg::ToggleMouseSteer => {
+            let on = !w.view.mouse_steer;
+            w.with_view(|v| View { mouse_steer: on, ..v }).note(if on { "Mouse steering on." } else { "Mouse steering off (arrow keys steer)." }, INFO)
+        }
+        Msg::CycleTarget => cycle_target(w),
+        Msg::TargetAhead => target_ahead(w),
+        Msg::SetTarget(t) => w.with_view(|v| View { target: Some(t), ..v }),
+        Msg::Tab(tab) => match w.view.mode {
+            Mode::Docked { station, .. } => w.with_view(|v| View { mode: Mode::Docked { station, tab }, ..v }),
+            _ => w,
+        },
+        Msg::Buy(item, n) => trade(w, item, n as i64),
+        Msg::Sell(item, n) => trade(w, item, -(n as i64)),
+        Msg::BuyShip(class) => match docked_at(&w) {
+            Some(st) => shipyard::buy(w, st, class),
+            None => w,
+        },
+        Msg::Accept(slot) => match docked_at(&w) {
+            Some(st) => missions::accept(w, st, slot),
+            None => w,
+        },
+        Msg::Abandon(id) => missions::abandon(w, id),
+        Msg::Hire(name) => match docked_at(&w) {
+            Some(st) => crew::hire(w, st, &name),
+            None => w,
+        },
+        Msg::Dismiss(name) => crew::dismiss(w, &name),
+        Msg::Build(kind) => match docked_at(&w) {
+            Some(st) => industry::build(w, st, kind),
+            None => w,
+        },
+        Msg::PlotRoute(to) => plot(w, to),
+        Msg::PixelScale => w.with_view(|v| View { pixel: v.pixel % 4 + 1, ..v }),
+        Msg::Showroom(step) => {
+            let n = crate::content::gallery(&w.galaxy, w.here()).len() as i32;
+            let next = w.view.showroom.map_or(0, |i| (i as i32 + step).rem_euclid(n)) as usize;
+            w.with_view(|v| View { showroom: Some(next), ..v })
+        }
+        Msg::CloseShowroom => w.with_view(|v| View { showroom: None, ..v }),
+        Msg::Zoom(d) => w.with_view(|v| View { zoom: (v.zoom * (1.0 + d)).clamp(0.4, 4.0), ..v }),
+    }
+}

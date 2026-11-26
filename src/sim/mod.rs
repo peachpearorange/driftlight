@@ -1,0 +1,21 @@
+//! The simulation: pure functions over an immutable `World`.
+
+pub mod ai;
+pub mod combat;
+pub mod crew;
+pub mod data;
+pub mod economy;
+pub mod events;
+pub mod flight;
+pub mod gen;
+pub mod industry;
+pub mod life;
+pub mod missions;
+pub mod names;
+pub mod nav;
+pub mod shipyard;
+pub mod spawn;
+pub mod step;
+pub mod world;
+
+pub use world::World;

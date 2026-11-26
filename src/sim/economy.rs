@@ -1,0 +1,125 @@
+//! Markets and production. Prices are a pure function of stock; production
+//! is a pure `Station -> Station`; trades are `World -> Result<World>`.
+
+use super::data::*;
+use super::world::*;
+use crate::fp::{map_vals, Pipe};
+
+const TARGET_STOCK: f32 = 150.0;
+const MAX_STOCK: f32 = 900.0;
+
+pub fn stock(st: &Station, c: Commodity) -> f32 {
+    st.stock.get(&c).copied().unwrap_or(0.0)
+}
+
+/// Mid-market price: scarce goods are dear, gluts are cheap.
+pub fn price(st: &Station, c: Commodity) -> f32 {
+    let ratio = (TARGET_STOCK / (stock(st, c) + 20.0)).powf(0.55);
+    c.base_price() * ratio.clamp(0.4, 3.0)
+}
+
+/// What the station charges you per unit.
+pub fn ask(st: &Station, c: Commodity) -> i64 {
+    (price(st, c) * 1.08).ceil() as i64
+}
+
+/// What the station pays you per unit.
+pub fn bid(st: &Station, c: Commodity) -> i64 {
+    (price(st, c) * 0.92).floor().max(1.0) as i64
+}
+
+pub fn adjust(st: Station, c: Commodity, delta: f32) -> Station {
+    let v = (stock(&st, c) + delta).clamp(0.0, MAX_STOCK);
+    Station { stock: st.stock.update(c, v), ..st }
+}
+
+fn run_recipe(st: Station, r: &Recipe) -> Station {
+    let feasible = r.inputs.iter().all(|&(c, n)| stock(&st, c) >= n);
+    let room = r.outputs.iter().all(|&(c, _)| stock(&st, c) < MAX_STOCK);
+    if !(feasible && room) {
+        return st;
+    }
+    st.fold_in(r.inputs.iter(), |s, &(c, n)| adjust(s, c, -n)).fold_in(r.outputs.iter(), |s, &(c, n)| adjust(s, c, n))
+}
+
+/// One economy tick for one station.
+pub fn produce(st: Station) -> Station {
+    let kind = st.kind;
+    st.fold_in(kind.recipes().iter(), run_recipe)
+}
+
+pub fn economy(w: World, dt: f32) -> World {
+    let t = w.timers.economy + dt;
+    if t < ECON_TICK {
+        return World { timers: Timers { economy: t, ..w.timers }, ..w };
+    }
+    World { stations: map_vals(w.stations.clone(), |_, s| produce(s)), timers: Timers { economy: t - ECON_TICK, ..w.timers }, ..w }
+}
+
+pub fn add_cargo(c: Cargo, item: Commodity, qty: i64) -> Cargo {
+    let n = (c.get(&item).copied().unwrap_or(0) as i64 + qty).max(0) as u32;
+    if n == 0 { c.without(&item) } else { c.update(item, n) }
+}
+
+pub fn held(s: &Ship, item: Commodity) -> u32 {
+    s.cargo.get(&item).copied().unwrap_or(0)
+}
+
+#[derive(Debug, PartialEq)]
+pub enum TradeError {
+    NoFunds,
+    NoStock,
+    NoSpace,
+    NotHeld,
+}
+
+/// Buy (`qty > 0`) or sell (`qty < 0`) at a station. The player's wallet is
+/// the player's; NPCs carry their own credits.
+pub fn trade(w: World, ship: Id, station: Id, item: Commodity, qty: i64) -> Result<World, TradeError> {
+    let (Some(s), Some(st)) = (w.ships.get(&ship), w.stations.get(&station)) else { return Err(TradeError::NoStock) };
+    let wallet = if s.is_player() { w.player.credits } else { s.credits };
+    let (unit, cost) = if qty > 0 { (ask(st, item), ask(st, item) * qty) } else { (bid(st, item), bid(st, item) * qty) };
+    let _ = unit;
+    if qty > 0 {
+        if cost > wallet {
+            return Err(TradeError::NoFunds);
+        }
+        if stock(st, item) < qty as f32 {
+            return Err(TradeError::NoStock);
+        }
+        if s.free_cargo() < qty as u32 {
+            return Err(TradeError::NoSpace);
+        }
+    } else if (held(s, item) as i64) < -qty {
+        return Err(TradeError::NotHeld);
+    }
+    let is_player = s.is_player();
+    Ok(w.with_ship(ship, |s| Ship { cargo: add_cargo(s.cargo, item, qty), credits: if is_player { s.credits } else { s.credits - cost }, ..s })
+        .with_station(station, |st| adjust(st, item, -qty as f32))
+        .pipe_if(is_player, |w| w.credit(-cost)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn station(kind: StationKind) -> Station {
+        Station { id: 1, name: "T".into(), kind, faction: COMBINE, system: SysId(0), pos: glam::Vec3::ZERO, rot: glam::Quat::IDENTITY, stock: Default::default() }
+    }
+
+    #[test]
+    fn scarcity_raises_prices() {
+        let empty = station(StationKind::Hub);
+        let full = adjust(station(StationKind::Hub), Commodity::Food, 600.0);
+        assert!(price(&empty, Commodity::Food) > price(&full, Commodity::Food) * 3.0);
+        assert!(ask(&full, Commodity::Food) > bid(&full, Commodity::Food));
+    }
+
+    #[test]
+    fn refinery_turns_ore_into_alloy() {
+        let st = adjust(station(StationKind::Refinery), Commodity::Ore, 30.0);
+        let st = (0..5).fold(st, |s, _| produce(s));
+        assert_eq!(stock(&st, Commodity::Ore), 15.0);
+        assert_eq!(stock(&st, Commodity::Alloy), 5.0);
+    }
+}
