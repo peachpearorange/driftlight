@@ -38,17 +38,19 @@ pub fn facing(body: &Body, target: Vec3) -> f32 {
 }
 
 /// Fly to `target` and come to rest about `stop` units short of it.
+/// Speed is chosen so we can always brake in time: v = sqrt(2·a·d).
 pub fn arrive(body: &Body, speed: f32, target: Vec3, stop: f32, may_cruise: bool) -> Controls {
     let to = target - body.pos;
     let dist = to.length();
     let aligned = facing(body, target);
     let remaining = (dist - stop).max(0.0);
-    // Ease off as we close: ~2.5s of travel out, start braking.
-    let throttle = (remaining / (speed * 2.5)).min(1.0) * aligned.max(0.0).powi(2);
+    let brake = speed * 3.0; // assist decel is ~4× accel; stay conservative
+    let want = (2.0 * brake * remaining).sqrt().min(speed);
+    let throttle = (want / speed) * aligned.max(0.0).powi(2);
     Controls {
         thrust: Vec3::new(0.0, 0.0, -throttle),
         turn: face(body, to),
-        cruise: may_cruise && remaining > 1_200.0 && aligned > 0.97,
+        cruise: may_cruise && remaining > 2_000.0 && aligned > 0.97,
         ..Controls::default()
     }
 }

@@ -484,7 +484,10 @@ fn effects(w: &World, cam: &CamMats, here: SysId) -> Vec<Sprite> {
         Sprite::Point { pos: rel(Vec3::ZERO), size: sys.star.radius * 1.9, color: sys.star.color * 0.5 },
         Sprite::Point { pos: rel(Vec3::ZERO), size: sys.star.radius * 3.5, color: sys.star.color * 0.12 },
     ];
-    v.extend(w.projectiles.iter().filter(|p| p.system == here).map(|p| Sprite::Beam { a: rel(p.pos), b: rel(p.pos - p.vel.normalize_or_zero() * 14.0), width: 0.9, color: p.color * 1.6 }));
+    v.extend(w.projectiles.iter().filter(|p| p.system == here).flat_map(|p| {
+        let tail = p.pos - p.vel.normalize_or_zero() * 26.0;
+        [Sprite::Beam { a: rel(p.pos), b: rel(tail), width: 1.8, color: p.color * 1.4 }, Sprite::Point { pos: rel(p.pos), size: 3.0, color: p.color }]
+    }));
     v.extend(w.ships.values().filter(|s| s.system == here).filter_map(|s| {
         s.beam.map(|hit| {
             let muzzle = s.body.pos + s.body.forward() * s.stats().radius;

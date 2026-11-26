@@ -107,8 +107,8 @@ pub fn planet(p: &Planet) -> Model {
 
 pub fn star(s: &Star) -> Model {
     let c = s.color;
-    Model::new().with(part(Shape::sphere(600, 1.0), Mat::Star).field(move |p: Vec3| {
-        let k = 0.85 + 0.3 * fbm3(p.normalize() * 6.0, 3, 5);
-        (c * k).extend(0.0)
+    Model::new().with(part(Shape::sphere(600, 1.0), Mat::Star).uv(0.25 * s.radius / 100.0).field(move |p: Vec3| {
+        let k = 0.8 + 0.4 * fbm3(p.normalize() * 6.0, 3, 5);
+        (c * c * k).extend(0.0)
     }))
 }

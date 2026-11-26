@@ -42,6 +42,9 @@ fn fly_ship(st: &ClassStats, repair: f32, s: Ship, dt: f32) -> Ship {
     let thrust = c.thrust.clamp(Vec3::splat(-1.0), Vec3::splat(1.0)) * Vec3::new(0.5, 0.5, 1.0);
     let want_vel = rot * thrust * st.speed * speed_mult;
     let accel = st.accel * speed_mult.sqrt() * if c.cruise { 2.5 } else { 1.0 };
+    // Flight assist fires retros hard when shedding speed (e.g. leaving cruise).
+    let braking = want_vel.length_squared() < s.body.vel.length_squared();
+    let accel = if braking { accel.max(st.accel * 4.0) } else { accel };
     let vel = s.body.vel + (want_vel - s.body.vel).clamp_length_max(accel * dt);
 
     let calm = s.calm + dt;

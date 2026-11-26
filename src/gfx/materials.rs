@@ -221,7 +221,16 @@ impl Mat {
                 1.5,
                 2.0,
             ),
-            Star => d(Box::new(|p| Texel::glow(Vec3::splat(0.85 + 0.15 * steps(fbm(p, 4, 3, 25), 4.0)), 1.0)), 9.0, 0.08),
+            Star => d(
+                Box::new(|p| {
+                    // Granulation: bright cells with darker lanes between.
+                    let (c, _) = worley(p, 6, 25);
+                    let lane = steps((c * 1.4).min(1.0), 4.0);
+                    Texel::glow(Vec3::splat(1.0 - 0.45 * lane), 1.0 - 0.35 * lane)
+                }),
+                3.2,
+                0.25,
+            ),
             PlanetRock => d(Box::new(|p| Texel::dielectric(Vec3::splat(0.85 + 0.15 * steps(fbm(p, 4, 4, 26), 4.0)), 0.85)), 0.0, 0.05),
             PlanetGas => d(
                 Box::new(|p| {

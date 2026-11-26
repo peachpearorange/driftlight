@@ -297,6 +297,9 @@ fn map(w: &World, sc: &Screen) -> Vec<Widget> {
         let stations = w.stations.values().filter(|st| st.system == sys.id).map(|st| st.kind.name().split(' ').next().unwrap_or("")).collect::<Vec<_>>().join(",");
         v.push(button(Rect::new(p.x - 4.0 * s, p.y + k, sc.text_w(&sys.name, 1.0) + 8.0 * s, l), sys.name.to_string(), Msg::PlotRoute(sys.id), sys.id != here));
         v.push(text(p.x - 2.0 * s, p.y + k + l, format!("{} {}", sys.owner.short(), stations), col * Vec4::new(1.0, 1.0, 1.0, 0.8)));
+        if crate::sim::combat::hostile_to_player(w, DRIFT) && sys.owner == DRIFT {
+            v.push(text(p.x - 2.0 * s, p.y + k + 2.0 * l + if sys.fauna.is_some() { l } else { 0.0 }, "DANGER: PIRATES", BAD));
+        }
         if sys.fauna.is_some() {
             v.push(text(p.x - 2.0 * s, p.y + k + 2.0 * l, "FAUNA", Vec4::new(0.5, 1.0, 1.0, 0.8)));
         }
@@ -446,7 +449,7 @@ fn crew_tab(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
 fn industry_tab(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
     let l = sc.line();
     let s = sc.s;
-    let mut v = vec![text(b.x, b.y, "COMMISSION A FACILITY. IT PRODUCES AND SELLS TO THIS STATION EVERY MINUTE.", DIM)];
+    let mut v = vec![text(b.x, b.y, "BUILD A FACILITY: IT SELLS ITS OUTPUT HERE EVERY MINUTE.", DIM)];
     for (i, &k) in FacilityKind::ALL.iter().enumerate() {
         let (item, rate, cost, rep) = k.spec();
         let y = b.y + l * (1.2 + i as f32 * 1.2);

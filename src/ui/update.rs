@@ -119,8 +119,10 @@ fn plot(w: World, to: SysId) -> World {
         Some(r) if !r.is_empty() => {
             let n = r.len();
             let name = w.sys(to).name.clone();
+            let risky = r.iter().any(|s| w.sys(*s).owner == DRIFT) && hostile_to_player(&w, DRIFT);
             w.with_view(|v| View { route: r, autopilot: true, mode: if v.mode == Mode::Map { Mode::Flight } else { v.mode }, ..v })
                 .note(format!("Route to {} plotted: {} jump{}. Autopilot engaged.", name, n, if n == 1 { "" } else { "s" }), INFO)
+                .pipe_if(risky, |w| w.note("Warning: the route crosses Red Drift space. They shoot first.", WARN))
         }
         _ => w.with_view(|v| View { route: vec![], ..v }),
     }
