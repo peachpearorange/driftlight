@@ -90,6 +90,10 @@ function init_webgl(version) {
         }
     } else {
         gl = canvas.getContext("webgl2");
+        // Driftlight patch: half-float render targets for the HDR scene and bloom.
+        if (gl && gl.getExtension("EXT_color_buffer_float") == null) {
+            console.warn("EXT_color_buffer_float unavailable; HDR targets may not render");
+        }
     }
     if (gl === null) {
         alert("Unable to initialize WebGL. Your browser or machine may not support it.");

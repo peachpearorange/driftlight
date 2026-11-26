@@ -143,17 +143,58 @@ A material is `point -> Texel { albedo, rough, metal, emit, ao, height }`. It is
 authored on a 32×32 design grid and baked at 128×128, with a full mip chain per tile,
 into two atlases. One expression drives every PBR channel, so features stay
 coherent: a paint chip is also shinier and metallic underneath. The library
-(`gfx/materials.rs`) has about 30 materials, including riveted plating, chipped faction
+(`gfx/materials.rs`) has about 35 materials, including riveted plating, chipped faction
 liveries, chrome, crinkled gold foil, patinated copper, framed glass, lit windows,
 carbon weave, rust, solar cells, hazard stripes, basalt, ore veins, cracked ice,
 emissive crystal, granulated starfire, bioluminescent skin, chitin and veined membrane.
 
-The shader is Cook-Torrance (GGX, Smith-Schlick, Schlick Fresnel), with ambient taken
-from the system's nebula gradient. Each mip level is stored with a one-texel wrapped
-border, so hardware bilinear filtering tiles seamlessly. The shader blends two levels
-(trilinear), choosing the level per vertex from the texel footprint on screen. Bump
-mapping comes from the `height` channel. P switches to a chunky low-resolution
-pixel-art render.
+### Layers: windows where windows belong
+
+A part can carry one **layer**: a second material plus a placement rule saying where
+it lands. The rule is data — an axis, a band along it, which faces qualify (`Side`,
+`Caps`, `Out`, `In`, `Toward(dir)`), and how the along-band coordinate is measured
+(`Planar`, or arc length `Around` an axis so panes keep their pitch round a ring):
+
+```rust
+part(ring_segment, Hull)
+    .layer(Layer::windows(Vec3::Y).around(Vec3::ZERO).facing(Facing::Side).band(0.14, 0.86).rows(6).pitch(1.25))
+```
+
+Faces are accepted or rejected when the mesh is baked; the band test and the pattern
+run per pixel. Layer kinds are `Overlay` (another atlas material, e.g. hazard paint on
+a docking collar), `Windows` (procedural panes, lit in clusters that switch on and off
+slowly, fading to their average brightness once they shrink below a pixel) and `Strip`
+(dashed running lights in the faction's lamp colour). Stations put windows on habitat
+walls and light strips on collars and spokes; capital ships and haulers get rows of
+windows along their flanks.
+
+**Greebles** use the same rules for geometry: `content::greeble` scatters boxes, pipe
+runs, vents, tanks, dishes and antennae over the matching faces of a host part, aligned
+to the band axis, keeping only those whose footprint sits flat on the host.
+
+### Lighting and post
+
+The scene renders in linear HDR into a half-float target:
+
+* **Sky.** Each system's nebula — domain-warped gas, dark dust lanes, a brighter
+  galactic band — is baked once into an equirectangular map, plus two low-detail bakes
+  that serve as blurred environment light. Stars are drawn per frame as round points
+  from a jittered lattice, so they stay crisp at any resolution.
+* **Shading.** Cook-Torrance (GGX, Smith-Schlick, Schlick Fresnel) for the sun;
+  image-based light from the baked sky for ambient and reflections (roughness picks the
+  blur level, with an analytic split-sum BRDF). Planets with air get a day-side rim of
+  scattered light.
+* **Shadows.** One orthographic sun shadow map around whatever the camera is looking
+  at, snapped to whole texels in world space so it doesn't shimmer, back faces only,
+  3×3 PCF. Depth is packed into RGBA8 so it works on every WebGL2 target.
+* **Post.** A 6-level bloom chain (13-tap downsample with a soft-knee threshold, tent
+  upsample), then exposure, ACES, a touch of saturation, vignette and dither.
+
+Each atlas mip level is stored with a one-texel wrapped border, so hardware bilinear
+filtering tiles seamlessly; the shader blends two levels, choosing per vertex from the
+texel footprint on screen. Bump mapping comes from the `height` channel. P switches to
+a chunky low-resolution pixel-art render (the composite snaps to scene texels; bloom
+stays smooth).
 
 The HUD uses gradient-shaded text and panels, plus a set of multi-colour 9×9 pixel icons
 for commodities, weapons, shields, flux, factions, missions and places.
@@ -170,9 +211,9 @@ bone list.
 
 Everything is single-threaded with a fixed-step loop. Rendering is camera-relative, so
 coordinates far from the origin keep their precision near the viewer. The depth buffer
-is 32-bit float, and `web/gl.js` is miniquad's loader with two small patches: WebGL2
-needs `DEPTH_COMPONENT32F`, and `uniformMatrix4fv` must honour `count` so bone palettes
-upload.
+is 32-bit float, and `web/gl.js` is miniquad's loader with three small patches: WebGL2
+needs `DEPTH_COMPONENT32F`, `uniformMatrix4fv` must honour `count` so bone palettes
+upload, and `EXT_color_buffer_float` is enabled for the half-float HDR targets.
 
 ## Layout
 
@@ -180,9 +221,9 @@ upload.
 src/fp.rs, rng.rs        functional helpers, pure RNG
 src/geom/                convex hull, shape DSL, 3D noise
 src/gfx/                 texel DSL, materials, atlas, models, mesh baking, skinning
-src/content/             procedural ships, stations, gates, asteroids, planets, stars, creatures
+src/content/             procedural ships, stations, gates, asteroids, planets, stars, creatures, greebles
 src/sim/                 world, generation, AI, flight, combat, economy, missions, crew, industry
 src/ui/                  Elm-style view / update / input, camera math
-src/render/              miniquad renderer, GLSL, hand-drawn 5×7 pixel font, pixel icons
+src/render/              miniquad renderer (HDR, sky bake, shadows, bloom), GLSL, 5×7 pixel font, icons
 src/main.rs              the one stateful shell
 ```

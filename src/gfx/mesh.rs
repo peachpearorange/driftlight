@@ -3,11 +3,11 @@
 
 use super::atlas::MatInfo;
 use super::materials::Mat;
-use super::model::Model;
+use super::model::{Layer, LayerKind, Model, Wrap};
 use super::texel::{RES, TILE};
 use crate::geom::round::{faceted, rounded};
 use crate::geom::convex_hull;
-use glam::{Vec3, Vec4};
+use glam::{Vec2, Vec3, Vec4};
 use std::collections::HashMap;
 
 #[repr(C)]
@@ -21,8 +21,15 @@ pub struct Vertex {
     pub tint: [f32; 4],
     /// xy = block origin (atlas px), z = emissive strength, w = bone index.
     pub misc: [f32; 4],
-    /// x = projection axis (0,1,2), y = level-0 texels per model unit.
+    /// x = projection axis (0,1,2), y = level-0 texels per model unit,
+    /// z = atmosphere strength, w = atmosphere colour packed as 0xRRGGBB.
     pub frame: [f32; 4],
+    /// Layer: xy = block origin, z = emission, w = kind (0 none, 1 overlay, 2 windows, 3 strip).
+    pub layer: [f32; 4],
+    /// Layer coordinates in model units: x = along the band, y = across it, z = seed.
+    pub mask: [f32; 4],
+    /// Layer band: (lo, hi) in model units along the axis, rows, pitch.
+    pub band: [f32; 4],
 }
 
 pub struct MeshData {
@@ -44,28 +51,136 @@ pub fn project(p: Vec3, n: Vec3) -> (u32, [f32; 2]) {
     }
 }
 
+/// Per-part constants a layer needs to place itself.
+struct LayerFrame {
+    layer: Layer,
+    info: MatInfo,
+    /// Band (lo, hi) in model units along the axis.
+    band: Vec2,
+    /// Point on the axis line (wrap origin or the part's centroid).
+    origin: Vec3,
+    /// Basis perpendicular to the axis, for measuring angles.
+    e1: Vec3,
+    e2: Vec3,
+    /// Mean distance from the axis line (arc-length scale for `Wrap::Around`).
+    radius: f32,
+}
+
+impl LayerFrame {
+    fn new(layer: Layer, points: &[Vec3], centroid: Vec3, info: MatInfo) -> LayerFrame {
+        let axis = layer.axis;
+        let (lo, hi) = points.iter().map(|p| p.dot(axis)).fold((f32::MAX, f32::MIN), |(a, b), t| (a.min(t), b.max(t)));
+        let band = Vec2::new(lo + (hi - lo) * layer.band.0, lo + (hi - lo) * layer.band.1);
+        let origin = match layer.wrap {
+            Wrap::Around(o) => o,
+            Wrap::Planar => centroid,
+        };
+        let e1 = axis.any_orthonormal_vector();
+        let e2 = axis.cross(e1);
+        let radial = |p: Vec3| {
+            let d = p - origin;
+            d - axis * d.dot(axis)
+        };
+        let radius = points.iter().map(|&p| radial(p).length()).sum::<f32>() / points.len().max(1) as f32;
+        LayerFrame { layer, info, band, origin, e1, e2, radius }
+    }
+
+    fn radial(&self, p: Vec3) -> Vec3 {
+        let d = p - self.origin;
+        d - self.layer.axis * d.dot(self.layer.axis)
+    }
+
+    fn accepts(&self, n: Vec3, centre: Vec3) -> bool {
+        self.layer.facing.accepts(n, centre, self.layer.axis, self.origin)
+    }
+
+    /// Along-band coordinate for each corner of a face.
+    fn along(&self, ps: &[Vec3; 3], n: Vec3) -> [f32; 3] {
+        let axis = self.layer.axis;
+        match self.layer.wrap {
+            Wrap::Planar => {
+                let t = axis.cross(n);
+                let t = if t.length_squared() < 1e-6 { self.e1 } else { t.normalize() };
+                ps.map(|p| p.dot(t))
+            }
+            Wrap::Around(_) => {
+                let ang = |p: Vec3| {
+                    let r = self.radial(p);
+                    r.dot(self.e2).atan2(r.dot(self.e1))
+                };
+                // Unwrap across the ±π seam so a face never spans the circle.
+                let a0 = ang(ps[0]);
+                let unwrap = |a: f32| a0 + (a - a0 + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                ps.map(|p| unwrap(ang(p)) * self.radius)
+            }
+        }
+    }
+}
+
+fn layer_kind(k: LayerKind) -> f32 {
+    match k {
+        LayerKind::Overlay => 1.0,
+        LayerKind::Windows => 2.0,
+        LayerKind::Strip => 3.0,
+    }
+}
+
 pub fn bake_mesh(model: &Model, info: &HashMap<Mat, MatInfo>) -> MeshData {
     let mut verts = Vec::new();
     for part in &model.parts {
         let surf = if part.round > 0.0 { rounded(&part.shape.points, part.round) } else { convex_hull(&part.shape.points).map(|h| faceted(&h)) };
         let Some(mut surf) = surf else { continue };
+        let c = part.shape.centroid();
         if part.smooth {
-            let c = part.shape.centroid();
             surf.normals = surf.tris.iter().map(|t| t.map(|p| (p - c).normalize_or_zero())).collect();
+        } else if part.soft {
+            let key = |p: Vec3| (p * 4096.0).round().as_ivec3();
+            let mut acc: HashMap<glam::IVec3, Vec3> = HashMap::new();
+            for t in &surf.tris {
+                let n = (t[1] - t[0]).cross(t[2] - t[0]);
+                t.iter().for_each(|&p| *acc.entry(key(p)).or_default() += n);
+            }
+            surf.normals = surf.tris.iter().map(|t| t.map(|p| acc[&key(p)].normalize_or_zero())).collect();
         }
         let mi = info[&part.mat];
         let tpu = mi.density * part.uv_scale * (RES / TILE) as f32;
+        let atmo = part.atmosphere.map_or((0.0, 0.0), |(c, k)| {
+            let b = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round();
+            (b(c.x) * 65536.0 + b(c.y) * 256.0 + b(c.z), k)
+        });
+        let frame = part.layer.map(|l| LayerFrame::new(l, &part.shape.points, c, info[&l.mat]));
         for ((ps, ns), &n) in surf.tris.iter().zip(&surf.normals).zip(&surf.face) {
             let centre = (ps[0] + ps[1] + ps[2]) / 3.0;
-            let tint = part.field.as_ref().map_or(Vec4::new(1.0, 1.0, 1.0, 0.0), |f| f(centre));
+            // Smooth parts (planets) blend their colour field across faces.
+            let tint_at = |q: Vec3| part.field.as_ref().map_or(Vec4::new(1.0, 1.0, 1.0, 0.0), |f| f(q));
+            let tints = if part.smooth { ps.map(tint_at) } else { [tint_at(centre); 3] };
             let axis = project(centre, n).0;
-            verts.extend(ps.iter().zip(ns).map(|(&p, &sn)| Vertex {
-                pos: p.to_array(),
-                normal: sn.to_array(),
-                uv: project(p, n).1.map(|c| c * tpu),
-                tint: tint.to_array(),
-                misc: [mi.tile.0 as f32, mi.tile.1 as f32, mi.emissive, part.bone as f32],
-                frame: [axis as f32, tpu, 0.0, 0.0],
+            let lay = frame.as_ref().filter(|f| f.accepts(n, centre));
+            let along = lay.map_or([0.0; 3], |f| f.along(ps, n));
+            verts.extend(ps.iter().zip(ns).zip(along).zip(tints).map(|(((&p, &sn), s), tint)| {
+                let (layer, mask, band) = match lay {
+                    Some(f) => {
+                        let l = &f.layer;
+                        let glow = if l.kind == LayerKind::Overlay { f.info.emissive.max(l.glow) } else { l.glow };
+                        (
+                            [f.info.tile.0 as f32, f.info.tile.1 as f32, glow, layer_kind(l.kind)],
+                            [s, p.dot(l.axis), l.seed, 0.0],
+                            [f.band.x, f.band.y, l.rows as f32, l.pitch],
+                        )
+                    }
+                    None => ([0.0; 4], [0.0; 4], [0.0; 4]),
+                };
+                Vertex {
+                    pos: p.to_array(),
+                    normal: sn.to_array(),
+                    uv: project(p, n).1.map(|c| c * tpu),
+                    tint: tint.to_array(),
+                    misc: [mi.tile.0 as f32, mi.tile.1 as f32, mi.emissive, part.bone as f32],
+                    frame: [axis as f32, tpu, atmo.1, atmo.0],
+                    layer,
+                    mask,
+                    band,
+                }
             }));
         }
     }

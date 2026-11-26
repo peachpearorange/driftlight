@@ -29,10 +29,136 @@ pub struct Part {
     pub round: f32,
     /// Shade with radial normals (for spheres and domes).
     pub smooth: bool,
+    /// Shade with normals averaged across neighbouring faces (rocks).
+    pub soft: bool,
+    /// A second material confined to a band of the part (windows, trim, lights).
+    pub layer: Option<Layer>,
+    /// Atmosphere: rim-light colour and strength (planets).
+    pub atmosphere: Option<(Vec3, f32)>,
 }
 
 pub fn part(shape: Shape, mat: Mat) -> Part {
-    Part { shape, mat, bone: 0, field: None, uv_scale: 1.0, round: 0.0, smooth: false }
+    Part { shape, mat, bone: 0, field: None, uv_scale: 1.0, round: 0.0, smooth: false, soft: false, layer: None, atmosphere: None }
+}
+
+// ---- layered materials ------------------------------------------------------------
+
+/// How a layer paints its band.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LayerKind {
+    /// The layer material replaces the base inside the band.
+    Overlay,
+    /// Procedural rows of window panes, lit in clusters that flicker slowly.
+    Windows,
+    /// A dashed emissive line (dash period = `pitch`).
+    Strip,
+}
+
+/// Which faces of a part a layer may land on, judged per face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Facing {
+    Any,
+    /// Faces running along the band axis (walls, not end caps).
+    Side,
+    /// End caps (faces looking along the axis).
+    Caps,
+    /// Faces looking away from the axis line.
+    Out,
+    /// Faces looking towards the axis line (the inside of a ring).
+    In,
+    /// Faces looking within 60° of a model-space direction.
+    Toward(Vec3),
+}
+
+impl Facing {
+    /// Does a face with normal `n` at `centre` qualify? `axis` and `origin`
+    /// define the axis line that "out" and "in" are measured from.
+    pub fn accepts(self, n: Vec3, centre: Vec3, axis: Vec3, origin: Vec3) -> bool {
+        let out = || {
+            let d = centre - origin;
+            n.dot((d - axis * d.dot(axis)).normalize_or_zero())
+        };
+        match self {
+            Facing::Any => true,
+            Facing::Side => n.dot(axis).abs() < 0.5,
+            Facing::Caps => n.dot(axis).abs() >= 0.5,
+            Facing::Out => out() > 0.5,
+            Facing::In => out() < -0.5,
+            Facing::Toward(d) => n.dot(d.normalize_or_zero()) > 0.5,
+        }
+    }
+}
+
+/// How the along-band coordinate is measured.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Wrap {
+    /// Straight across each face.
+    Planar,
+    /// Arc length around the axis through this model-space point — panes
+    /// keep a constant pitch all the way round a cylinder or ring.
+    Around(Vec3),
+}
+
+/// A placement rule plus a material: "rows of windows on the outer wall,
+/// in the middle 60% of its height, away from the seams".
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layer {
+    pub kind: LayerKind,
+    pub mat: Mat,
+    /// Band axis in model space; `band` is measured along it across the part.
+    pub axis: Vec3,
+    /// (lo, hi) as fractions of the part's extent along `axis`.
+    pub band: (f32, f32),
+    pub rows: u32,
+    /// Window / dash spacing in model units.
+    pub pitch: f32,
+    pub facing: Facing,
+    pub wrap: Wrap,
+    /// Emission strength (HDR).
+    pub glow: f32,
+    pub seed: f32,
+}
+
+impl Layer {
+    fn new(kind: LayerKind, mat: Mat, axis: Vec3) -> Layer {
+        Layer { kind, mat, axis: axis.normalize_or_zero(), band: (0.0, 1.0), rows: 1, pitch: 4.0, facing: Facing::Side, wrap: Wrap::Planar, glow: 3.0, seed: 0.0 }
+    }
+    pub fn windows(axis: Vec3) -> Layer {
+        Layer::new(LayerKind::Windows, Mat::Plate, axis)
+    }
+    pub fn overlay(mat: Mat, axis: Vec3) -> Layer {
+        Layer { glow: 0.0, ..Layer::new(LayerKind::Overlay, mat, axis) }
+    }
+    pub fn strip(mat: Mat, axis: Vec3) -> Layer {
+        Layer { pitch: 6.0, glow: 4.0, ..Layer::new(LayerKind::Strip, mat, axis) }
+    }
+    pub fn band(self, lo: f32, hi: f32) -> Layer {
+        Layer { band: (lo, hi), ..self }
+    }
+    pub fn rows(self, rows: u32) -> Layer {
+        Layer { rows, ..self }
+    }
+    pub fn pitch(self, pitch: f32) -> Layer {
+        Layer { pitch, ..self }
+    }
+    pub fn facing(self, facing: Facing) -> Layer {
+        Layer { facing, ..self }
+    }
+    pub fn around(self, origin: Vec3) -> Layer {
+        Layer { wrap: Wrap::Around(origin), ..self }
+    }
+    pub fn glow(self, glow: f32) -> Layer {
+        Layer { glow, ..self }
+    }
+    pub fn seed(self, seed: f32) -> Layer {
+        Layer { seed, ..self }
+    }
+    pub fn mirror_x(self) -> Layer {
+        let m = |v: Vec3| v * Vec3::new(-1.0, 1.0, 1.0);
+        let facing = if let Facing::Toward(d) = self.facing { Facing::Toward(m(d)) } else { self.facing };
+        let wrap = if let Wrap::Around(o) = self.wrap { Wrap::Around(m(o)) } else { self.wrap };
+        Layer { axis: m(self.axis), facing, wrap, ..self }
+    }
 }
 
 impl Part {
@@ -56,8 +182,19 @@ impl Part {
     pub fn smooth(self) -> Part {
         Part { round: -1.0, smooth: true, ..self }
     }
+    /// Faceted geometry, soft shading: each corner takes the area-weighted
+    /// average of the faces that meet there.
+    pub fn soft(self) -> Part {
+        Part { round: -1.0, soft: true, ..self }
+    }
     pub fn mirror_x(self) -> Part {
-        Part { shape: self.shape.mirror_x(), ..self }
+        Part { shape: self.shape.mirror_x(), layer: self.layer.map(Layer::mirror_x), ..self }
+    }
+    pub fn atmosphere(self, colour: Vec3, strength: f32) -> Part {
+        Part { atmosphere: Some((colour, strength)), ..self }
+    }
+    pub fn layer(self, l: Layer) -> Part {
+        Part { layer: Some(l), ..self }
     }
     pub fn map_shape(self, f: impl FnOnce(Shape) -> Shape) -> Part {
         Part { shape: f(self.shape), ..self }

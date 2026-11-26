@@ -1,4 +1,32 @@
 //! GLSL ES 1.00 shaders (WebGL-compatible).
+//!
+//! The scene renders in linear HDR into a half-float target. Everything after
+//! that — bloom, exposure, tonemapping, grading — happens in `COMPOSITE_FS`.
+
+/// Shared noise used by the sky bake and the window pattern.
+const NOISE: &str = r#"
+float hash13(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.zyx + 31.32);
+    return fract((p.x + p.y) * p.z);
+}
+vec3 hash33(vec3 p) {
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return fract((p.xxy + p.yxx) * p.zyx);
+}
+float noise3(vec3 x) {
+    vec3 i = floor(x);
+    vec3 f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(mix(hash13(i), hash13(i + vec3(1,0,0)), f.x), mix(hash13(i + vec3(0,1,0)), hash13(i + vec3(1,1,0)), f.x), f.y),
+               mix(mix(hash13(i + vec3(0,0,1)), hash13(i + vec3(1,0,1)), f.x), mix(hash13(i + vec3(0,1,1)), hash13(i + vec3(1,1,1)), f.x), f.y), f.z);
+}
+"#;
+
+fn with_noise(head: &str, body: &str) -> String {
+    format!("{head}{NOISE}{body}")
+}
 
 pub const MESH_VS: &str = r#"#version 100
 attribute vec3 in_pos;
@@ -7,9 +35,14 @@ attribute vec2 in_uv;
 attribute vec4 in_tint;
 attribute vec4 in_misc;
 attribute vec4 in_frame;
+attribute vec4 in_layer;
+attribute vec4 in_mask;
+attribute vec4 in_band;
 uniform mat4 view_proj;
 uniform mat4 bones[16];
+uniform mat4 shadow_mat;
 uniform vec4 params;
+uniform vec4 params2;
 varying highp vec3 v_pos;
 varying vec3 v_normal;
 varying vec3 v_t;
@@ -18,6 +51,11 @@ varying highp vec2 v_uv;
 varying vec4 v_tint;
 varying vec3 v_misc;
 varying float v_lod;
+varying vec4 v_shadow;
+varying vec4 v_layer;
+varying highp vec4 v_mask;
+varying vec4 v_band;
+varying vec4 v_atmo;
 void main() {
     mat4 b = bones[int(in_misc.w + 0.5)];
     vec4 wp = b * vec4(in_pos, 1.0);
@@ -35,16 +73,27 @@ void main() {
     // Mip level from the texel footprint on screen, widened at grazing angles.
     float dist = length(wp.xyz);
     float ndv = abs(dot(normalize(v_normal), wp.xyz / max(dist, 1e-4)));
-    float footprint = in_frame.y / sc * dist * params.w / sqrt(max(ndv, 0.08));
-    v_lod = log2(max(footprint, 1e-4));
+    float pix = dist * params.w / sqrt(max(ndv, 0.08));
+    v_lod = log2(max(in_frame.y / sc * pix, 1e-4));
     v_uv = in_uv;
     v_tint = in_tint;
     v_misc = in_misc.xyz;
+    // Normal offset keeps lit faces out of their own shadow.
+    vec3 nn = normalize(v_normal);
+    v_shadow = shadow_mat * vec4(wp.xyz + nn * params2.w, 1.0);
+    v_layer = in_layer;
+    // w: one screen pixel in the mask's (model) units.
+    v_mask = vec4(in_mask.xyz, pix / sc);
+    v_band = in_band;
+    float pk = in_frame.w;
+    float r = floor(pk / 65536.0);
+    float g = floor((pk - r * 65536.0) / 256.0);
+    v_atmo = vec4(vec3(r, g, pk - r * 65536.0 - g * 256.0) / 255.0, in_frame.z);
     gl_Position = view_proj * wp;
 }
 "#;
 
-pub const MESH_FS: &str = r#"#version 100
+const MESH_FS_HEAD: &str = r#"#version 100
 precision highp float;
 varying highp vec3 v_pos;
 varying vec3 v_normal;
@@ -54,32 +103,85 @@ varying highp vec2 v_uv;
 varying vec4 v_tint;
 varying vec3 v_misc;
 varying float v_lod;
+varying vec4 v_shadow;
+varying vec4 v_layer;
+varying highp vec4 v_mask;
+varying vec4 v_band;
+varying vec4 v_atmo;
 uniform sampler2D albedo_tex;
 uniform sampler2D surface_tex;
+uniform sampler2D sky_tex;
+uniform sampler2D env_mid;
+uniform sampler2D env_lo;
+uniform sampler2D shadow_tex;
 uniform vec4 light_pos;
 uniform vec4 light_color;
-uniform vec4 sky_a;
-uniform vec4 sky_b;
-uniform vec4 sky_axis;
 uniform vec4 params;
+uniform vec4 params2;
+uniform vec4 params3;
+"#;
 
+const MESH_FS_BODY: &str = r#"
 const float PI = 3.14159265;
 
-vec3 env(vec3 d) {
-    float k = dot(d, sky_axis.xyz) * 0.5 + 0.5;
-    return mix(sky_b.rgb, sky_a.rgb, k) * 1.1 + vec3(0.05, 0.055, 0.07);
+vec2 equi(vec3 d) {
+    return vec2(atan(d.z, d.x) * (0.5 / PI) + 0.5, acos(clamp(d.y, -1.0, 1.0)) / PI);
 }
 
-vec3 aces(vec3 x) {
-    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
-}
-
-// Bilinear lookup in mip level L of this material's block (see gfx::atlas).
-vec2 level_px(highp vec2 uv, float L) {
+// Bilinear lookup in mip level L of the block at `origin` (see gfx::atlas).
+vec2 level_px(vec2 origin, highp vec2 uv, float L) {
     float p = exp2(L);
     float size = 128.0 / p;
     vec2 c = mod(uv / p, size);
-    return v_misc.xy + vec2(256.0 - 256.0 / p + 2.0 * L + 1.0, 1.0) + c;
+    return origin + vec2(256.0 - 256.0 / p + 2.0 * L + 1.0, 1.0) + c;
+}
+
+struct Mat { vec4 a; vec4 s; vec4 s0; };
+
+Mat sample_mat(vec2 origin, float L0, float L1, float f) {
+    vec2 p0 = level_px(origin, v_uv, L0) / params.xy;
+    vec2 p1 = level_px(origin, v_uv, L1) / params.xy;
+    Mat m;
+    m.a = mix(texture2D(albedo_tex, p0), texture2D(albedo_tex, p1), f);
+    m.s0 = texture2D(surface_tex, p0);
+    m.s = mix(m.s0, texture2D(surface_tex, p1), f);
+    return m;
+}
+
+float shadow_at(float NdL) {
+    if (params2.y < 0.5) return 1.0;
+    vec3 s = v_shadow.xyz / v_shadow.w * 0.5 + 0.5;
+    if (s.x < 0.0 || s.x > 1.0 || s.y < 0.0 || s.y > 1.0 || s.z > 1.0) return 1.0;
+    float texel = params2.z;
+    float bias = 0.0002 + 0.0006 * (1.0 - NdL);
+    float lit = 0.0;
+    for (int i = -1; i <= 1; i++) {
+        for (int j = -1; j <= 1; j++) {
+            float d = dot(texture2D(shadow_tex, s.xy + vec2(float(i), float(j)) * texel), vec4(1.0, 1.0 / 255.0, 1.0 / 65025.0, 1.0 / 16581375.0));
+            lit += step(s.z - bias, d);
+        }
+    }
+    return lit / 9.0;
+}
+
+// Environment light baked from this system's sky, blurred by roughness.
+vec3 env(vec3 d, float rough) {
+    vec2 uv = equi(d);
+    vec3 hi = texture2D(sky_tex, uv).rgb;
+    vec3 mid = texture2D(env_mid, uv).rgb;
+    vec3 lo = texture2D(env_lo, uv).rgb;
+    float m = clamp(rough * 2.2, 0.0, 2.0);
+    return m < 1.0 ? mix(hi, mid, m) : mix(mid, lo, m - 1.0);
+}
+
+// Analytic split-sum environment BRDF (Karis, mobile approximation).
+vec3 env_brdf(vec3 F0, float rough, float NdV) {
+    vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+    vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+    vec4 r = rough * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * NdV)) * r.x + r.y;
+    vec2 AB = vec2(-1.04, 1.04) * a004 + r.zw;
+    return F0 * AB.x + AB.y;
 }
 
 void main() {
@@ -87,21 +189,81 @@ void main() {
     float L0 = floor(lod);
     float L1 = min(L0 + 1.0, 5.0);
     float f = lod - L0;
-    vec2 p0 = level_px(v_uv, L0) / params.xy;
-    vec2 p1 = level_px(v_uv, L1) / params.xy;
-    vec4 A = mix(texture2D(albedo_tex, p0), texture2D(albedo_tex, p1), f);
-    vec4 S0 = texture2D(surface_tex, p0);
-    vec4 S = mix(S0, texture2D(surface_tex, p1), f);
+    Mat base = sample_mat(v_misc.xy, L0, L1, f);
+    vec4 A = base.a;
+    vec4 S = base.s;
+    float emis = v_misc.z;
 
     // Bump from the relief channel: one-texel differences at level L0.
     float step0 = exp2(L0);
-    float hu = texture2D(surface_tex, level_px(v_uv + vec2(step0, 0.0), L0) / params.xy).a;
-    float hv = texture2D(surface_tex, level_px(v_uv + vec2(0.0, step0), L0) / params.xy).a;
+    float hu = texture2D(surface_tex, level_px(v_misc.xy, v_uv + vec2(step0, 0.0), L0) / params.xy).a;
+    float hv = texture2D(surface_tex, level_px(v_misc.xy, v_uv + vec2(0.0, step0), L0) / params.xy).a;
     float bs = 1.4 / (1.0 + L0 + f);
-    vec3 N = normalize(normalize(v_normal) - (v_t * (hu - S0.a) + v_b * (hv - S0.a)) * bs);
+    vec3 bump = (v_t * (hu - base.s0.a) + v_b * (hv - base.s0.a)) * bs;
+    vec3 tint = v_tint.rgb;
+    float wet = v_tint.a;
+    vec3 glass = vec3(0.0);
 
-    vec3 albedo = pow(A.rgb * v_tint.rgb, vec3(2.2));
-    float rough = clamp(mix(S.r, 0.07, v_tint.a), 0.045, 1.0);
+    // ---- layered material: an overlay confined to a band of the part ----
+    float kind = v_layer.w;
+    if (kind > 0.5) {
+        float t = v_mask.y;
+        float lo = v_band.x;
+        float hi = v_band.y;
+        float rows = max(v_band.z, 1.0);
+        float pitch = v_band.w;
+        float inside = step(lo, t) * step(t, hi);
+        float px = v_mask.w;
+        if (kind < 1.5) {
+            // Plain overlay material.
+            if (inside > 0.5) {
+                Mat o = sample_mat(v_layer.xy, L0, L1, f);
+                A = o.a; S = o.s; emis = v_layer.z; bump *= 0.3; tint = vec3(1.0);
+            }
+        } else if (kind < 2.5) {
+            // Windows: rows of panes along the band, lit in clusters.
+            float h = (hi - lo) / rows;
+            float r = floor((t - lo) / h);
+            float v = (t - lo) / h - r;
+            float u = v_mask.x / pitch;
+            float col = floor(u);
+            float fu = fract(u);
+            float pane = inside * step(0.22, v) * step(v, 0.78) * step(0.18, fu) * step(fu, 0.82);
+            float frame = inside * step(0.12, v) * step(v, 0.88) * step(0.1, fu) * step(fu, 0.9) * (1.0 - pane);
+            vec3 cell = vec3(col, r, v_mask.z);
+            float cluster = noise3(vec3(col * 0.13, r * 0.5, v_mask.z * 7.1));
+            float flick = floor(params2.x * 0.03 + hash13(cell + 5.0) * 40.0);
+            float lit = step(0.78 - cluster * 0.6, hash13(cell + vec3(0.0, 0.0, flick * 0.0137)));
+            vec3 warm = mix(vec3(1.0, 0.72, 0.42), vec3(0.75, 0.88, 1.0), step(0.7, hash13(cell + 2.0)));
+            warm *= 0.6 + 0.6 * hash13(cell + 9.0);
+            // Far away, panes shrink below a pixel: fade to their average.
+            float size = min(h * 0.56, pitch * 0.64);
+            float far = smoothstep(0.35, 1.2, px / size);
+            float avg = inside * 0.2;
+            float lp = mix(pane * lit, avg * (0.35 + 0.4 * cluster), far);
+            float gp = mix(pane, avg * 1.6, far);
+            if (gp > 0.0) {
+                A.rgb = mix(A.rgb, vec3(0.06, 0.08, 0.1), gp);
+                S = mix(S, vec4(0.06, 0.0, 1.0, S.a), gp);
+                tint = mix(tint, vec3(1.0), gp);
+                bump *= 1.0 - gp;
+            }
+            glass = warm * lp * v_layer.z;
+            S.b *= 1.0 - 0.45 * frame * (1.0 - far);
+        } else {
+            // Light strip: a dashed emissive line through the band.
+            float d = fract(v_mask.x / pitch);
+            float on = inside * step(d, 0.62);
+            if (on > 0.5) {
+                Mat o = sample_mat(v_layer.xy, L0, L1, f);
+                A = vec4(o.a.rgb, 1.0); S = o.s; emis = v_layer.z; bump *= 0.0; tint = vec3(1.0);
+            }
+        }
+    }
+
+    vec3 N = normalize(normalize(v_normal) - bump);
+    vec3 albedo = pow(A.rgb * tint, vec3(2.2));
+    float rough = clamp(mix(S.r, 0.07, wet), 0.045, 1.0);
     float metal = S.g;
     float ao = S.b;
 
@@ -124,27 +286,133 @@ void main() {
     vec3 F = F0 + (1.0 - F0) * pow(1.0 - HdV, 5.0);
     vec3 spec = D * G * F / (4.0 * NdV * NdL + 0.0001);
     vec3 kd = (1.0 - F) * (1.0 - metal);
-    vec3 direct = (kd * albedo / PI + spec) * light_color.rgb * NdL;
+    float sh = NdL > 0.0 ? shadow_at(NdL) : 0.0;
+    // Geometric terminator: faces turned from the sun stay dark even when
+    // the bump map tilts them back towards it.
+    float geo = smoothstep(-0.05, 0.15, dot(normalize(v_normal), L));
+    vec3 direct = (kd * albedo / PI + spec) * light_color.rgb * NdL * sh * geo;
 
-    // A soft fill from the nebula's bright side keeps the night side legible.
-    vec3 Lf = normalize(sky_axis.xyz);
-    float NdLf = max(dot(N, Lf), 0.0);
-    vec3 Hf = normalize(Lf + V);
-    float Df = a2 / (PI * pow(max(dot(N, Hf), 0.0) * max(dot(N, Hf), 0.0) * (a2 - 1.0) + 1.0, 2.0));
-    direct += (kd * albedo / PI + Df * F0 * 0.25) * (sky_a.rgb * 1.5 + 0.08) * NdLf;
-
-    // Image-based-ish ambient from the nebula gradient.
+    // Image-based light from the baked sky.
     vec3 R = reflect(-V, N);
-    vec3 Fr = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - NdV, 5.0);
-    vec3 blurry = (sky_a.rgb + sky_b.rgb) * 0.55 + vec3(0.05);
-    vec3 envs = mix(env(R), blurry, rough);
-    vec3 ambient = (kd * albedo * env(N) + Fr * envs) * ao;
+    vec3 diffuse_env = env(N, 1.0) * params3.x;
+    vec3 spec_env = env(R, rough) * params3.y * env_brdf(F0, rough, NdV);
+    float spec_occ = clamp(ao * ao * 1.2, 0.0, 1.0);
+    vec3 ambient = kd * albedo * diffuse_env * ao + spec_env * spec_occ;
 
-    vec3 emit = albedo * A.a * v_misc.z;
-    vec3 c = (direct + ambient) * params.z + emit;
-    gl_FragColor = vec4(pow(aces(c), vec3(1.0 / 2.2)), 1.0);
+    vec3 emit = albedo * A.a * emis + glass;
+    if (v_atmo.w > 0.0) {
+        // Atmosphere: scattered sunlight thickest towards the limb, on the day side.
+        vec3 Ng = normalize(v_normal);
+        float day = smoothstep(-0.25, 0.45, dot(Ng, L));
+        float limb = pow(1.0 - max(dot(Ng, V), 0.0), 2.5);
+        vec3 sky = v_atmo.rgb * v_atmo.rgb;
+        emit += sky * light_color.rgb * (limb * 0.9 + 0.06) * day * v_atmo.w;
+        direct *= 1.0 - 0.35 * limb * v_atmo.w;
+    }
+    gl_FragColor = vec4((direct + ambient) * params.z + emit, 1.0);
 }
 "#;
+
+pub fn mesh_fs() -> String {
+    with_noise(MESH_FS_HEAD, MESH_FS_BODY)
+}
+
+pub const SHADOW_VS: &str = r#"#version 100
+attribute vec3 in_pos;
+attribute vec4 in_misc;
+uniform mat4 view_proj;
+uniform mat4 bones[16];
+void main() {
+    mat4 b = bones[int(in_misc.w + 0.5)];
+    gl_Position = view_proj * (b * vec4(in_pos, 1.0));
+}
+"#;
+
+/// Depth packed into RGBA8, which every WebGL target can render and sample.
+pub const SHADOW_FS: &str = r#"#version 100
+precision highp float;
+void main() {
+    vec4 e = fract(vec4(1.0, 255.0, 65025.0, 16581375.0) * gl_FragCoord.z);
+    gl_FragColor = e - e.yzww * vec4(1.0 / 255.0, 1.0 / 255.0, 1.0 / 255.0, 0.0);
+}
+"#;
+
+pub const QUAD_VS: &str = r#"#version 100
+attribute vec2 in_pos;
+varying vec2 v_uv;
+void main() {
+    v_uv = in_pos * 0.5 + 0.5;
+    gl_Position = vec4(in_pos, 0.0, 1.0);
+}
+"#;
+
+const SKY_BAKE_HEAD: &str = r#"#version 100
+precision highp float;
+varying vec2 v_uv;
+uniform vec4 sky_a;
+uniform vec4 sky_b;
+uniform vec4 sky_axis;
+uniform vec4 detail;
+"#;
+
+/// Bakes the nebula into an equirectangular map. `detail.x` = octaves,
+/// `detail.y` = dust strength; low-detail bakes double as blurred
+/// environment light.
+const SKY_BAKE_BODY: &str = r#"
+const float PI = 3.14159265;
+float fbm(vec3 p, float oct) {
+    float s = 0.0;
+    float a = 0.5;
+    float n = 0.0;
+    for (int i = 0; i < 8; i++) {
+        if (float(i) >= oct) break;
+        s += a * noise3(p);
+        n += a;
+        p = p * 2.03 + vec3(1.7, 9.2, 3.1);
+        a *= 0.52;
+    }
+    return s / n;
+}
+vec3 hue(vec3 c) {
+    return c / max(max(c.r, c.g), max(c.b, 1e-3));
+}
+void main() {
+    float phi = (v_uv.x - 0.5) * 2.0 * PI;
+    float th = v_uv.y * PI;
+    vec3 d = vec3(cos(phi) * sin(th), cos(th), sin(phi) * sin(th));
+    float seed = sky_axis.w;
+    float oct = detail.x;
+    vec3 sd = vec3(seed, seed * 0.37, seed * 1.71);
+    // Domain warp gives the gas its billows and filaments.
+    vec3 q = d * 1.6 + sd;
+    vec3 w = vec3(fbm(q, min(oct, 4.0)), fbm(q + vec3(5.2, 1.3, 2.8), min(oct, 4.0)), fbm(q + vec3(9.1, 4.7, 7.3), min(oct, 4.0)));
+    float n = fbm(d * 2.1 + w * 2.4 + sd * 0.5, oct);
+    float m = fbm(d * 3.3 - w * 1.7 + sd * 0.3, max(oct - 2.0, 1.0));
+    float plane = dot(d, sky_axis.xyz);
+    float band = exp(-plane * plane * 5.0);
+    vec3 ca = pow(hue(sky_a.rgb), vec3(1.6));
+    vec3 cb = pow(hue(sky_b.rgb), vec3(1.6));
+    vec3 tone = mix(cb, ca, smoothstep(0.35, 0.65, m));
+    // Large-scale cloud mask: whole regions of sky stay dark.
+    float region = smoothstep(0.38, 0.68, fbm(d * 0.9 + sd * 1.3, min(oct, 3.0)));
+    float gas = pow(smoothstep(0.42, 0.88, n), 2.4) * region;
+    vec3 col = tone * gas * (0.12 + 1.3 * band) * 0.8;
+    // Hot cores, whiter where the gas is densest.
+    col += mix(tone, vec3(1.0, 0.95, 0.9), 0.4) * pow(smoothstep(0.62, 0.95, n), 3.0) * region * (0.3 + 1.4 * band);
+    // A faint glow everywhere so no direction is perfectly black.
+    col += mix(ca, cb, 0.5) * 0.006 + tone * band * 0.02;
+    // Unresolved stars of the galactic band.
+    col += vec3(0.9, 0.85, 0.8) * band * band * 0.035 * smoothstep(0.3, 0.7, fbm(d * 9.0 + sd, max(oct - 3.0, 1.0)));
+    // Dark dust lanes cut across the bright gas.
+    float dust = smoothstep(0.48, 0.72, fbm(d * 4.2 + w * 1.5 - sd, max(oct - 1.0, 1.0)));
+    col *= 1.0 - detail.y * dust * (0.4 + 0.5 * band);
+    gl_FragColor = vec4(col, 1.0);
+}
+"#;
+
+pub fn sky_bake_fs() -> String {
+    with_noise(SKY_BAKE_HEAD, SKY_BAKE_BODY)
+}
 
 pub const SKY_VS: &str = r#"#version 100
 attribute vec2 in_pos;
@@ -157,57 +425,52 @@ void main() {
 }
 "#;
 
-pub const SKY_FS: &str = r#"#version 100
+const SKY_FS_HEAD: &str = r#"#version 100
 precision highp float;
 varying vec3 v_dir;
-uniform mat4 inv_view_proj;
-uniform vec4 sky_a;
-uniform vec4 sky_b;
+uniform sampler2D sky_tex;
 uniform vec4 sky_axis;
 uniform vec4 sun_dir;
 uniform vec4 sun_color;
+uniform vec4 sky_params;
+"#;
 
-float hash(vec3 p) {
-    p = fract(p * 0.3183099 + 0.1);
-    p *= 17.0;
-    return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
-}
-float noise(vec3 x) {
-    vec3 i = floor(x);
-    vec3 f = fract(x);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
-               mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
-}
-float fbm(vec3 p) {
-    float s = 0.0;
-    float a = 0.5;
-    for (int i = 0; i < 5; i++) { s += a * noise(p); p *= 2.03; a *= 0.5; }
-    return s;
+const SKY_FS_BODY: &str = r#"
+const float PI = 3.14159265;
+// One star per lattice cell, placed away from the cell walls and drawn as a
+// round point, so stars stay crisp and never look like squares.
+vec3 stars(vec3 d, float scale, float density, float gain, float px) {
+    vec3 p = d * scale;
+    vec3 c = floor(p);
+    vec3 h = hash33(c);
+    if (h.x > density) return vec3(0.0);
+    vec3 at = c + 0.25 + 0.5 * hash33(c + 11.0);
+    float r = length(p - at) / (scale * px);
+    float b = pow(hash13(c + 3.0), 6.0);
+    float core = exp(-r * r * 1.6);
+    vec3 tint = mix(vec3(1.0, 0.72, 0.5), vec3(0.65, 0.8, 1.0), h.y);
+    tint = mix(tint, vec3(1.0), 0.45 + 0.4 * h.z);
+    return tint * core * gain * (0.08 + 5.0 * b);
 }
 void main() {
     vec3 d = normalize(v_dir);
-    float seed = sky_axis.w;
-    float band = exp(-pow(dot(d, sky_axis.xyz) * 2.4, 2.0));
-    float n = fbm(d * 2.2 + seed);
-    float m = fbm(d * 4.5 - seed * 0.7);
-    float dust = smoothstep(0.45, 0.8, fbm(d * 6.0 + 3.0));
-    vec3 neb = mix(sky_b.rgb, sky_a.rgb, smoothstep(0.3, 0.7, m));
-    vec3 col = neb * (pow(n, 2.5) * 1.8 * (0.35 + band) + 0.06);
-    col *= 1.0 - dust * 0.6 * band;
-    // Stars: one lit cell per lattice site, brighter along the galactic band.
-    vec3 cell = floor(d * 380.0);
-    float h = hash(cell);
-    float density = 0.996 - band * 0.006;
-    float star = step(density, h) * (0.3 + 0.7 * hash(cell + 7.7));
-    vec3 tint = mix(vec3(1.0, 0.8, 0.6), vec3(0.7, 0.85, 1.0), hash(cell + 3.3));
-    col += star * tint * 1.4;
+    vec2 uv = vec2(atan(d.z, d.x) * (0.5 / PI) + 0.5, acos(clamp(d.y, -1.0, 1.0)) / PI);
+    vec3 col = texture2D(sky_tex, uv).rgb;
+    float px = sky_params.x;
+    float plane = dot(d, sky_axis.xyz);
+    float band = exp(-plane * plane * 5.0);
+    col += stars(d, 150.0, 0.012, 1.0, px);
+    col += stars(d, 380.0, 0.006 + 0.03 * band, 0.3, px);
     // Sun haze.
     float sd = max(dot(d, sun_dir.xyz), 0.0);
-    col += sun_color.rgb * (pow(sd, 600.0) * 2.0 + pow(sd, 20.0) * 0.06);
+    col += sun_color.rgb * (pow(sd, 900.0) * 4.0 + pow(sd, 60.0) * 0.12 + pow(sd, 8.0) * 0.025);
     gl_FragColor = vec4(col, 1.0);
 }
 "#;
+
+pub fn sky_fs() -> String {
+    with_noise(SKY_FS_HEAD, SKY_FS_BODY)
+}
 
 pub const GLOW_VS: &str = r#"#version 100
 attribute vec3 in_pos;
@@ -233,31 +496,92 @@ void main() {
         // Shield bubble: a bright rim with a faint fill.
         float inside = 1.0 - smoothstep(0.98, 1.0, r);
         float rim = smoothstep(0.72, 0.98, r) * inside;
-        gl_FragColor = vec4(v_color.rgb * (rim * rim * 0.9 + inside * 0.06), 1.0);
+        gl_FragColor = vec4(v_color.rgb * (rim * rim * 0.5 + inside * 0.025), 1.0);
         return;
     }
     float a = max(1.0 - r, 0.0);
     a = a * a * (0.6 + 0.4 * a);
-    float core = smoothstep(0.25, 0.1, r) * 0.8;
+    float core = smoothstep(0.22, 0.05, r) * 1.2;
     gl_FragColor = vec4(v_color.rgb * (a + core) * v_color.a, 1.0);
 }
 "#;
 
-pub const BLIT_VS: &str = r#"#version 100
-attribute vec2 in_pos;
+/// Bloom downsample: a 13-tap filter (Jimenez 2014). `params.zw` = source
+/// texel size; `params.x` > 0 applies the soft-knee threshold.
+pub const BLOOM_DOWN_FS: &str = r#"#version 100
+precision highp float;
 varying vec2 v_uv;
+uniform sampler2D src;
+uniform vec4 params;
+vec3 s(vec2 o) { return texture2D(src, v_uv + o * params.zw).rgb; }
 void main() {
-    v_uv = in_pos * 0.5 + 0.5;
-    gl_Position = vec4(in_pos, 0.0, 1.0);
+    vec3 a = s(vec2(-2.0, 2.0)), b = s(vec2(0.0, 2.0)), c = s(vec2(2.0, 2.0));
+    vec3 d = s(vec2(-2.0, 0.0)), e = s(vec2(0.0, 0.0)), f = s(vec2(2.0, 0.0));
+    vec3 g = s(vec2(-2.0, -2.0)), h = s(vec2(0.0, -2.0)), i = s(vec2(2.0, -2.0));
+    vec3 j = s(vec2(-1.0, 1.0)), k = s(vec2(1.0, 1.0)), l = s(vec2(-1.0, -1.0)), m = s(vec2(1.0, -1.0));
+    vec3 col = e * 0.125 + (a + c + g + i) * 0.03125 + (b + d + f + h) * 0.0625 + (j + k + l + m) * 0.125;
+    if (params.x > 0.0) {
+        float br = max(col.r, max(col.g, col.b));
+        float knee = params.x * 0.6;
+        float soft = clamp(br - params.x + knee, 0.0, 2.0 * knee);
+        soft = soft * soft / (4.0 * knee + 1e-4);
+        col *= max(soft, br - params.x) / max(br, 1e-4);
+        col = min(col, vec3(60.0));
+    }
+    gl_FragColor = vec4(col, 1.0);
 }
 "#;
 
-pub const BLIT_FS: &str = r#"#version 100
-precision mediump float;
+/// Bloom upsample: 3×3 tent, blended additively onto the next level up.
+pub const BLOOM_UP_FS: &str = r#"#version 100
+precision highp float;
 varying vec2 v_uv;
-uniform sampler2D tex;
+uniform sampler2D src;
+uniform vec4 params;
+vec3 s(vec2 o) { return texture2D(src, v_uv + o * params.zw).rgb; }
 void main() {
-    gl_FragColor = vec4(texture2D(tex, v_uv).rgb, 1.0);
+    vec3 col = s(vec2(0.0)) * 4.0
+        + (s(vec2(-1.0, 0.0)) + s(vec2(1.0, 0.0)) + s(vec2(0.0, -1.0)) + s(vec2(0.0, 1.0))) * 2.0
+        + s(vec2(-1.0, -1.0)) + s(vec2(1.0, -1.0)) + s(vec2(-1.0, 1.0)) + s(vec2(1.0, 1.0));
+    gl_FragColor = vec4(col / 16.0 * params.x, 1.0);
+}
+"#;
+
+/// Final image: scene + bloom, exposure, ACES, grade, vignette, dither.
+/// `params.xy` = scene size (texels), `params.z` = 1 snaps to texel centres
+/// (pixel-art mode), `params.w` = exposure. `grade.x` = bloom strength.
+pub const COMPOSITE_FS: &str = r#"#version 100
+precision highp float;
+varying vec2 v_uv;
+uniform sampler2D scene;
+uniform sampler2D bloom;
+uniform vec4 params;
+uniform vec4 grade;
+vec3 aces(vec3 x) {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+void main() {
+    vec2 uv = v_uv;
+    if (params.z > 0.5) uv = (floor(uv * params.xy) + 0.5) / params.xy;
+    vec3 c = texture2D(scene, uv).rgb;
+    vec3 b = texture2D(bloom, v_uv).rgb;
+    c = c + b * grade.x;
+    c *= params.w;
+    // Slight lift of the shadows towards the cool side keeps blacks rich.
+    c += vec3(0.002, 0.003, 0.005);
+    c = aces(c);
+    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c = mix(vec3(l), c, grade.y);
+    vec2 q = v_uv - 0.5;
+    c *= 1.0 - dot(q, q) * grade.z;
+    c = pow(c, vec3(1.0 / 2.2));
+    c += (hash12(gl_FragCoord.xy) - 0.5) / 255.0;
+    gl_FragColor = vec4(c, 1.0);
 }
 "#;
 

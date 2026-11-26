@@ -22,27 +22,48 @@ use miniquad::*;
 use std::collections::HashMap;
 
 const MAX_BONES: usize = 16;
+const SHADOW_SIZE: u32 = 2048;
+const BLOOM_LEVELS: usize = 6;
 
 #[repr(C)]
 struct MeshUniforms {
     view_proj: Mat4,
     bones: [Mat4; MAX_BONES],
+    shadow_mat: Mat4,
     light_pos: [f32; 4],
     light_color: [f32; 4],
+    params: [f32; 4],
+    params2: [f32; 4],
+    params3: [f32; 4],
+}
+
+#[repr(C)]
+struct ShadowUniforms {
+    view_proj: Mat4,
+    bones: [Mat4; MAX_BONES],
+}
+
+#[repr(C)]
+struct SkyBakeUniforms {
     sky_a: [f32; 4],
     sky_b: [f32; 4],
     sky_axis: [f32; 4],
-    params: [f32; 4],
+    detail: [f32; 4],
 }
 
 #[repr(C)]
 struct SkyUniforms {
     inv_view_proj: Mat4,
-    sky_a: [f32; 4],
-    sky_b: [f32; 4],
     sky_axis: [f32; 4],
     sun_dir: [f32; 4],
     sun_color: [f32; 4],
+    sky_params: [f32; 4],
+}
+
+#[repr(C)]
+struct CompositeUniforms {
+    params: [f32; 4],
+    grade: [f32; 4],
 }
 
 #[repr(C)]
@@ -67,13 +88,64 @@ struct Gpu {
     n: i32,
     bones: Vec<Bone>,
     glows: Vec<Glow>,
+    radius: f32,
 }
 
-struct Offscreen {
+/// A colour render target, optionally with depth.
+struct Target {
     pass: RenderPass,
     color: TextureId,
-    depth: TextureId,
+    depth: Option<TextureId>,
     size: (u32, u32),
+}
+
+impl Target {
+    fn new(ctx: &mut dyn RenderingBackend, size: (u32, u32), format: TextureFormat, depth: bool) -> Target {
+        Target::with_filter(ctx, size, format, depth, FilterMode::Linear)
+    }
+
+    fn with_filter(ctx: &mut dyn RenderingBackend, size: (u32, u32), format: TextureFormat, depth: bool, filter: FilterMode) -> Target {
+        let params = TextureParams {
+            width: size.0,
+            height: size.1,
+            format,
+            min_filter: filter,
+            mag_filter: filter,
+            wrap: TextureWrap::Clamp,
+            ..Default::default()
+        };
+        let color = ctx.new_render_texture(params);
+        let depth = depth.then(|| ctx.new_render_texture(TextureParams { format: TextureFormat::Depth32, min_filter: FilterMode::Nearest, mag_filter: FilterMode::Nearest, ..params }));
+        let pass = ctx.new_render_pass(color, depth);
+        Target { pass, color, depth, size }
+    }
+
+    fn delete(self, ctx: &mut dyn RenderingBackend) {
+        ctx.delete_render_pass(self.pass);
+        ctx.delete_texture(self.color);
+        if let Some(d) = self.depth {
+            ctx.delete_texture(d);
+        }
+    }
+
+    fn texel(&self) -> [f32; 2] {
+        [1.0 / self.size.0 as f32, 1.0 / self.size.1 as f32]
+    }
+}
+
+/// Everything sized to the screen: the HDR scene and its bloom chain.
+struct Frame {
+    scene: Target,
+    bloom: Vec<Target>,
+}
+
+/// The current system's sky, baked once: sharp nebula plus two blurred
+/// copies for environment lighting.
+struct SkyMaps {
+    key: u32,
+    hi: Target,
+    mid: Target,
+    lo: Target,
 }
 
 struct Stream {
@@ -82,12 +154,25 @@ struct Stream {
     cap: usize,
 }
 
+/// One model instance ready to draw: bone palette in camera-relative space.
+struct Draw {
+    key: ModelKey,
+    bones: [Mat4; MAX_BONES],
+    centre: Vec3,
+    radius: f32,
+    casts: bool,
+}
+
 pub struct Renderer {
     ctx: Box<dyn RenderingBackend>,
     mesh: Pipeline,
+    shadow: Pipeline,
     sky: Pipeline,
+    sky_bake: Pipeline,
     glow: Pipeline,
-    blit: Pipeline,
+    bloom_down: Pipeline,
+    bloom_up: Pipeline,
+    composite: Pipeline,
     ui: Pipeline,
     albedo: TextureId,
     surface: TextureId,
@@ -100,7 +185,9 @@ pub struct Renderer {
     quad: (BufferId, BufferId),
     glow_stream: Stream,
     ui_stream: Stream,
-    target: Option<Offscreen>,
+    frame: Option<Frame>,
+    sky_maps: Option<SkyMaps>,
+    shadow_map: Target,
 }
 
 fn v4(v: Vec3, w: f32) -> [f32; 4] {
@@ -125,6 +212,31 @@ fn quad_indices(n: usize) -> Vec<u32> {
     (0..n as u32).flat_map(|q| [0, 1, 2, 0, 2, 3].map(|i| q * 4 + i)).collect()
 }
 
+fn f4(name: &str) -> UniformDesc {
+    UniformDesc::new(name, UniformType::Float4)
+}
+
+fn mesh_attributes() -> Vec<VertexAttribute> {
+    ["in_pos", "in_normal", "in_uv", "in_tint", "in_misc", "in_frame", "in_layer", "in_mask", "in_band"]
+        .iter()
+        .zip([VertexFormat::Float3, VertexFormat::Float3, VertexFormat::Float2, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4])
+        .map(|(n, f)| VertexAttribute::new(n, f))
+        .collect()
+}
+
+/// Tunables for the look. Kept together so grading is one place.
+mod look {
+    /// Diffuse and specular strength of the baked-sky environment light.
+    pub const ENV_DIFFUSE: f32 = 1.4;
+    pub const ENV_SPECULAR: f32 = 1.6;
+    pub const SUN: f32 = 6.0;
+    pub const EXPOSURE: f32 = 1.1;
+    pub const BLOOM_THRESHOLD: f32 = 1.1;
+    pub const BLOOM: f32 = 0.55;
+    pub const SATURATION: f32 = 1.08;
+    pub const VIGNETTE: f32 = 0.55;
+}
+
 impl Renderer {
     pub fn new() -> Renderer {
         let mut ctx = window::new_rendering_backend();
@@ -145,51 +257,59 @@ impl Renderer {
         let font = c.new_texture_from_rgba8(fw as u16, fh as u16, &fpx);
         c.texture_set_filter(font, FilterMode::Nearest, MipmapFilterMode::None);
 
+        let mesh_fs = shaders::mesh_fs();
         let mesh_shader = shader(
             c,
             shaders::MESH_VS,
-            shaders::MESH_FS,
-            &["albedo_tex", "surface_tex"],
+            &mesh_fs,
+            &["albedo_tex", "surface_tex", "sky_tex", "env_mid", "env_lo", "shadow_tex"],
             vec![
                 UniformDesc::new("view_proj", UniformType::Mat4),
                 UniformDesc::new("bones", UniformType::Mat4).array(MAX_BONES),
-                UniformDesc::new("light_pos", UniformType::Float4),
-                UniformDesc::new("light_color", UniformType::Float4),
-                UniformDesc::new("sky_a", UniformType::Float4),
-                UniformDesc::new("sky_b", UniformType::Float4),
-                UniformDesc::new("sky_axis", UniformType::Float4),
-                UniformDesc::new("params", UniformType::Float4),
+                UniformDesc::new("shadow_mat", UniformType::Mat4),
+                f4("light_pos"),
+                f4("light_color"),
+                f4("params"),
+                f4("params2"),
+                f4("params3"),
             ],
         );
         let mesh = c.new_pipeline(
             &[BufferLayout::default()],
-            &[
-                VertexAttribute::new("in_pos", VertexFormat::Float3),
-                VertexAttribute::new("in_normal", VertexFormat::Float3),
-                VertexAttribute::new("in_uv", VertexFormat::Float2),
-                VertexAttribute::new("in_tint", VertexFormat::Float4),
-                VertexAttribute::new("in_misc", VertexFormat::Float4),
-                VertexAttribute::new("in_frame", VertexFormat::Float4),
-            ],
+            &mesh_attributes(),
             mesh_shader,
             PipelineParams { depth_test: Comparison::LessOrEqual, depth_write: true, cull_face: CullFace::Back, ..Default::default() },
         );
 
+        let shadow_shader = shader(
+            c,
+            shaders::SHADOW_VS,
+            shaders::SHADOW_FS,
+            &[],
+            vec![UniformDesc::new("view_proj", UniformType::Mat4), UniformDesc::new("bones", UniformType::Mat4).array(MAX_BONES)],
+        );
+        // Back faces only: closed convex hulls then never shadow their own lit side.
+        let shadow = c.new_pipeline(
+            &[BufferLayout::default()],
+            &mesh_attributes(),
+            shadow_shader,
+            PipelineParams { depth_test: Comparison::LessOrEqual, depth_write: true, cull_face: CullFace::Front, ..Default::default() },
+        );
+        let shadow_map = Target::with_filter(c, (SHADOW_SIZE, SHADOW_SIZE), TextureFormat::RGBA8, true, FilterMode::Nearest);
+
+        let quad_attr = [VertexAttribute::new("in_pos", VertexFormat::Float2)];
+        let sky_fs = shaders::sky_fs();
         let sky_shader = shader(
             c,
             shaders::SKY_VS,
-            shaders::SKY_FS,
-            &[],
-            vec![
-                UniformDesc::new("inv_view_proj", UniformType::Mat4),
-                UniformDesc::new("sky_a", UniformType::Float4),
-                UniformDesc::new("sky_b", UniformType::Float4),
-                UniformDesc::new("sky_axis", UniformType::Float4),
-                UniformDesc::new("sun_dir", UniformType::Float4),
-                UniformDesc::new("sun_color", UniformType::Float4),
-            ],
+            &sky_fs,
+            &["sky_tex"],
+            vec![UniformDesc::new("inv_view_proj", UniformType::Mat4), f4("sky_axis"), f4("sun_dir"), f4("sun_color"), f4("sky_params")],
         );
-        let sky = c.new_pipeline(&[BufferLayout::default()], &[VertexAttribute::new("in_pos", VertexFormat::Float2)], sky_shader, PipelineParams::default());
+        let sky = c.new_pipeline(&[BufferLayout::default()], &quad_attr, sky_shader, PipelineParams::default());
+        let bake_fs = shaders::sky_bake_fs();
+        let bake_shader = shader(c, shaders::QUAD_VS, &bake_fs, &[], vec![f4("sky_a"), f4("sky_b"), f4("sky_axis"), f4("detail")]);
+        let sky_bake = c.new_pipeline(&[BufferLayout::default()], &quad_attr, bake_shader, PipelineParams::default());
 
         let additive = Some(BlendState::new(Equation::Add, BlendFactor::One, BlendFactor::One));
         let glow_shader = shader(c, shaders::GLOW_VS, shaders::GLOW_FS, &[], vec![UniformDesc::new("view_proj", UniformType::Mat4)]);
@@ -200,10 +320,14 @@ impl Renderer {
             PipelineParams { depth_test: Comparison::LessOrEqual, depth_write: false, color_blend: additive, alpha_blend: Some(BlendState::new(Equation::Add, BlendFactor::Zero, BlendFactor::One)), ..Default::default() },
         );
 
-        let blit_shader = shader(c, shaders::BLIT_VS, shaders::BLIT_FS, &["tex"], vec![]);
-        let blit = c.new_pipeline(&[BufferLayout::default()], &[VertexAttribute::new("in_pos", VertexFormat::Float2)], blit_shader, PipelineParams::default());
+        let down_shader = shader(c, shaders::QUAD_VS, shaders::BLOOM_DOWN_FS, &["src"], vec![f4("params")]);
+        let bloom_down = c.new_pipeline(&[BufferLayout::default()], &quad_attr, down_shader, PipelineParams::default());
+        let up_shader = shader(c, shaders::QUAD_VS, shaders::BLOOM_UP_FS, &["src"], vec![f4("params")]);
+        let bloom_up = c.new_pipeline(&[BufferLayout::default()], &quad_attr, up_shader, PipelineParams { color_blend: additive, ..Default::default() });
+        let comp_shader = shader(c, shaders::QUAD_VS, shaders::COMPOSITE_FS, &["scene", "bloom"], vec![f4("params"), f4("grade")]);
+        let composite = c.new_pipeline(&[BufferLayout::default()], &quad_attr, comp_shader, PipelineParams::default());
 
-        let ui_shader = shader(c, shaders::UI_VS, shaders::UI_FS, &["font"], vec![UniformDesc::new("screen", UniformType::Float4)]);
+        let ui_shader = shader(c, shaders::UI_VS, shaders::UI_FS, &["font"], vec![f4("screen")]);
         let alpha = Some(BlendState::new(Equation::Add, BlendFactor::Value(BlendValue::SourceAlpha), BlendFactor::OneMinusValue(BlendValue::SourceAlpha)));
         let ui = c.new_pipeline(
             &[BufferLayout::default()],
@@ -222,9 +346,13 @@ impl Renderer {
         Renderer {
             ctx,
             mesh,
+            shadow,
             sky,
+            sky_bake,
             glow,
-            blit,
+            bloom_down,
+            bloom_up,
+            composite,
             ui,
             albedo,
             surface,
@@ -237,7 +365,9 @@ impl Renderer {
             quad: (quad_vb, quad_ib),
             glow_stream,
             ui_stream,
-            target: None,
+            frame: None,
+            sky_maps: None,
+            shadow_map,
         }
     }
 
@@ -248,110 +378,209 @@ impl Renderer {
             let ctx = self.ctx.as_mut();
             let vb = ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Immutable, BufferSource::slice(&mesh.verts));
             let ib = ctx.new_buffer(BufferType::IndexBuffer, BufferUsage::Immutable, BufferSource::slice(&mesh.indices));
-            self.models.insert(key, Gpu { vb, ib, n: mesh.indices.len() as i32, bones: m.bones, glows: m.glows });
+            self.models.insert(key, Gpu { vb, ib, n: mesh.indices.len() as i32, bones: m.bones, glows: m.glows, radius: mesh.radius });
         }
         &self.models[&key]
     }
 
-    fn ensure_target(&mut self, w: u32, h: u32) {
-        if self.target.as_ref().is_some_and(|t| t.size == (w, h)) {
+    fn ensure_frame(&mut self, w: u32, h: u32) {
+        if self.frame.as_ref().is_some_and(|f| f.scene.size == (w, h)) {
             return;
         }
         let ctx = self.ctx.as_mut();
-        if let Some(t) = self.target.take() {
-            ctx.delete_render_pass(t.pass);
-            ctx.delete_texture(t.color);
-            ctx.delete_texture(t.depth);
+        if let Some(f) = self.frame.take() {
+            f.scene.delete(ctx);
+            f.bloom.into_iter().for_each(|t| t.delete(ctx));
         }
-        let params = TextureParams { width: w, height: h, format: TextureFormat::RGBA8, min_filter: FilterMode::Nearest, mag_filter: FilterMode::Nearest, ..Default::default() };
-        let color = ctx.new_render_texture(params);
-        let depth = ctx.new_render_texture(TextureParams { format: TextureFormat::Depth32, ..params });
-        let pass = ctx.new_render_pass(color, Some(depth));
-        self.target = Some(Offscreen { pass, color, depth, size: (w, h) });
+        let scene = Target::new(ctx, (w, h), TextureFormat::RGBA16F, true);
+        let bloom = (1..=BLOOM_LEVELS).map(|i| Target::new(ctx, ((w >> i).max(1), (h >> i).max(1)), TextureFormat::RGBA16F, false)).collect();
+        self.frame = Some(Frame { scene, bloom });
+    }
+
+    fn quad_draw(&mut self, images: Vec<TextureId>) {
+        self.ctx.apply_bindings(&Bindings { vertex_buffers: vec![self.quad.0], index_buffer: self.quad.1, images });
+    }
+
+    /// Bake the system's nebula (once per system) into the sky maps.
+    fn ensure_sky(&mut self, sys: &StarSystem) {
+        let key = sys.id.0 as u32;
+        if self.sky_maps.as_ref().is_some_and(|m| m.key == key) {
+            return;
+        }
+        let ctx = self.ctx.as_mut();
+        if let Some(m) = self.sky_maps.take() {
+            [m.hi, m.mid, m.lo].into_iter().for_each(|t| t.delete(ctx));
+        }
+        let hi = Target::new(ctx, (2048, 1024), TextureFormat::RGBA16F, false);
+        let mid = Target::new(ctx, (128, 64), TextureFormat::RGBA16F, false);
+        let lo = Target::new(ctx, (32, 16), TextureFormat::RGBA16F, false);
+        for (t, detail) in [(&hi, [7.0, 1.0]), (&mid, [3.0, 0.6]), (&lo, [1.5, 0.3])] {
+            let u = SkyBakeUniforms { sky_a: v4(sys.sky.a, 1.0), sky_b: v4(sys.sky.b, 1.0), sky_axis: v4(sys.sky.axis, sys.sky.seed), detail: [detail[0], detail[1], 0.0, 0.0] };
+            self.ctx.begin_pass(Some(t.pass), PassAction::clear_color(0.0, 0.0, 0.0, 1.0));
+            self.ctx.apply_pipeline(&self.sky_bake);
+            self.ctx.apply_bindings(&Bindings { vertex_buffers: vec![self.quad.0], index_buffer: self.quad.1, images: vec![] });
+            self.ctx.apply_uniforms(UniformsSource::table(&u));
+            self.ctx.draw(0, 6, 1);
+            self.ctx.end_render_pass();
+        }
+        self.sky_maps = Some(SkyMaps { key, hi, mid, lo });
     }
 
     pub fn draw(&mut self, w: &World, widgets: &[Widget], sc: &Screen, mouse: Vec2) {
         let px = w.view.pixel.max(1) as f32;
         let (tw, th) = (((sc.w / px).ceil() as u32).max(1), ((sc.h / px).ceil() as u32).max(1));
-        self.ensure_target(tw, th);
+        self.ensure_frame(tw, th);
         let cam = camera(w, sc.w / sc.h);
         let sys = w.sys(w.here()).clone();
-        let target = self.target.as_ref().unwrap();
-        let (pass, color) = (target.pass, target.color);
+        self.ensure_sky(&sys);
 
-        self.ctx.begin_pass(Some(pass), PassAction::clear_color(0.0, 0.0, 0.0, 1.0));
-        self.draw_sky(&cam, &sys);
-        let glows = self.draw_scene(w, &cam, &sys);
-        self.draw_glows(&cam, glows);
+        let (draws, mut sprites) = self.prepare(w, &cam, &sys);
+        let sun = sun_position(w, &cam, &draws);
+        let light = shadow_frame(w, &cam, &draws, sun);
+        if let Some(l) = &light {
+            self.draw_shadows(&draws, l);
+        }
+
+        let scene = self.frame.as_ref().unwrap().scene.pass;
+        self.ctx.begin_pass(Some(scene), PassAction::clear_color(0.0, 0.0, 0.0, 1.0));
+        self.draw_sky(&cam, &sys, th as f32);
+        self.draw_meshes(w, &cam, &sys, &draws, light.as_ref(), sun, th as f32);
+        sprites.extend(effects(w, &cam, sys.id));
+        self.draw_glows(&cam, sprites);
         self.ctx.end_render_pass();
 
+        self.draw_bloom();
         self.ctx.begin_default_pass(PassAction::clear_color(0.0, 0.0, 0.0, 1.0));
-        self.ctx.apply_pipeline(&self.blit);
-        self.ctx.apply_bindings(&Bindings { vertex_buffers: vec![self.quad.0], index_buffer: self.quad.1, images: vec![color] });
-        self.ctx.draw(0, 6, 1);
+        self.draw_composite(px > 1.0);
         self.draw_ui(widgets, sc, mouse);
         self.ctx.end_render_pass();
         self.ctx.commit_frame();
     }
 
-    fn draw_sky(&mut self, cam: &CamMats, sys: &StarSystem) {
+    /// Load models and pose every visible item; collect the glows they carry.
+    fn prepare(&mut self, w: &World, cam: &CamMats, sys: &StarSystem) -> (Vec<Draw>, Vec<Sprite>) {
+        let t = w.time as f32;
+        let mut sprites = vec![];
+        let draws = scene(w, cam, sys)
+            .into_iter()
+            .map(|it| {
+                let gpu = self.model(it.key, w);
+                let pose = content::pose(it.key, gpu.bones.len(), t, it.phase);
+                let skins = skin(&gpu.bones, &pose);
+                let mut bones = [Mat4::IDENTITY; MAX_BONES];
+                for (i, s) in skins.iter().take(MAX_BONES).enumerate() {
+                    bones[i] = it.xform * *s;
+                }
+                for g in &gpu.glows {
+                    let p = bones[(g.bone as usize).min(MAX_BONES - 1)].transform_point3(g.pos);
+                    let (size, alpha) = match g.kind {
+                        GlowKind::Engine => (g.size * it.scale * (0.3 + it.throttle * 0.3).min(1.4), (0.2 + it.throttle * 0.5).min(1.0)),
+                        GlowKind::Blink => (g.size * it.scale * 0.4, if (t * 1.3 + g.pos.x * 0.01 + it.phase).fract() < 0.18 { 2.5 } else { 0.0 }),
+                        GlowKind::Steady => (g.size * it.scale * 0.35, 0.8),
+                    };
+                    if alpha > 0.0 {
+                        sprites.push(Sprite::Point { pos: p, size, color: g.color * alpha });
+                    }
+                }
+                let casts = !matches!(it.key, ModelKey::Star(_) | ModelKey::Planet(..));
+                Draw { key: it.key, bones, centre: it.xform.w_axis.truncate(), radius: gpu.radius * it.scale, casts }
+            })
+            .collect();
+        (draws, sprites)
+    }
+
+    fn draw_shadows(&mut self, draws: &[Draw], l: &LightFrame) {
+        self.ctx.begin_pass(Some(self.shadow_map.pass), PassAction::clear_color(1.0, 1.0, 1.0, 1.0));
+        self.ctx.apply_pipeline(&self.shadow);
+        for d in draws.iter().filter(|d| d.casts && (d.centre - l.focus).length() < l.radius * 1.8 + d.radius) {
+            let gpu = &self.models[&d.key];
+            let (vb, ib, n) = (gpu.vb, gpu.ib, gpu.n);
+            self.ctx.apply_bindings(&Bindings { vertex_buffers: vec![vb], index_buffer: ib, images: vec![] });
+            self.ctx.apply_uniforms(UniformsSource::table(&ShadowUniforms { view_proj: l.view_proj, bones: d.bones }));
+            self.ctx.draw(0, n, 1);
+        }
+        self.ctx.end_render_pass();
+    }
+
+    fn draw_sky(&mut self, cam: &CamMats, sys: &StarSystem, target_h: f32) {
         let sun = (-cam.eye).normalize_or_zero();
         let u = SkyUniforms {
             inv_view_proj: cam.view_proj.inverse(),
-            sky_a: v4(sys.sky.a, 1.0),
-            sky_b: v4(sys.sky.b, 1.0),
             sky_axis: v4(sys.sky.axis, sys.sky.seed),
             sun_dir: v4(sun, 0.0),
             sun_color: v4(sys.star.color, 1.0),
+            // Angular size of one target pixel, so stars stay pixel-sized.
+            sky_params: [2.0 * (crate::ui::camera::FOV_Y * 0.5).tan() / target_h, 0.0, 0.0, 0.0],
         };
+        let hi = self.sky_maps.as_ref().unwrap().hi.color;
         self.ctx.apply_pipeline(&self.sky);
-        self.ctx.apply_bindings(&Bindings { vertex_buffers: vec![self.quad.0], index_buffer: self.quad.1, images: vec![] });
+        self.quad_draw(vec![hi]);
         self.ctx.apply_uniforms(UniformsSource::table(&u));
         self.ctx.draw(0, 6, 1);
     }
 
-    /// Draw every visible model; return the glow sprites they carry.
-    fn draw_scene(&mut self, w: &World, cam: &CamMats, sys: &StarSystem) -> Vec<Sprite> {
-        let items = scene(w, cam, sys);
-        let mut sprites = effects(w, cam, sys.id);
-        self.ctx.apply_pipeline(&self.mesh);
+    #[allow(clippy::too_many_arguments)]
+    fn draw_meshes(&mut self, w: &World, cam: &CamMats, sys: &StarSystem, draws: &[Draw], light: Option<&LightFrame>, sun: Vec3, target_h: f32) {
+        let maps = self.sky_maps.as_ref().unwrap();
+        let images = vec![self.albedo, self.surface, maps.hi.color, maps.mid.color, maps.lo.color, self.shadow_map.color];
+        let (shadow_mat, texel_world, on) = light.map_or((Mat4::IDENTITY, 0.0, 0.0), |l| (l.view_proj, l.radius * 2.0 / SHADOW_SIZE as f32, 1.0));
         let base = MeshUniforms {
             view_proj: cam.view_proj,
             bones: [Mat4::IDENTITY; MAX_BONES],
-            light_pos: v4(-cam.eye, 1.0),
-            light_color: v4(sys.star.color * 4.0, 1.0),
-            sky_a: v4(sys.sky.a, 1.0),
-            sky_b: v4(sys.sky.b, 1.0),
-            sky_axis: v4(sys.sky.axis, 0.0),
-            params: [self.atlas_px.0, self.atlas_px.1, 1.0, 2.0 * (crate::ui::camera::FOV_Y * 0.5).tan() / self.target.as_ref().map_or(720.0, |t| t.size.1 as f32)],
+            shadow_mat,
+            light_pos: v4(sun, 1.0),
+            light_color: v4(sys.star.color * look::SUN, 1.0),
+            params: [self.atlas_px.0, self.atlas_px.1, 1.0, 2.0 * (crate::ui::camera::FOV_Y * 0.5).tan() / target_h],
+            params2: [(w.time % 100_000.0) as f32, on, 1.0 / SHADOW_SIZE as f32, texel_world * 1.5],
+            params3: [look::ENV_DIFFUSE, look::ENV_SPECULAR, 0.0, 0.0],
         };
-        let (albedo, surface) = (self.albedo, self.surface);
-        for it in items {
-            let t = w.time as f32;
-            let gpu = self.model(it.key, w);
-            let pose = content::pose(it.key, gpu.bones.len(), t, it.phase);
-            let skins = skin(&gpu.bones, &pose);
-            let mut u = MeshUniforms { bones: [Mat4::IDENTITY; MAX_BONES], ..base };
-            for (i, s) in skins.iter().take(MAX_BONES).enumerate() {
-                u.bones[i] = it.xform * *s;
-            }
-            for g in &gpu.glows {
-                let p = u.bones[(g.bone as usize).min(MAX_BONES - 1)].transform_point3(g.pos);
-                let (size, alpha) = match g.kind {
-                    GlowKind::Engine => (g.size * it.scale * (0.3 + it.throttle * 0.3).min(1.4), (0.25 + it.throttle * 0.5).min(1.2)),
-                    GlowKind::Blink => (g.size * it.scale * 0.7, if (t * 1.3 + g.pos.x * 0.01 + it.phase).fract() < 0.18 { 1.2 } else { 0.0 }),
-                    GlowKind::Steady => (g.size * it.scale * 0.5, 0.7),
-                };
-                if alpha > 0.0 {
-                    sprites.push(Sprite::Point { pos: p, size, color: g.color * alpha });
-                }
-            }
+        self.ctx.apply_pipeline(&self.mesh);
+        for d in draws {
+            let gpu = &self.models[&d.key];
             let (vb, ib, n) = (gpu.vb, gpu.ib, gpu.n);
-            self.ctx.apply_bindings(&Bindings { vertex_buffers: vec![vb], index_buffer: ib, images: vec![albedo, surface] });
-            self.ctx.apply_uniforms(UniformsSource::table(&u));
+            self.ctx.apply_bindings(&Bindings { vertex_buffers: vec![vb], index_buffer: ib, images: images.clone() });
+            self.ctx.apply_uniforms(UniformsSource::table(&MeshUniforms { bones: d.bones, ..base }));
             self.ctx.draw(0, n, 1);
         }
-        sprites
+    }
+
+    fn draw_bloom(&mut self) {
+        let f = self.frame.as_ref().unwrap();
+        let levels: Vec<(RenderPass, TextureId, [f32; 2])> = f.bloom.iter().map(|t| (t.pass, t.color, t.texel())).collect();
+        let (scene, scene_texel) = (f.scene.color, f.scene.texel());
+        // Down the chain, thresholding on the first step.
+        for i in 0..levels.len() {
+            let (src, texel, thr) = if i == 0 { (scene, scene_texel, look::BLOOM_THRESHOLD) } else { (levels[i - 1].1, levels[i - 1].2, 0.0) };
+            self.ctx.begin_pass(Some(levels[i].0), PassAction::Nothing);
+            self.ctx.apply_pipeline(&self.bloom_down);
+            self.quad_draw(vec![src]);
+            self.ctx.apply_uniforms(UniformsSource::table(&[thr, 0.0, texel[0], texel[1]]));
+            self.ctx.draw(0, 6, 1);
+            self.ctx.end_render_pass();
+        }
+        // Back up, each level accumulating the blurrier one below it.
+        for i in (0..levels.len() - 1).rev() {
+            let (_, src, texel) = levels[i + 1];
+            self.ctx.begin_pass(Some(levels[i].0), PassAction::Nothing);
+            self.ctx.apply_pipeline(&self.bloom_up);
+            self.quad_draw(vec![src]);
+            self.ctx.apply_uniforms(UniformsSource::table(&[1.0f32, 0.0, texel[0], texel[1]]));
+            self.ctx.draw(0, 6, 1);
+            self.ctx.end_render_pass();
+        }
+    }
+
+    fn draw_composite(&mut self, snap: bool) {
+        let f = self.frame.as_ref().unwrap();
+        let (scene, bloom, size) = (f.scene.color, f.bloom[0].color, f.scene.size);
+        let u = CompositeUniforms {
+            params: [size.0 as f32, size.1 as f32, if snap { 1.0 } else { 0.0 }, look::EXPOSURE],
+            grade: [look::BLOOM, look::SATURATION, look::VIGNETTE, 0.0],
+        };
+        self.ctx.apply_pipeline(&self.composite);
+        self.quad_draw(vec![scene, bloom]);
+        self.ctx.apply_uniforms(UniformsSource::table(&u));
+        self.ctx.draw(0, 6, 1);
     }
 
     fn draw_glows(&mut self, cam: &CamMats, sprites: Vec<Sprite>) {
@@ -363,6 +592,13 @@ impl Renderer {
             .flat_map(|s| match *s {
                 Sprite::Point { pos, size, color } | Sprite::Bubble { pos, size, color } => {
                     let (r, u) = (right * size, up * size);
+                    // A point light right in front of the lens would flood the
+                    // frame; fade lights out as the camera reaches them.
+                    let fade = match s {
+                        Sprite::Point { .. } => (pos.length() - size * 2.0) / (size * 10.0),
+                        _ => (pos.length() - size) / size,
+                    };
+                    let color = color * fade.clamp(0.0, 1.0);
                     let c = [color.x, color.y, color.z, if matches!(s, Sprite::Bubble { .. }) { 2.0 } else { 1.0 }];
                     [(pos - r - u, [-1.0, -1.0]), (pos + r - u, [1.0, -1.0]), (pos + r + u, [1.0, 1.0]), (pos - r + u, [-1.0, 1.0])].map(|(p, uv)| GlowVertex { pos: p.to_array(), uv, color: c })
                 }
@@ -429,6 +665,73 @@ enum Sprite {
     /// A shield shell.
     Bubble { pos: Vec3, size: f32, color: Vec3 },
     Beam { a: Vec3, b: Vec3, width: f32, color: Vec3 },
+}
+
+/// The sun's view for the shadow map: an orthographic box around whatever
+/// the camera is looking at, snapped to whole texels in world space so the
+/// shadows don't crawl as the camera moves.
+struct LightFrame {
+    view_proj: Mat4,
+    /// Box centre (camera-relative) and half-size.
+    focus: Vec3,
+    radius: f32,
+}
+
+/// Right-handed view matrix looking along `dir` from `eye`.
+fn look_to(eye: Vec3, dir: Vec3, up: Vec3) -> Mat4 {
+    let f = dir.normalize();
+    let s = f.cross(up).normalize();
+    let u = s.cross(f);
+    Mat4::from_cols(
+        Vec4::new(s.x, u.x, -f.x, 0.0),
+        Vec4::new(s.y, u.y, -f.y, 0.0),
+        Vec4::new(s.z, u.z, -f.z, 0.0),
+        Vec4::new(-s.dot(eye), -u.dot(eye), f.dot(eye), 1.0),
+    )
+}
+
+/// Orthographic projection with OpenGL's [-1, 1] clip depth.
+fn ortho(l: f32, r: f32, b: f32, t: f32, n: f32, f: f32) -> Mat4 {
+    Mat4::from_cols(
+        Vec4::new(2.0 / (r - l), 0.0, 0.0, 0.0),
+        Vec4::new(0.0, 2.0 / (t - b), 0.0, 0.0),
+        Vec4::new(0.0, 0.0, -2.0 / (f - n), 0.0),
+        Vec4::new(-(r + l) / (r - l), -(t + b) / (t - b), -(f + n) / (f - n), 1.0),
+    )
+}
+
+/// Where the light comes from (camera-relative). In flight that's the star;
+/// the showroom uses a studio key light from high on the left.
+fn sun_position(w: &World, cam: &CamMats, draws: &[Draw]) -> Vec3 {
+    match (w.view.showroom, draws.first()) {
+        (Some(_), Some(d)) => d.centre + cam.view.inverse().transform_vector3(Vec3::new(-0.65, 0.6, 0.3).normalize()) * 1.0e6,
+        _ => -cam.eye,
+    }
+}
+
+fn shadow_frame(w: &World, cam: &CamMats, draws: &[Draw], sun: Vec3) -> Option<LightFrame> {
+    let (focus, radius) = match w.view.showroom {
+        Some(_) => draws.first().map(|d| (d.centre, d.radius * 1.15))?,
+        None => (w.player_ship().map_or(cam.view.inverse().transform_vector3(Vec3::NEG_Z) * 200.0, |s| s.body.pos - cam.eye), 420.0),
+    };
+    if radius <= 0.0 {
+        return None;
+    }
+    let to_sun = (sun - focus).normalize_or_zero();
+    if to_sun == Vec3::ZERO {
+        return None;
+    }
+    let up = if to_sun.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+    let rot = look_to(Vec3::ZERO, -to_sun, up);
+    // Snap the centre to the texel grid in world-anchored light space.
+    let texel = radius * 2.0 / SHADOW_SIZE as f32;
+    let world = rot.transform_point3(focus + cam.eye);
+    let snapped = Vec3::new((world.x / texel).round() * texel, (world.y / texel).round() * texel, world.z);
+    let centre = rot.inverse().transform_point3(snapped) - cam.eye;
+    let depth = radius * 6.0;
+    let view = look_to(centre + to_sun * depth * 0.5, -to_sun, up);
+    let proj = ortho(-radius, radius, -radius, radius, 0.0, depth);
+    Some(LightFrame { view_proj: proj * view, focus: centre, radius })
 }
 
 fn visible(cam: &CamMats, p: Vec3, r: f32, max: f32) -> bool {

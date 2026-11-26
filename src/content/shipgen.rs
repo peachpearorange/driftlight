@@ -16,7 +16,7 @@
 use crate::fp::{lerp, smoothstep};
 use crate::geom::Shape;
 use crate::gfx::materials::Mat::{self, *};
-use crate::gfx::model::{glow, part, GlowKind::*, Model, Part};
+use crate::gfx::model::{glow, part, Facing, GlowKind::*, Layer, Model, Part};
 use crate::rng::{mix64, Gen, Rng};
 use crate::sim::data::{FactionId, ShipClass};
 use glam::{vec3, Vec3};
@@ -149,6 +149,7 @@ struct Ctx {
     spine: Vec<Section>,
     paint: Mat,
     accent: Mat,
+    lamp: Mat,
     rng: Rng,
 }
 
@@ -217,7 +218,18 @@ fn hull(c: &Ctx, m: Model) -> Model {
         let gap = (s[1].z - s[0].z) * 0.02;
         let a = Section { z: s[0].z + gap, ..s[0] };
         let b = Section { z: s[1].z - gap, ..s[1] };
-        part(Shape::from_points(ring(&a, c.st.sides).chain(ring(&b, c.st.sides))), mat)
+        let p = part(Shape::from_points(ring(&a, c.st.sides).chain(ring(&b, c.st.sides))), mat);
+        // Big hulls are crewed: rows of windows along the flanks. Elsewhere
+        // a faction light strip runs down the side of the banded segment.
+        let crewed = matches!(c.sp.role, Role::Capital | Role::Hauler) || (c.sp.role == Role::Gunship && c.sp.length > 20.0);
+        let rows = if c.sp.role == Role::Capital { 3 } else { 1 };
+        if crewed && i % 2 == 1 && i + 1 < c.spine.len() - 1 {
+            p.layer(Layer::windows(Vec3::Y).facing(Facing::Side).band(0.3, 0.7).rows(rows).pitch((c.sp.width * 0.04).max(0.35)).glow(2.0).seed(i as f32 * 3.7 + c.sp.length))
+        } else if i == band {
+            p.layer(Layer::strip(c.lamp, Vec3::Y).facing(Facing::Side).band(0.46, 0.54).pitch((c.sp.length * 0.05).max(0.6)).glow(3.0))
+        } else {
+            p
+        }
     });
     m.with_all(parts.collect::<Vec<_>>())
 }
@@ -502,7 +514,7 @@ pub fn design(class: ShipClass, faction: FactionId, variant: u8) -> Model {
     let seed = mix64((class as u64) << 16 | (faction.0 as u64) << 8 | variant as u64);
     let rng = Rng::new(seed);
     let spine = spine(&mut Gen::seeded(rng.fork(0).next_u64().0), &st, &sp);
-    let ctx = Ctx { st, sp, spine, paint: Paint(faction.0), accent: Accent(faction.0), rng };
+    let ctx = Ctx { st, sp, spine, paint: Paint(faction.0), accent: Accent(faction.0), lamp: super::structures::lamp(faction.0), rng };
     let round = ctx.st.round * ctx.sp.width;
     FEATURES.iter().fold(Model::new(), |m, f| f(&ctx, m)).rounded(round)
 }

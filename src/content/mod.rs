@@ -2,6 +2,7 @@
 
 pub mod celestial;
 pub mod creatures;
+pub mod greeble;
 pub mod shipgen;
 pub mod structures;
 

@@ -84,7 +84,12 @@ pub fn planet(p: &Planet) -> Model {
     let seed = p.seed;
     let relief = if p.kind == PlanetKind::Gas { 0.0 } else { 0.035 };
     let body = Shape::sphere(PLANET_POINTS, 1.0).displace(move |n| (fbm3(n * 2.2, 5, seed) - 0.5).max(-0.02) * relief);
-    let m = Model::new().with(part(body, material(p.kind)).field(surface(p.kind, seed)).uv(1200.0 / p.radius.max(1.0) * 20.0).smooth());
+    let body = part(body, material(p.kind)).field(surface(p.kind, seed)).uv(1200.0 / p.radius.max(1.0) * 20.0).smooth();
+    let body = match atmosphere(p.kind) {
+        Some((c, k)) => body.atmosphere(c, k),
+        None => body,
+    };
+    let m = Model::new().with(body);
     if !p.ring {
         return m;
     }
@@ -103,6 +108,18 @@ pub fn planet(p: &Planet) -> Model {
         })
         .collect();
     m.with_all(rings)
+}
+
+/// Rim-light colour and strength of a planet's air, if it has any.
+pub fn atmosphere(kind: PlanetKind) -> Option<(Vec3, f32)> {
+    match kind {
+        PlanetKind::Terran | PlanetKind::Ocean => Some((Vec3::new(0.45, 0.68, 1.0), 1.0)),
+        PlanetKind::Desert => Some((Vec3::new(1.0, 0.72, 0.48), 0.6)),
+        PlanetKind::Ice => Some((Vec3::new(0.7, 0.88, 1.0), 0.5)),
+        PlanetKind::Gas => Some((Vec3::new(0.85, 0.8, 0.7), 0.7)),
+        PlanetKind::Lava => Some((Vec3::new(1.0, 0.45, 0.25), 0.35)),
+        PlanetKind::Barren => None,
+    }
 }
 
 pub fn star(s: &Star) -> Model {
