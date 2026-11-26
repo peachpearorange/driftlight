@@ -21,8 +21,8 @@ pub fn effective_stats(w: &World, s: &Ship) -> ClassStats {
         speed: base.speed * pilot,
         turn: base.turn * pilot,
         accel: base.accel * pilot,
-        damage: base.damage * (1.0 + 0.06 * p.crew_skill(CrewRole::Gunner)),
-        shield_regen: base.shield_regen * (1.0 + 0.10 * p.crew_skill(CrewRole::Engineer)),
+        gunnery: base.gunnery * (1.0 + 0.06 * p.crew_skill(CrewRole::Gunner)),
+        flux_diss: base.flux_diss * (1.0 + 0.10 * p.crew_skill(CrewRole::Engineer)),
         mining: base.mining * (1.0 + 0.12 * p.crew_skill(CrewRole::Prospector)),
         ..base
     }
@@ -48,12 +48,19 @@ fn fly_ship(st: &ClassStats, repair: f32, s: Ship, dt: f32) -> Ship {
     let vel = s.body.vel + (want_vel - s.body.vel).clamp_length_max(accel * dt);
 
     let calm = s.calm + dt;
-    let regen = if calm > 3.0 { st.shield_regen } else { 0.0 };
+    // Flux: shed continuously, slower behind raised shields, fast when venting.
+    let overload = (s.overload - dt).max(0.0);
+    let venting = (s.venting || (c.vent && s.flux > 0.0)) && overload <= 0.0;
+    let diss = st.flux_diss * if venting { 3.0 } else if s.shield_up { 0.6 } else { 1.0 };
+    let flux = (s.flux - diss * dt).max(0.0);
     Ship {
         body: Body { pos: s.body.pos + vel * dt, vel, rot, spin },
-        shield: (s.shield + regen * dt).min(st.shield),
+        flux,
+        venting: venting && flux > 0.0,
+        overload,
+        shield_up: c.shield && overload <= 0.0 && !venting,
+        mounts: s.mounts.iter().map(|m| Mount { cooldown: (m.cooldown - dt).max(0.0), ..*m }).collect(),
         hull: if calm > 6.0 { (s.hull + repair * dt).min(st.hull) } else { s.hull },
-        cooldown: (s.cooldown - dt).max(0.0),
         throttle: (thrust.z.abs() * speed_mult).max(vel.length() / (st.speed * 4.0)).min(6.0),
         calm,
         ..s

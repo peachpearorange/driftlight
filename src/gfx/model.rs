@@ -25,10 +25,14 @@ pub struct Part {
     pub bone: u8,
     pub field: Option<Field>,
     pub uv_scale: f32,
+    /// Edge rounding radius (0 = model default, < 0 = sharp facets).
+    pub round: f32,
+    /// Shade with radial normals (for spheres and domes).
+    pub smooth: bool,
 }
 
 pub fn part(shape: Shape, mat: Mat) -> Part {
-    Part { shape, mat, bone: 0, field: None, uv_scale: 1.0 }
+    Part { shape, mat, bone: 0, field: None, uv_scale: 1.0, round: 0.0, smooth: false }
 }
 
 impl Part {
@@ -40,6 +44,17 @@ impl Part {
     }
     pub fn uv(self, s: f32) -> Part {
         Part { uv_scale: s, ..self }
+    }
+    pub fn round(self, r: f32) -> Part {
+        Part { round: r, ..self }
+    }
+    /// Keep facets sharp even when the model is rounded wholesale.
+    pub fn sharp(self) -> Part {
+        Part { round: -1.0, ..self }
+    }
+    /// Smooth radial shading, no bevel.
+    pub fn smooth(self) -> Part {
+        Part { round: -1.0, smooth: true, ..self }
     }
     pub fn mirror_x(self) -> Part {
         Part { shape: self.shape.mirror_x(), ..self }
@@ -135,6 +150,11 @@ impl Model {
     /// Scale texel density on every part (big structures want bigger panels).
     pub fn uv_scale(self, k: f32) -> Model {
         Model { parts: self.parts.into_iter().map(|p| Part { uv_scale: p.uv_scale * k, ..p }).collect(), ..self }
+    }
+
+    /// Round every part that has no explicit rounding of its own.
+    pub fn rounded(self, r: f32) -> Model {
+        Model { parts: self.parts.into_iter().map(|p| if p.round == 0.0 { Part { round: r, ..p } } else { p }).collect(), ..self }
     }
 
     pub fn radius(&self) -> f32 {

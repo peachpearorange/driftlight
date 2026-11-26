@@ -16,6 +16,7 @@ pub const SYSTEMS: &[(&str, System)] = &[
     ("guns", combat::fire),
     ("bolts", combat::projectiles),
     ("mining", combat::mining),
+    ("salvage", salvage::salvage),
     ("economy", economy::economy),
     ("industry", industry::run),
     ("population", spawn::populate),
@@ -75,7 +76,7 @@ fn autopilot(w: World, _dt: f32) -> World {
         ai::travel(&w, &s, sys, pos, stop, threat)
     };
     let arrived = sys == s.system && s.body.pos.distance(pos) < stop + 60.0 && s.body.vel.length() < 15.0;
-    let w = w.with_ship(s.id, |s| Ship { controls: Controls { fire: s.controls.fire, mine: s.controls.mine, ..controls }, ..s });
+    let w = w.with_ship(s.id, |s| Ship { controls: Controls { fire: s.controls.fire, fire2: s.controls.fire2, mine: s.controls.mine, shield: s.controls.shield, vent: s.controls.vent, ..controls }, ..s });
     let w = events::apply_all(w, events);
     let done = arrived && w.view.route.is_empty();
     w.pipe_if(done, |w| w.with_view(|v| View { autopilot: false, ..v }).note("Autopilot: arrived.", Vec3::new(0.7, 0.9, 1.0)))

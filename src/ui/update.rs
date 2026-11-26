@@ -46,7 +46,7 @@ fn dock(w: World) -> World {
     }
     let pid = w.player.ship;
     // Station crews patch you up for free while you're aboard.
-    w.with_ship(pid, |s| Ship { body: Body { vel: Vec3::ZERO, spin: Vec3::ZERO, ..s.body }, controls: Controls::default(), hull: s.stats().hull, shield: s.stats().shield, ..s })
+    w.with_ship(pid, |s| Ship { body: Body { vel: Vec3::ZERO, spin: Vec3::ZERO, ..s.body }, controls: Controls::default(), hull: s.stats().hull, flux: 0.0, overload: 0.0, venting: false, ..s })
         .with_view(|v| View { mode: Mode::Docked { station: st.id, tab: Tab::Market }, autopilot: false, cruise: false, ..v })
         .with_player(|p| Player { home: st.id, ..p })
         .note(format!("Docked at {} ({}).", st.name, st.kind.name()), INFO)
@@ -77,6 +77,7 @@ pub fn contacts(w: &World) -> Vec<(Target, f32)> {
         .chain(w.gates.values().filter(|g| g.system == sys).map(|g| (Target::Gate(g.id), g.pos.distance(p))))
         .chain(w.creatures.values().filter(|c| c.system == sys).map(|c| (Target::Creature(c.id), c.body.pos.distance(p))))
         .chain(w.facilities.values().filter(|f| f.system == sys).map(|f| (Target::Facility(f.id), f.pos.distance(p))))
+        .chain(w.pods.values().filter(|f| f.system == sys).map(|f| (Target::Pod(f.id), f.pos.distance(p))))
         .collect();
     v.sort_by(|a, b| a.1.total_cmp(&b.1));
     v
@@ -163,6 +164,15 @@ pub fn update(w: World, msg: Msg) -> World {
             ..v
         }),
         Msg::ToggleHelp => w.with_view(|v| View { help: !v.help, ..v }),
+        Msg::ToggleShields => {
+            let on = !w.view.shields;
+            w.with_view(|v| View { shields: on, ..v }).note(if on { "Shields up." } else { "Shields down." }, INFO)
+        }
+        Msg::Fit(slot, kind) => match docked_at(&w) {
+            Some(st) => shipyard::fit(w, st, slot as usize, kind),
+            None => w,
+        },
+        Msg::Strip(slot) => shipyard::strip(w, slot as usize),
         Msg::ToggleCruise => {
             let on = !w.view.cruise;
             w.with_view(|v| View { cruise: on, ..v }).note(if on { "Cruise drive engaged." } else { "Cruise drive off." }, INFO)

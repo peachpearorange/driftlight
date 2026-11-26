@@ -50,9 +50,15 @@ pub struct Controls {
     /// Local turn request: (pitch, yaw, roll) in [-1, 1].
     pub turn: Vec3,
     pub fire: bool,
+    /// Secondary trigger: guided weapons.
+    pub fire2: bool,
     pub mine: bool,
     pub boost: bool,
     pub cruise: bool,
+    /// Hold shields up.
+    pub shield: bool,
+    /// Begin an active vent.
+    pub vent: bool,
 }
 
 pub type Cargo = OrdMap<Commodity, u32>;
@@ -93,15 +99,21 @@ pub struct Ship {
     pub system: SysId,
     pub body: Body,
     pub hull: f32,
-    pub shield: f32,
+    /// Accumulated flux (heat); see `ClassStats`.
+    pub flux: f32,
+    pub shield_up: bool,
+    /// Seconds of overload left: shields down, guns cold.
+    pub overload: f32,
+    /// Dumping flux fast, defenceless.
+    pub venting: bool,
+    pub mounts: Vector<Mount>,
     pub cargo: Cargo,
     /// Fractional mining progress before a whole unit lands in the hold.
     pub ore_acc: f32,
     pub credits: i64,
     pub brain: Brain,
     pub controls: Controls,
-    pub cooldown: f32,
-    /// Seconds since last damage — gates shield regen.
+    /// Seconds since last damage — gates hull repair.
     pub calm: f32,
     pub target: Option<Id>,
     /// Who shot us last and until when we bear the grudge.
@@ -113,12 +125,34 @@ pub struct Ship {
     pub throttle: f32,
 }
 
+/// A weapon in a mount, with its own reload clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mount {
+    pub kind: WeaponKind,
+    pub cooldown: f32,
+}
+
+pub fn mounts(kinds: impl IntoIterator<Item = WeaponKind>) -> Vector<Mount> {
+    kinds.into_iter().map(|kind| Mount { kind, cooldown: 0.0 }).collect()
+}
+
 impl Ship {
     pub fn stats(&self) -> ClassStats {
         self.class.stats()
     }
+    /// Shields actually standing between us and harm.
+    pub fn shielded(&self) -> bool {
+        self.shield_up && self.overload <= 0.0 && !self.venting
+    }
+    pub fn flux_frac(&self) -> f32 {
+        self.flux / self.stats().flux_cap
+    }
     pub fn is_player(&self) -> bool {
         matches!(self.brain, Brain::Player)
+    }
+    /// Which procedural hull variant this ship flies.
+    pub fn look(&self) -> u8 {
+        (crate::rng::mix64(self.id as u64) % HULL_VARIANTS as u64) as u8
     }
     pub fn free_cargo(&self) -> u32 {
         self.stats().cargo.saturating_sub(cargo_total(&self.cargo))
@@ -204,8 +238,23 @@ pub struct Projectile {
     pub vel: Vec3,
     pub ttl: f32,
     pub damage: f32,
+    pub dtype: DamageType,
     pub owner: Id,
     pub color: Vec3,
+    /// Guided munitions chase this ship.
+    pub seek: Option<Id>,
+}
+
+/// A jettisoned cargo pod or wreck salvage, scooped by flying close.
+#[derive(Clone, Debug)]
+pub struct Pod {
+    pub id: Id,
+    pub system: SysId,
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub cargo: Cargo,
+    pub credits: i64,
+    pub ttl: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -406,6 +455,7 @@ impl Player {
 pub enum Tab {
     Market,
     Shipyard,
+    Outfit,
     Missions,
     Crew,
     Industry,
@@ -427,6 +477,7 @@ pub enum Target {
     Asteroid(Id),
     Creature(Id),
     Facility(Id),
+    Pod(Id),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -454,6 +505,8 @@ pub struct View {
     pub notes: Vector<Note>,
     pub help: bool,
     pub cruise: bool,
+    /// The player's shield toggle.
+    pub shields: bool,
     pub mouse_steer: bool,
     pub pixel: u8,
     pub zoom: f32,
@@ -476,6 +529,7 @@ pub struct World {
     pub creatures: OrdMap<Id, Creature>,
     pub facilities: OrdMap<Id, Facility>,
     pub projectiles: Vector<Projectile>,
+    pub pods: OrdMap<Id, Pod>,
     pub fx: Vector<Fx>,
     pub player: Player,
     pub view: View,
@@ -565,6 +619,7 @@ impl World {
             Target::Asteroid(id) => self.asteroids.get(&id).map(|a| a.pos),
             Target::Creature(id) => self.creatures.get(&id).map(|c| c.body.pos),
             Target::Facility(id) => self.facilities.get(&id).map(|f| f.pos),
+            Target::Pod(id) => self.pods.get(&id).map(|p| p.pos),
         }
     }
 
@@ -579,6 +634,7 @@ impl World {
                 CreatureKind::VoidEel => "Void Eel".into(),
             }),
             Target::Facility(id) => self.facilities.get(&id).map_or("?".into(), |f| format!("Your {}", f.kind.name())),
+            Target::Pod(id) => self.pods.get(&id).map_or("?".into(), |p| format!("Cargo pod ({})", cargo_total(&p.cargo))),
         }
     }
 
@@ -590,6 +646,7 @@ impl World {
             Target::Asteroid(id) => self.asteroids.get(&id).map(|a| a.system),
             Target::Creature(id) => self.creatures.get(&id).map(|c| c.system),
             Target::Facility(id) => self.facilities.get(&id).map(|f| f.system),
+            Target::Pod(id) => self.pods.get(&id).map(|p| p.system),
         }
     }
 

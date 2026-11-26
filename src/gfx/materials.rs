@@ -77,12 +77,12 @@ impl Mat {
             Plate => d(Box::new(|p| plating(p, hex(0xa3a8ae), 0.4, 0.6, 11)), 0.0, 6.0),
             DarkPlate => d(Box::new(|p| plating(p, hex(0x4a5056), 0.5, 0.6, 23)), 0.0, 6.0),
             Paint(f) => {
-                let base = hex(FACTION_PAINT[f as usize].0);
-                d(Box::new(move |p| painted(p, base, 31 + f as u64)), 0.0, 6.0)
+                let l = livery(f);
+                d(Box::new(move |p| livery_texel(p, &l)), 0.0, 5.0)
             }
             Accent(f) => {
-                let base = hex(FACTION_PAINT[f as usize].1);
-                d(Box::new(move |p| painted(p, base, 47 + f as u64).rougher(-0.05)), 0.0, 6.0)
+                let l = livery(f).trim();
+                d(Box::new(move |p| livery_texel(p, &l)), 0.0, 6.0)
             }
             Chrome => d(
                 Box::new(|p| {
@@ -309,12 +309,116 @@ fn painted(p: Vec2, paint: Vec3, seed: u64) -> Texel {
         .pick(Texel::dielectric(paint * 0.4, 0.8).with_ao(0.5), seam)
 }
 
+// ---- procedural liveries ------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug)]
+pub enum Motif {
+    Plain,
+    /// Diagonal stripes in the trim colour.
+    Stripe { angle: f32, period: f32, width: f32 },
+    /// Hazard chevrons.
+    Chevron { period: f32 },
+    /// Blotchy two-tone camouflage.
+    Camo { scale: u32, threshold: f32 },
+    /// Warped "tiger" slashes.
+    Tiger { period: f32, warp: f32 },
+}
+
+/// A faction's paint job, generated from its seed within its temperament.
+#[derive(Clone, Copy, Debug)]
+pub struct Livery {
+    pub base: Vec3,
+    pub trim: Vec3,
+    pub cols: u32,
+    pub rows: u32,
+    pub rivets: bool,
+    pub chip: f32,
+    pub grime: f32,
+    pub gloss: f32,
+    pub motif: Motif,
+    pub seed: u64,
+}
+
+impl Livery {
+    /// The secondary scheme: trim colour, finer panels, no motif.
+    pub fn trim(self) -> Livery {
+        Livery { base: self.trim, trim: self.base, cols: self.cols.max(2), rows: self.rows.min(2), motif: Motif::Plain, seed: self.seed + 1, ..self }
+    }
+}
+
+pub fn livery(f: u8) -> Livery {
+    let mut g = crate::rng::Gen::seeded(0x11_7e_ee + f as u64 * 7919);
+    let (base, trim) = FACTION_PAINT[f as usize % FACTION_PAINT.len()];
+    let (base, trim) = (hex(base), hex(trim));
+    let l = Livery { base, trim, cols: 2, rows: 2, rivets: false, chip: 0.2, grime: 0.25, gloss: 0.4, motif: Motif::Plain, seed: g.u64() };
+    let stripe = |g: &mut crate::rng::Gen| Motif::Stripe { angle: *g.pick(&[0.0, 0.785, -0.785, 1.5708]), period: *g.pick(&[16.0, 32.0]), width: g.range(2.0, 6.0) };
+    match f {
+        // Combine: glossy, seamless, sweeping bands.
+        1 => Livery { cols: 1, rows: g.int(1, 2) as u32, chip: 0.0, grime: 0.05, gloss: 0.18, motif: stripe(&mut g), ..l },
+        // Prospectors: battered, chevroned, filthy.
+        2 => Livery { cols: g.int(2, 4) as u32, rows: g.int(2, 3) as u32, rivets: true, chip: 0.55, grime: 0.6, gloss: 0.6, motif: if g.chance(0.6) { Motif::Chevron { period: 16.0 } } else { Motif::Camo { scale: 3, threshold: 0.6 } }, ..l },
+        // Navy: crisp riveted plates, pinstripes.
+        3 => Livery { cols: g.int(2, 3) as u32, rows: 4, rivets: true, chip: 0.08, grime: 0.15, gloss: 0.3, motif: Motif::Stripe { angle: 0.0, period: 32.0, width: 1.5 }, ..l },
+        // Drift: tiger slashes over scratched plate.
+        4 => Livery { cols: g.int(1, 3) as u32, rows: g.int(1, 3) as u32, chip: 0.35, grime: 0.4, gloss: 0.35, motif: Motif::Tiger { period: g.range(9.0, 14.0), warp: g.range(3.0, 6.0) }, ..l },
+        _ => Livery { cols: 2, rows: 2, rivets: g.chance(0.5), motif: stripe(&mut g), ..l },
+    }
+}
+
+fn motif_mask(p: Vec2, m: Motif, seed: u64) -> f32 {
+    match m {
+        Motif::Plain => 0.0,
+        Motif::Stripe { angle, period, width } => {
+            let v = p.x * angle.cos() + p.y * angle.sin();
+            ramp(width * 0.5 - (v.rem_euclid(period) - width * 0.5).abs(), -0.3, 0.3)
+        }
+        Motif::Chevron { period } => {
+            let v = (p.x - 16.0).abs() + p.y;
+            if v.rem_euclid(period) < period * 0.5 && p.y > 20.0 { 1.0 } else { 0.0 }
+        }
+        Motif::Camo { scale, threshold } => ramp(fbm(p, scale, 3, seed + 5), threshold - 0.02, threshold + 0.02),
+        Motif::Tiger { period, warp } => {
+            let v = p.y + (fbm(p, 2, 2, seed + 9) - 0.5) * warp * 4.0 + p.x * 0.3;
+            let w = 1.0 + 2.5 * vnoise(p, 4, seed + 11);
+            ramp(w - (v.rem_euclid(period) - period * 0.5).abs(), -0.3, 0.3)
+        }
+    }
+}
+
+/// Paint over plating: bevelled panels, seams, optional rivets, a motif,
+/// chips that show bare metal, and soft grime. All channels agree.
+pub fn livery_texel(p: Vec2, l: &Livery) -> Texel {
+    let pl = panels(p, l.cols, l.rows, l.seed);
+    let tone = 0.94 + 0.1 * pl.id;
+    let grime = fbm(p, 3, 4, l.seed + 1);
+    let colour = l.base.lerp(l.trim, motif_mask(p, l.motif, l.seed)) * tone * (1.0 - l.grime * 0.35 * ramp(grime, 0.35, 0.8));
+    let bevel = ramp(pl.edge, 0.35, 1.6);
+    let paint = Texel::dielectric(colour, l.gloss + 0.3 * l.grime * grime).with_height(0.55 + 0.4 * bevel).with_ao(0.75 + 0.25 * bevel);
+    let chipped = l.chip > 0.0 && fbm(p, 8, 3, l.seed + 3) > 1.0 - l.chip * 0.45 && pl.edge < 3.0 + 4.0 * l.chip;
+    let rivet = l.rivets && {
+        let q = (pl.local - Vec2::splat(1.6)).abs().min((pl.size - pl.local - Vec2::splat(1.6)).abs());
+        q.max_element() < 0.45
+    };
+    let scratch = l.chip > 0.3 && {
+        let v = p.x * 0.8 + p.y * 0.25 + fbm(p, 4, 2, l.seed + 7) * 6.0;
+        (v.rem_euclid(7.3) - 0.15).abs() < 0.12 && vnoise(p, 4, l.seed + 8) > 0.6
+    };
+    let bare = Texel::metal(hex(0x9a9ea3), 0.35).with_height(0.45);
+    paint
+        .pick(bare, chipped || scratch)
+        .pick(Texel::metal(colour * 0.6 + Vec3::splat(0.25), 0.3).with_height(0.95), rivet)
+        .pick(Texel::dielectric(colour * 0.35, 0.8).with_ao(0.45).with_height(0.0), pl.edge < 0.35)
+}
+
+/// Regolith: layered noise, soft craters with raised rims, fine grit.
 fn rock(p: Vec2, base: Vec3, seed: u64) -> Texel {
-    let n = fbm(p, 4, 4, seed);
+    let n = fbm(p, 4, 5, seed);
     let (crater, _) = worley(p, 3, seed + 1);
-    let rim = crater > 0.55 && crater < 0.65;
-    let pit = crater < 0.3;
-    Texel::dielectric(base * (0.7 + 0.5 * steps(n, 5.0)), 0.92)
-        .pick(Texel::dielectric(base * 1.3, 0.9), rim)
-        .pick(Texel::dielectric(base * 0.5, 0.95).with_ao(0.6), pit)
+    let bowl = 1.0 - ramp(crater, 0.0, 0.42);
+    let rim = ramp(crater, 0.38, 0.5) * (1.0 - ramp(crater, 0.5, 0.68));
+    let grit = dither(p, seed + 2) * 0.08;
+    let shade = (0.62 + 0.55 * n + 0.25 * rim - 0.35 * bowl + grit).max(0.2);
+    Texel::dielectric(base * shade, 0.9 - 0.1 * rim)
+        .with_height((0.5 + 0.35 * n + 0.3 * rim - 0.45 * bowl).clamp(0.0, 1.0))
+        .with_ao(1.0 - 0.35 * bowl)
 }

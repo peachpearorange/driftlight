@@ -12,6 +12,7 @@ pub mod industry;
 pub mod life;
 pub mod missions;
 pub mod names;
+pub mod salvage;
 pub mod nav;
 pub mod shipyard;
 pub mod spawn;

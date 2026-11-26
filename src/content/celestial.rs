@@ -84,7 +84,7 @@ pub fn planet(p: &Planet) -> Model {
     let seed = p.seed;
     let relief = if p.kind == PlanetKind::Gas { 0.0 } else { 0.035 };
     let body = Shape::sphere(PLANET_POINTS, 1.0).displace(move |n| (fbm3(n * 2.2, 5, seed) - 0.5).max(-0.02) * relief);
-    let m = Model::new().with(part(body, material(p.kind)).field(surface(p.kind, seed)).uv(1200.0 / p.radius.max(1.0) * 20.0));
+    let m = Model::new().with(part(body, material(p.kind)).field(surface(p.kind, seed)).uv(1200.0 / p.radius.max(1.0) * 20.0).smooth());
     if !p.ring {
         return m;
     }
@@ -107,7 +107,7 @@ pub fn planet(p: &Planet) -> Model {
 
 pub fn star(s: &Star) -> Model {
     let c = s.color;
-    Model::new().with(part(Shape::sphere(600, 1.0), Mat::Star).uv(0.25 * s.radius / 100.0).field(move |p: Vec3| {
+    Model::new().with(part(Shape::sphere(600, 1.0), Mat::Star).smooth().uv(0.25 * s.radius / 100.0).field(move |p: Vec3| {
         let k = 0.8 + 0.4 * fbm3(p.normalize() * 6.0, 3, 5);
         (c * c * k).extend(0.0)
     }))

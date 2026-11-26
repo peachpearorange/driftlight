@@ -4,7 +4,7 @@
 //! Brains are small state machines stored *in* the ship value, so an NPC's
 //! entire mental state is visible, serialisable data.
 
-use super::combat::{hostile, BOLT_SPEED};
+use super::combat::hostile;
 use super::data::*;
 use super::economy::{ask, bid, held, stock};
 use super::events::{self, Event};
@@ -79,11 +79,18 @@ pub fn travel(w: &World, s: &Ship, dest_sys: SysId, dest: Vec3, stop: f32, threa
     }
 }
 
+/// Muzzle speed of the main guns, for leading targets.
+fn gun_speed(s: &Ship) -> f32 {
+    s.mounts.iter().map(|m| m.kind.stats()).find(|w| !w.guided).map_or(1200.0, |w| w.speed)
+}
+
 /// Dogfight: lead the target, keep some distance, shoot when lined up.
+/// Flux discipline, Starsector-style: shields up in the knife fight, hold
+/// fire near the cap, back off and vent when the enemy is far.
 pub fn attack(s: &Ship, enemy: &Ship) -> Controls {
     let to = enemy.body.pos - s.body.pos;
     let dist = to.length();
-    let t = dist / BOLT_SPEED;
+    let t = dist / gun_speed(s);
     let aim = enemy.body.pos + (enemy.body.vel - s.body.vel) * t;
     let lined = facing(&s.body, aim);
     let thrust_z = if dist > 450.0 { -1.0 } else if dist < 150.0 { 0.6 } else { -0.3 };
@@ -91,8 +98,11 @@ pub fn attack(s: &Ship, enemy: &Ship) -> Controls {
     Controls {
         thrust: Vec3::new(strafe, 0.0, thrust_z),
         turn: face(&s.body, aim - s.body.pos),
-        fire: lined > 0.985 && dist < 1_150.0,
+        fire: lined > 0.985 && dist < 1_150.0 && s.flux_frac() < 0.85,
+        fire2: lined > 0.9 && dist < 2_200.0 && enemy.hull < enemy.stats().hull * 0.8 + (s.id % 3) as f32,
         boost: dist > 1_200.0,
+        shield: dist < 1_800.0 && s.flux_frac() < 0.92,
+        vent: s.flux_frac() > 0.7 && (dist > 1_400.0 || enemy.overload > 0.0),
         ..Controls::default()
     }
 }
@@ -100,7 +110,7 @@ pub fn attack(s: &Ship, enemy: &Ship) -> Controls {
 pub fn flee(s: &Ship, from: Vec3) -> Controls {
     let away = (s.body.pos - from).normalize_or_zero();
     let jink = Vec3::new((s.id as f32 * 1.7).sin(), 0.3, 0.0) * 0.4;
-    Controls { thrust: Vec3::NEG_Z, turn: face(&s.body, away + jink), boost: true, ..Controls::default() }
+    Controls { thrust: Vec3::NEG_Z, turn: face(&s.body, away + jink), boost: true, shield: true, ..Controls::default() }
 }
 
 fn nearest_hostile<'a>(w: &'a World, s: &Ship, range: f32) -> Option<&'a Ship> {
@@ -301,7 +311,12 @@ pub fn decide(w: &World, s: &Ship) -> Decision {
 pub fn think(w: World, _dt: f32) -> World {
     let decisions: Vec<(Id, Decision)> = w.ships.values().filter(|s| !s.is_player()).map(|s| (s.id, decide(&w, s))).collect();
     decisions.into_iter().fold(w, |w, (id, d)| {
-        let w = w.with_ship(id, |s| Ship { controls: d.controls, brain: d.brain, target: d.target, ..s });
+        // Out of a fight, everyone vents what they're carrying.
+        let w = w.with_ship(id, |s| {
+            let calm = !d.controls.shield && !d.controls.fire;
+            let controls = Controls { vent: d.controls.vent || (calm && s.flux_frac() > 0.25), ..d.controls };
+            Ship { controls, brain: d.brain, target: d.target, ..s }
+        });
         events::apply_all(w, d.events)
     })
 }

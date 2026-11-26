@@ -1,7 +1,8 @@
 //! A tiny language for pixel textures.
 //!
-//! A material's surface is a pure function `pixel -> Texel`, evaluated once
-//! per pixel of a small tile (32×32) at startup. A texel carries *all* PBR
+//! A material's surface is a pure function `point -> Texel`, authored on a
+//! 32×32 design grid and evaluated at `RES`×`RES` (4× finer) at startup, so
+//! patterns stay legible as "pixel" designs but render with high fidelity. A texel carries *all* PBR
 //! channels together, so patterns stay coherent: a rust spot is browner,
 //! rougher and less metallic in one place, because one expression said so.
 //!
@@ -11,6 +12,8 @@ use crate::rng::hash01;
 use glam::{Vec2, Vec3};
 
 pub const TILE: u32 = 32;
+/// Baked resolution of one tile.
+pub const RES: u32 = 128;
 const T: f32 = TILE as f32;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,11 +26,13 @@ pub struct Texel {
     pub emit: f32,
     /// Baked cavity / ambient occlusion.
     pub ao: f32,
+    /// Relief for bump mapping in [0,1]; NaN = derive from `ao`.
+    pub height: f32,
 }
 
 impl Texel {
     pub fn new(albedo: Vec3, rough: f32, metal: f32) -> Texel {
-        Texel { albedo, rough, metal, emit: 0.0, ao: 1.0 }
+        Texel { albedo, rough, metal, emit: 0.0, ao: 1.0, height: f32::NAN }
     }
     pub fn dielectric(albedo: Vec3, rough: f32) -> Texel {
         Texel::new(albedo, rough, 0.0)
@@ -40,6 +45,9 @@ impl Texel {
     }
     pub fn with_emit(self, emit: f32) -> Texel { Texel { emit, ..self } }
     pub fn with_ao(self, ao: f32) -> Texel { Texel { ao, ..self } }
+    pub fn with_height(self, height: f32) -> Texel { Texel { height, ..self } }
+    /// The relief this texel bakes to.
+    pub fn relief(&self) -> f32 { if self.height.is_nan() { self.ao } else { self.height } }
     pub fn shade(self, k: f32) -> Texel { Texel { albedo: self.albedo * k, ..self } }
     pub fn rougher(self, d: f32) -> Texel { Texel { rough: (self.rough + d).clamp(0.02, 1.0), ..self } }
 
@@ -53,6 +61,7 @@ impl Texel {
             metal: l(self.metal, b.metal),
             emit: l(self.emit, b.emit),
             ao: l(self.ao, b.ao),
+            height: l(self.relief(), b.relief()),
         }
     }
 
@@ -72,9 +81,16 @@ pub fn steps(x: f32, n: f32) -> f32 {
     (x * n).floor() / n
 }
 
-/// Per-pixel white noise.
+/// Per-texel white noise (at baked resolution).
 pub fn dither(p: Vec2, seed: u64) -> f32 {
-    hash01(seed, p.x as i64, p.y as i64, 7)
+    let q = (p * (RES / TILE) as f32).floor();
+    hash01(seed, q.x as i64, q.y as i64, 7)
+}
+
+/// Smooth ramp: 0 below `a`, 1 above `b`.
+pub fn ramp(x: f32, a: f32, b: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 fn wrap(i: i64, n: i64) -> i64 {
@@ -140,7 +156,7 @@ pub fn panels(p: Vec2, cols: u32, rows: u32, seed: u64) -> Panel {
     let px = Vec2::new((p.x + shift).rem_euclid(T), p.y);
     let cell = (px / size).floor();
     let local = px - cell * size;
-    let edge = local.min(size - local - Vec2::ONE).min_element();
+    let edge = local.min(size - local).min_element();
     Panel { id: hash01(seed, cell.x as i64, cell.y as i64, 9), edge, local, size }
 }
 

@@ -73,12 +73,14 @@ fn shooting_a_pirate_to_death_pays_a_bounty() {
     let me = w.player_ship().unwrap().clone();
     let (id, w) = w.fresh_id();
     let target_pos = me.body.pos + me.body.forward() * 200.0;
-    let pirate = Ship { brain: Brain::Pirate { lurk: target_pos, until: f64::MAX }, hull: 5.0, shield: 0.0, ..gen::new_ship(id, "Test Mark", ShipClass::Wren, DRIFT, me.system, Body::at(target_pos, Quat::IDENTITY), Brain::Player) };
+    // Nearly flux-capped: the first hit on its shields overloads it.
+    let cap = ShipClass::Wren.stats().flux_cap;
+    let pirate = Ship { brain: Brain::Pirate { lurk: target_pos, until: f64::MAX }, hull: 5.0, flux: cap - 1.0, ..gen::new_ship(id, "Test Mark", ShipClass::Wren, DRIFT, me.system, Body::at(target_pos, Quat::IDENTITY), Brain::Player) };
     let w = World { ships: w.ships.update(id, pirate), ..w };
     let credits = w.player.credits;
     let w = w.with_ship(pid, |s| Ship { controls: Controls { fire: true, ..Default::default() }, ..s });
     let w = step::step(w, 1.0 / 30.0);
-    let w = tick(w, 0.5);
+    let w = tick(w, 1.0);
     assert!(!w.ships.contains_key(&id), "pirate survived");
     assert!(w.player.credits > credits, "no bounty");
     assert_eq!(w.player.kills, 1);
@@ -108,8 +110,8 @@ fn hiring_crew_improves_the_ship() {
     let me = w.player_ship().unwrap();
     let eff = driftlight::sim::flight::effective_stats(&w, me);
     let base = me.stats();
-    assert!(eff.speed >= base.speed && eff.damage >= base.damage && eff.mining >= base.mining);
-    assert!(eff.speed > base.speed || eff.damage > base.damage || eff.mining > base.mining || eff.shield_regen > base.shield_regen);
+    assert!(eff.speed >= base.speed && eff.gunnery >= base.gunnery && eff.mining >= base.mining);
+    assert!(eff.speed > base.speed || eff.gunnery > base.gunnery || eff.mining > base.mining || eff.flux_diss > base.flux_diss);
 }
 
 #[test]
@@ -128,10 +130,61 @@ fn facilities_earn_money() {
 fn death_respawns_at_home_in_a_wren() {
     let w = update(gen::new_world(19), Msg::Undock);
     let pid = w.player.ship;
-    let w = w.with_ship(pid, |s| Ship { class: ShipClass::Warden, hull: 1.0, shield: 0.0, ..s });
-    let w = driftlight::sim::combat::damage(w, driftlight::sim::events::Victim::Ship(pid), 50.0, 9999, Vec3::ZERO);
+    let w = w.with_ship(pid, |s| Ship { class: ShipClass::Warden, hull: 1.0, shield_up: false, ..s });
+    let w = driftlight::sim::combat::damage(w, driftlight::sim::events::Victim::Ship(pid), 50.0, driftlight::sim::data::DamageType::Energy, 9999, Vec3::ZERO);
     assert!(matches!(w.view.mode, Mode::Dead { .. }));
     let w = tick(w, 6.0);
     assert!(matches!(w.view.mode, Mode::Docked { .. }));
     assert_eq!(w.player_ship().unwrap().class, ShipClass::Wren);
+}
+
+#[test]
+fn shields_turn_damage_into_flux_until_overload() {
+    use driftlight::sim::combat::damage;
+    use driftlight::sim::data::DamageType;
+    use driftlight::sim::events::Victim;
+    let w = update(gen::new_world(21), Msg::Undock);
+    let pid = w.player.ship;
+    let w = w.with_ship(pid, |s| Ship { shield_up: true, ..s });
+    let hull = w.player_ship().unwrap().hull;
+    let w = damage(w, Victim::Ship(pid), 20.0, DamageType::Kinetic, 9999, Vec3::ZERO);
+    let me = w.player_ship().unwrap();
+    assert_eq!(me.hull, hull, "shields should take it");
+    assert!(me.flux > 20.0, "kinetic is hard on shields: {}", me.flux);
+    // Keep hammering: overload drops shields and the hull starts to suffer.
+    let w = (0..40).fold(w, |w, _| damage(w, Victim::Ship(pid), 20.0, DamageType::Kinetic, 9999, Vec3::ZERO));
+    let me = w.player_ship().unwrap();
+    assert!(me.overload > 0.0 && !me.shielded());
+    assert!(me.hull < hull);
+}
+
+#[test]
+fn outfitting_swaps_weapons_for_credits() {
+    let w = gen::new_world(22);
+    let station = match w.view.mode { Mode::Docked { station, .. } => station, _ => panic!() };
+    // Find a rack that sells something other than what we carry.
+    let w = World { stations: w.stations.update(station, Station { kind: StationKind::Shipyard, ..w.stations[&station].clone() }), ..w };
+    let w = w.credit(50_000);
+    let before = w.player.credits;
+    let w = update(w, Msg::Fit(0, WeaponKind::Railgun));
+    let me = w.player_ship().unwrap();
+    assert_eq!(me.mounts[0].kind, WeaponKind::Railgun);
+    assert_eq!(w.player.credits, before - WeaponKind::Railgun.stats().price + WeaponKind::PulseLaser.stats().price / 2);
+    let w = update(w, Msg::Strip(0));
+    assert!(w.player_ship().unwrap().mounts.is_empty());
+}
+
+#[test]
+fn wrecks_leave_pods_that_can_be_scooped() {
+    let w = update(gen::new_world(23), Msg::Undock);
+    let me = w.player_ship().unwrap().clone();
+    let (id, w) = w.fresh_id();
+    let mut victim = gen::new_ship(id, "Loot Piñata", ShipClass::Mule, COMBINE, me.system, Body::at(me.body.pos + Vec3::new(0.0, 0.0, 30.0), Quat::IDENTITY), Brain::Player);
+    victim.cargo = victim.cargo.update(Commodity::Food, 40);
+    let w = World { ships: w.ships.update(id, Ship { brain: Brain::Trader(TradeStage::Pick), ..victim }), ..w };
+    let w = driftlight::sim::combat::damage(w, driftlight::sim::events::Victim::Ship(id), 99_999.0, driftlight::sim::data::DamageType::Explosive, 4242, Vec3::ZERO);
+    assert!(!w.pods.is_empty(), "no pod dropped");
+    let held_before = cargo_total(&w.player_ship().unwrap().cargo);
+    let w = tick(w, 0.5);
+    assert!(cargo_total(&w.player_ship().unwrap().cargo) > held_before, "nothing scooped");
 }

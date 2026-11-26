@@ -12,6 +12,8 @@ pub struct Hull {
     pub verts: Vec<Vec3>,
     /// Counter-clockwise when seen from outside.
     pub tris: Vec<[u32; 3]>,
+    /// For each vertex, its index in the input point list.
+    pub src: Vec<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -54,14 +56,16 @@ pub fn convex_hull(input: &[Vec3]) -> Option<Hull> {
 
     // Dedupe on a fine grid so coincident points don't create slivers.
     let mut seen = HashSet::new();
-    let pts: Vec<Vec3> = input
+    let (pts, origin): (Vec<Vec3>, Vec<u32>) = input
         .iter()
         .copied()
-        .filter(|p| {
+        .enumerate()
+        .filter(|(_, p)| {
             let k = ((*p - lo) / (eps * 4.0)).round();
             seen.insert((k.x as i64, k.y as i64, k.z as i64))
         })
-        .collect();
+        .map(|(i, p)| (p, i as u32))
+        .unzip();
     if pts.len() < 4 {
         return None;
     }
@@ -104,6 +108,7 @@ pub fn convex_hull(input: &[Vec3]) -> Option<Hull> {
     // Compact to the vertices actually used.
     let mut remap = vec![u32::MAX; pts.len()];
     let mut verts = Vec::new();
+    let mut src = Vec::new();
     let tris = faces
         .iter()
         .filter(|f| f.n != Vec3::ZERO)
@@ -112,12 +117,13 @@ pub fn convex_hull(input: &[Vec3]) -> Option<Hull> {
                 if remap[i] == u32::MAX {
                     remap[i] = verts.len() as u32;
                     verts.push(pts[i]);
+                    src.push(origin[i]);
                 }
                 remap[i]
             })
         })
         .collect();
-    Some(Hull { verts, tris })
+    Some(Hull { verts, tris, src })
 }
 
 #[cfg(test)]

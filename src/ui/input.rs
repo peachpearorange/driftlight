@@ -42,6 +42,7 @@ pub fn key_msg(mode: Mode, k: KeyCode) -> Option<Msg> {
         G => Msg::ToggleAutopilot,
         C if flying => Msg::ToggleCruise,
         H | F1 => Msg::ToggleHelp,
+        Z if flying => Msg::ToggleShields,
         V => Msg::ToggleMouseSteer,
         K => Msg::Showroom(0),
         P => Msg::PixelScale,
@@ -52,6 +53,7 @@ pub fn key_msg(mode: Mode, k: KeyCode) -> Option<Msg> {
         Key3 if !flying => Msg::Tab(crate::sim::world::Tab::Missions),
         Key4 if !flying => Msg::Tab(crate::sim::world::Tab::Crew),
         Key5 if !flying => Msg::Tab(crate::sim::world::Tab::Industry),
+        Key6 if !flying => Msg::Tab(crate::sim::world::Tab::Outfit),
         _ => return None,
     })
 }
@@ -97,16 +99,21 @@ pub fn pilot(w: World, input: &Input) -> World {
     let w = if manual && w.view.autopilot { w.with_view(|v| View { autopilot: false, ..v }) } else { w };
     let fire = input.buttons[0] && !input.over_ui;
     let mine = input.buttons[1] && !input.over_ui;
+    let fire2 = (input.buttons[2] && !input.over_ui) || input.down(R);
+    let (shield, vent) = (w.view.shields, input.down(X));
     if w.view.autopilot {
         let pid = me.id;
-        return w.with_ship(pid, |s| Ship { controls: Controls { fire, mine, ..s.controls }, ..s });
+        return w.with_ship(pid, |s| Ship { controls: Controls { fire, fire2, mine, shield, vent, ..s.controls }, ..s });
     }
     let cruise = w.view.cruise;
     let controls = Controls {
         thrust: if cruise { Vec3::new(thrust.x, thrust.y, -1.0) } else { thrust },
         turn,
         fire,
+        fire2,
         mine,
+        shield,
+        vent,
         boost: input.down(LeftShift) || input.down(RightShift),
         cruise,
     };

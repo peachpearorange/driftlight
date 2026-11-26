@@ -97,29 +97,40 @@ impl FactionId {
 
 // ---- ships ------------------------------------------------------------------
 
+/// Procedural hull variants per (class, faction).
+pub const HULL_VARIANTS: u8 = 3;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ShipClass {
     Wren,
     Kestrel,
+    Lancer,
     Mule,
+    Atlas,
     Prospector,
     Warden,
     Sovereign,
 }
 
+/// Hull performance. Shields follow Starsector: raising them turns incoming
+/// damage into *flux* (`shield_eff` flux per point of damage); weapons add
+/// flux too; the hull sheds `flux_diss` per second. Max out and you overload.
 #[derive(Clone, Copy, Debug)]
 pub struct ClassStats {
     pub name: &'static str,
     pub blurb: &'static str,
     pub hull: f32,
-    pub shield: f32,
-    pub shield_regen: f32,
+    pub flux_cap: f32,
+    pub flux_diss: f32,
+    pub shield_eff: f32,
     pub speed: f32,
     pub accel: f32,
     pub turn: f32,
     pub cargo: u32,
-    pub guns: u32,
-    pub damage: f32,
+    /// Weapon mounts.
+    pub slots: u32,
+    /// Damage multiplier (gunnery crew raise it).
+    pub gunnery: f32,
     pub mining: f32,
     pub price: i64,
     pub crew: u32,
@@ -129,20 +140,125 @@ pub struct ClassStats {
 }
 
 impl ShipClass {
-    pub const ALL: [ShipClass; 6] = [ShipClass::Wren, ShipClass::Kestrel, ShipClass::Mule, ShipClass::Prospector, ShipClass::Warden, ShipClass::Sovereign];
+    pub const ALL: [ShipClass; 8] =
+        [ShipClass::Wren, ShipClass::Kestrel, ShipClass::Lancer, ShipClass::Mule, ShipClass::Atlas, ShipClass::Prospector, ShipClass::Warden, ShipClass::Sovereign];
 
     pub fn stats(self) -> ClassStats {
-        let s = |name, blurb, hull, shield, shield_regen, speed, accel, turn, cargo, guns, damage, mining, price, crew, rep_req, radius| ClassStats {
-            name, blurb, hull, shield, shield_regen, speed, accel, turn, cargo, guns, damage, mining, price, crew, rep_req, radius,
+        #[rustfmt::skip]
+        let s = |name, blurb, hull, flux_cap, flux_diss, shield_eff, speed, accel, turn, cargo, slots, mining, price, crew, rep_req, radius| ClassStats {
+            name, blurb, hull, flux_cap, flux_diss, shield_eff, speed, accel, turn, cargo, slots, gunnery: 1.0, mining, price, crew, rep_req, radius,
+        };
+        #[rustfmt::skip]
+        let st = match self {
+            ShipClass::Wren => s("Wren", "Nimble courier. Everyone starts somewhere.", 110.0, 180.0, 22.0, 0.9, 95.0, 70.0, 1.8, 20, 1, 1.0, 9_000, 1, -100.0, 5.0),
+            ShipClass::Kestrel => s("Kestrel", "Interceptor. Two mounts, no patience.", 150.0, 260.0, 38.0, 0.7, 150.0, 130.0, 2.5, 8, 2, 0.5, 34_000, 1, 0.0, 6.0),
+            ShipClass::Lancer => s("Lancer", "Missile frigate. Hits like a freight train, once.", 200.0, 300.0, 34.0, 0.8, 120.0, 95.0, 2.0, 12, 3, 0.4, 58_000, 2, 10.0, 7.5),
+            ShipClass::Mule => s("Mule", "Slab-sided hauler with a cavernous hold.", 340.0, 240.0, 26.0, 1.0, 72.0, 32.0, 0.8, 120, 1, 0.6, 46_000, 2, 0.0, 11.0),
+            ShipClass::Atlas => s("Atlas", "Bulk freighter. A warehouse with engines.", 620.0, 320.0, 30.0, 1.0, 58.0, 22.0, 0.55, 300, 2, 0.5, 145_000, 3, 15.0, 18.0),
+            ShipClass::Prospector => s("Prospector", "Rock-cracker. Heavy beam, armoured nose.", 260.0, 220.0, 26.0, 0.9, 78.0, 42.0, 1.0, 80, 1, 3.0, 42_000, 2, 0.0, 9.0),
+            ShipClass::Warden => s("Warden", "Gunship of the line. Four mounts.", 520.0, 700.0, 70.0, 0.6, 105.0, 75.0, 1.3, 30, 4, 0.6, 125_000, 3, 20.0, 12.0),
+            ShipClass::Sovereign => s("Sovereign", "A corvette. A statement. A home.", 1400.0, 1600.0, 140.0, 0.5, 88.0, 46.0, 0.75, 160, 6, 2.0, 420_000, 5, 45.0, 22.0),
+        };
+        st
+    }
+
+    /// What this class carries out of the yard.
+    pub fn loadout(self, f: FactionId) -> Vec<WeaponKind> {
+        use WeaponKind::*;
+        let favourite = match f {
+            NAVY => Railgun,
+            DRIFT | PROSPECTORS => Autocannon,
+            _ => PulseLaser,
         };
         match self {
-            ShipClass::Wren => s("Wren", "Nimble courier. Everyone starts somewhere.", 90.0, 50.0, 4.0, 95.0, 70.0, 1.8, 20, 1, 7.0, 1.0, 9_000, 1, -100.0, 5.0),
-            ShipClass::Kestrel => s("Kestrel", "Interceptor. Twin cannons, no patience.", 130.0, 130.0, 9.0, 150.0, 130.0, 2.5, 8, 2, 9.0, 0.5, 34_000, 1, 0.0, 6.0),
-            ShipClass::Mule => s("Mule", "Slab-sided hauler with a cavernous hold.", 320.0, 110.0, 6.0, 72.0, 32.0, 0.8, 120, 1, 7.0, 0.6, 46_000, 2, 0.0, 11.0),
-            ShipClass::Prospector => s("Prospector", "Rock-cracker. Heavy beam, armoured nose.", 240.0, 90.0, 6.0, 78.0, 42.0, 1.0, 80, 1, 7.0, 3.0, 42_000, 2, 0.0, 9.0),
-            ShipClass::Warden => s("Warden", "Gunship of the line. Four cannons.", 480.0, 320.0, 16.0, 105.0, 75.0, 1.3, 30, 4, 10.0, 0.6, 125_000, 3, 20.0, 12.0),
-            ShipClass::Sovereign => s("Sovereign", "A corvette. A statement. A home.", 1300.0, 850.0, 30.0, 88.0, 46.0, 0.75, 160, 6, 12.0, 2.0, 420_000, 5, 45.0, 22.0),
+            ShipClass::Wren | ShipClass::Mule | ShipClass::Prospector => vec![PulseLaser],
+            ShipClass::Kestrel => vec![favourite, Autocannon],
+            ShipClass::Lancer => vec![Missiles, Missiles, PulseLaser],
+            ShipClass::Atlas => vec![PulseLaser, PulseLaser],
+            ShipClass::Warden => vec![favourite, Autocannon, PulseLaser, Missiles],
+            ShipClass::Sovereign => vec![Railgun, favourite, PulseLaser, PulseLaser, Missiles, Missiles],
         }
+    }
+}
+
+// ---- weapons -----------------------------------------------------------------
+
+/// Damage types trade shield damage against hull damage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DamageType {
+    /// Slugs: brutal on shields, glance off plating.
+    Kinetic,
+    /// Even-handed.
+    Energy,
+    /// Warheads: splash on shields, gut hulls.
+    Explosive,
+}
+
+impl DamageType {
+    pub fn vs_shield(self) -> f32 {
+        match self {
+            DamageType::Kinetic => 1.6,
+            DamageType::Energy => 1.0,
+            DamageType::Explosive => 0.5,
+        }
+    }
+    pub fn vs_hull(self) -> f32 {
+        match self {
+            DamageType::Kinetic => 0.6,
+            DamageType::Energy => 1.0,
+            DamageType::Explosive => 1.7,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            DamageType::Kinetic => "KIN",
+            DamageType::Energy => "EN",
+            DamageType::Explosive => "HE",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WeaponKind {
+    PulseLaser,
+    Autocannon,
+    Railgun,
+    Missiles,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct WeaponStats {
+    pub name: &'static str,
+    pub blurb: &'static str,
+    pub dtype: DamageType,
+    pub damage: f32,
+    pub cooldown: f32,
+    pub speed: f32,
+    pub ttl: f32,
+    /// Flux generated per shot.
+    pub flux: f32,
+    /// Random aim error in radians.
+    pub spread: f32,
+    /// Guided and fired with the secondary trigger; eats Munitions.
+    pub guided: bool,
+    pub price: i64,
+}
+
+impl WeaponKind {
+    pub const ALL: [WeaponKind; 4] = [WeaponKind::PulseLaser, WeaponKind::Autocannon, WeaponKind::Railgun, WeaponKind::Missiles];
+
+    pub fn stats(self) -> WeaponStats {
+        use DamageType::*;
+        #[rustfmt::skip]
+        let s = |name, blurb, dtype, damage, cooldown, speed, ttl, flux, spread, guided, price| WeaponStats { name, blurb, dtype, damage, cooldown, speed, ttl, flux, spread, guided, price };
+        #[rustfmt::skip]
+        let st = match self {
+            WeaponKind::PulseLaser => s("Pulse Laser", "Reliable all-rounder.", Energy, 8.0, 0.2, 1400.0, 1.0, 7.0, 0.004, false, 4_000),
+            WeaponKind::Autocannon => s("Autocannon", "Hosepipe of slugs. Strips shields.", Kinetic, 4.0, 0.08, 1150.0, 1.0, 3.0, 0.02, false, 5_500),
+            WeaponKind::Railgun => s("Railgun", "Slow, hard, far. Shield breaker.", Kinetic, 34.0, 1.0, 2600.0, 0.9, 26.0, 0.0, false, 14_000),
+            WeaponKind::Missiles => s("Hornet Rack", "Guided warheads. One Munitions per 4.", Explosive, 48.0, 1.6, 420.0, 6.0, 0.0, 0.05, true, 9_000),
+        };
+        st
     }
 }
 
@@ -218,12 +334,24 @@ impl StationKind {
         }
     }
 
+    /// Weapons on the outfitting rack.
+    pub fn sells_weapons(self) -> &'static [WeaponKind] {
+        match self {
+            StationKind::Shipyard | StationKind::Foundry => &WeaponKind::ALL,
+            StationKind::Hub => &[WeaponKind::PulseLaser, WeaponKind::Autocannon],
+            StationKind::Den => &[WeaponKind::Autocannon, WeaponKind::Missiles],
+            StationKind::Outpost => &[WeaponKind::PulseLaser],
+            _ => &[],
+        }
+    }
+
     pub fn sells_ships(self) -> &'static [ShipClass] {
         match self {
             StationKind::Shipyard => &ShipClass::ALL,
             StationKind::Hub => &[ShipClass::Wren, ShipClass::Mule],
             StationKind::Outpost => &[ShipClass::Wren, ShipClass::Prospector],
-            StationKind::Den => &[ShipClass::Kestrel],
+            StationKind::Den => &[ShipClass::Kestrel, ShipClass::Lancer],
+            StationKind::Foundry => &[ShipClass::Lancer, ShipClass::Atlas],
             _ => &[],
         }
     }

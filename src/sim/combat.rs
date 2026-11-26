@@ -5,62 +5,107 @@ use super::events::{self, fx, Event, Victim};
 use super::flight::effective_stats;
 use super::world::*;
 use crate::fp::{update, Pipe};
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use im::Vector;
 
-pub const BOLT_SPEED: f32 = 1100.0;
-pub const BOLT_TTL: f32 = 1.1;
 pub const MINE_RANGE: f32 = 320.0;
+/// Overload duration, seconds.
+pub const OVERLOAD: f32 = 4.0;
+/// Missiles per unit of Munitions.
+pub const SALVO_PER_MUNITION: u32 = 4;
 
-/// Gun muzzle offsets in ship-local space, spread across the hull.
-fn muzzles(s: &Ship) -> Vec<Vec3> {
-    let st = s.stats();
-    let n = st.guns as usize;
-    (0..n)
-        .map(|i| {
-            let x = if n == 1 { 0.0 } else { (i as f32 / (n - 1) as f32 - 0.5) * st.radius * 1.3 };
-            Vec3::new(x, -0.2 * st.radius, -st.radius * 0.9)
-        })
-        .collect()
+/// Muzzle of mount `i` of `n`, in ship-local space, spread across the hull.
+fn muzzle(st: &ClassStats, i: usize, n: usize) -> Vec3 {
+    let x = if n == 1 { 0.0 } else { (i as f32 / (n - 1) as f32 - 0.5) * st.radius * 1.3 };
+    Vec3::new(x, -0.2 * st.radius, -st.radius * 0.9)
 }
 
-pub fn bolt_color(f: FactionId) -> Vec3 {
-    match f {
-        DRIFT => Vec3::new(1.0, 0.25, 0.2),
-        NAVY => Vec3::new(0.4, 0.7, 1.0),
-        INDEPENDENT => Vec3::new(0.5, 1.0, 0.6),
-        _ => Vec3::new(1.0, 0.85, 0.35),
+pub fn bolt_color(f: FactionId, k: WeaponKind) -> Vec3 {
+    match k {
+        WeaponKind::Autocannon => Vec3::new(1.0, 0.8, 0.45),
+        WeaponKind::Railgun => Vec3::new(0.75, 0.85, 1.0),
+        WeaponKind::Missiles => Vec3::new(1.0, 0.5, 0.25),
+        WeaponKind::PulseLaser => match f {
+            DRIFT => Vec3::new(1.0, 0.25, 0.2),
+            NAVY => Vec3::new(0.4, 0.7, 1.0),
+            INDEPENDENT => Vec3::new(0.5, 1.0, 0.6),
+            _ => Vec3::new(1.0, 0.85, 0.35),
+        },
     }
 }
 
-/// Ships with a trigger held and a cool gun emit bolts.
+/// One trigger pull, decided purely: which mounts fire and what they emit.
+struct Volley {
+    ship: Id,
+    shots: Vec<Projectile>,
+    fired: Vec<usize>,
+    flux: f32,
+    munitions: u32,
+}
+
+fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
+    let docked = !matches!(w.view.mode, Mode::Flight | Mode::Map) && s.is_player();
+    if docked || s.controls.cruise || s.overload > 0.0 || s.venting || !(s.controls.fire || s.controls.fire2) {
+        return None;
+    }
+    let st = effective_stats(w, s);
+    let n = s.mounts.len();
+    let mut flux = s.flux;
+    let mut ammo = if s.is_player() { s.cargo.get(&Commodity::Munitions).copied().unwrap_or(0) * SALVO_PER_MUNITION } else { u32::MAX };
+    let mut v = Volley { ship: s.id, shots: vec![], fired: vec![], flux: 0.0, munitions: 0 };
+    for (i, m) in s.mounts.iter().enumerate() {
+        let ws = m.kind.stats();
+        let trigger = if ws.guided { s.controls.fire2 } else { s.controls.fire };
+        if !trigger || m.cooldown > 0.0 || flux + ws.flux > st.flux_cap || (ws.guided && ammo == 0) {
+            continue;
+        }
+        flux += ws.flux;
+        if ws.guided {
+            ammo -= 1;
+            v.munitions += 1;
+        }
+        let aim = Quat::from_euler(glam::EulerRot::YXZ, g.range(-1.0, 1.0) * ws.spread, g.range(-1.0, 1.0) * ws.spread, 0.0);
+        let dir = s.body.rot * aim * Vec3::NEG_Z;
+        let launch = if ws.guided { dir * ws.speed * 0.4 + s.body.up() * 30.0 } else { dir * ws.speed };
+        v.shots.push(Projectile {
+            system: s.system,
+            pos: s.body.pos + s.body.rot * muzzle(&st, i, n),
+            vel: s.body.vel + launch,
+            ttl: ws.ttl,
+            damage: ws.damage * st.gunnery,
+            dtype: ws.dtype,
+            owner: s.id,
+            color: if s.is_player() && m.kind == WeaponKind::PulseLaser { Vec3::new(0.4, 1.0, 0.9) } else { bolt_color(s.faction, m.kind) },
+            seek: if ws.guided { s.target } else { None },
+        });
+        v.fired.push(i);
+    }
+    v.flux = flux - s.flux;
+    (!v.fired.is_empty()).then_some(v)
+}
+
+/// Ships with a trigger held and cool mounts emit shots.
 pub fn fire(w: World, _dt: f32) -> World {
-    let docked = !matches!(w.view.mode, Mode::Flight | Mode::Map);
-    let volleys: Vec<(Id, Vec<Projectile>)> = w
-        .ships
-        .values()
-        .filter(|s| s.controls.fire && s.cooldown <= 0.0 && !(docked && s.is_player()) && !s.controls.cruise)
-        .map(|s| {
-            let st = effective_stats(&w, s);
-            let bolts = muzzles(s)
-                .into_iter()
-                .map(|m| Projectile {
-                    system: s.system,
-                    pos: s.body.pos + s.body.rot * m,
-                    vel: s.body.vel + s.body.forward() * BOLT_SPEED,
-                    ttl: BOLT_TTL,
-                    damage: st.damage,
-                    owner: s.id,
-                    color: if s.is_player() { Vec3::new(0.4, 1.0, 0.9) } else { bolt_color(s.faction) },
-                })
-                .collect();
-            (s.id, bolts)
-        })
-        .collect();
-    volleys.into_iter().fold(w, |w, (id, bolts)| {
-        let mut ps = w.projectiles.clone();
-        ps.extend(bolts);
-        World { projectiles: ps, ..w }.with_ship(id, |s| Ship { cooldown: 0.2, ..s })
+    let shooters: Vec<Id> = w.ships.values().filter(|s| s.controls.fire || s.controls.fire2).map(|s| s.id).collect();
+    shooters.into_iter().fold(w, |w, id| {
+        let (seed, w) = w.roll(|g| g.u64());
+        match w.ships.get(&id).and_then(|s| volley(&w, s, &mut crate::rng::Gen::seeded(seed))) {
+            Some(v) => apply_volley(w, v),
+            None => w,
+        }
+    })
+}
+
+fn apply_volley(w: World, v: Volley) -> World {
+    let mut ps = w.projectiles.clone();
+    ps.extend(v.shots);
+    let fired = v.fired;
+    let w = World { projectiles: ps, ..w };
+    w.with_ship(v.ship, |s| Ship {
+        flux: s.flux + v.flux,
+        mounts: s.mounts.iter().enumerate().map(|(i, m)| if fired.contains(&i) { Mount { cooldown: m.kind.stats().cooldown, ..*m } } else { *m }).collect(),
+        cargo: if v.munitions > 0 && s.is_player() { super::economy::add_cargo(s.cargo, Commodity::Munitions, -((v.munitions as f32 / SALVO_PER_MUNITION as f32).ceil() as i64)) } else { s.cargo },
+        ..s
     })
 }
 
@@ -71,23 +116,45 @@ fn swept_hit(a: Vec3, b: Vec3, c: Vec3, r: f32) -> bool {
     (a + ab * t).distance_squared(c) <= r * r
 }
 
+/// Guided munitions turn toward their mark and keep accelerating.
+fn guide(w: &World, p: &Projectile, dt: f32) -> Vec3 {
+    let Some(t) = p.seek.and_then(|id| w.ships.get(&id)).filter(|t| t.system == p.system) else { return p.vel };
+    let speed = (p.vel.length() + 260.0 * dt).min(900.0);
+    let lead = t.body.pos + t.body.vel * (t.body.pos.distance(p.pos) / speed.max(1.0)).min(2.0);
+    let want = (lead - p.pos).normalize_or_zero();
+    let dir = p.vel.normalize_or_zero().lerp(want, (3.0 * dt).min(1.0)).normalize_or_zero();
+    dir * speed
+}
+
+/// Shields bubble out past the hull.
+pub fn shield_radius(st: &ClassStats) -> f32 {
+    st.radius * 1.35
+}
+
 pub fn projectiles(w: World, dt: f32) -> World {
     let (alive, events): (Vector<Projectile>, Vec<Event>) = w.projectiles.iter().fold((Vector::new(), vec![]), |(mut alive, mut evs), p| {
-        let next = p.pos + p.vel * dt;
+        let vel = guide(&w, p, dt);
+        let next = p.pos + vel * dt;
         let victim = w
             .ships
             .values()
             .filter(|s| s.system == p.system && s.id != p.owner)
-            .find(|s| swept_hit(p.pos, next, s.body.pos, s.stats().radius))
+            .find(|s| swept_hit(p.pos, next, s.body.pos, if s.shielded() { shield_radius(&s.stats()) } else { s.stats().radius }))
             .map(|s| Victim::Ship(s.id))
             .or_else(|| w.creatures.values().filter(|c| c.system == p.system).find(|c| swept_hit(p.pos, next, c.body.pos, creature_radius(c.kind))).map(|c| Victim::Creature(c.id)))
             .or_else(|| w.asteroids.values().filter(|a| a.system == p.system).find(|a| swept_hit(p.pos, next, a.pos, a.radius)).map(|a| Victim::Asteroid(a.id)));
         match victim {
             Some(v) => {
-                evs.push(Event::Damage { victim: v, amount: p.damage, by: p.owner, at: next });
-                evs.push(fx(p.system, FxKind::Spark, next, -p.vel * 0.02, 0.25, 4.0, p.color));
+                evs.push(Event::Damage { victim: v, amount: p.damage, dtype: p.dtype, by: p.owner, at: next });
+                let big = p.dtype == DamageType::Explosive;
+                evs.push(fx(p.system, if big { FxKind::Flash } else { FxKind::Spark }, next, -vel * 0.02, if big { 0.5 } else { 0.25 }, if big { 14.0 } else { 4.0 }, p.color));
             }
-            None if p.ttl > dt => alive.push_back(Projectile { pos: next, ttl: p.ttl - dt, ..*p }),
+            None if p.ttl > dt => {
+                alive.push_back(Projectile { pos: next, vel, ttl: p.ttl - dt, ..*p });
+                if p.seek.is_some() && (w.time * 20.0) as i64 % 2 == 0 {
+                    evs.push(fx(p.system, FxKind::Smoke, p.pos, Vec3::ZERO, 0.6, 2.5, Vec3::splat(0.5)));
+                }
+            }
             None => {}
         }
         (alive, evs)
@@ -139,7 +206,7 @@ pub fn rep_ripple(w: World, f: FactionId, amount: f32) -> World {
     })
 }
 
-pub fn damage(w: World, victim: Victim, amount: f32, by: Id, at: Vec3) -> World {
+pub fn damage(w: World, victim: Victim, amount: f32, dtype: DamageType, by: Id, at: Vec3) -> World {
     let by_player = by == w.player.ship;
     match victim {
         Victim::Ship(id) => {
@@ -147,11 +214,28 @@ pub fn damage(w: World, victim: Victim, amount: f32, by: Id, at: Vec3) -> World 
             if s.is_player() && !matches!(w.view.mode, Mode::Flight | Mode::Map) {
                 return w;
             }
-            let absorbed = amount.min(s.shield);
-            let hull = s.hull - (amount - absorbed);
+            let st = s.stats();
             let was_hostile = w.ships.get(&by).is_some_and(|b| hostile(&w, b, &s));
-            let s2 = Ship { shield: s.shield - absorbed, hull, calm: 0.0, grudge: Some((by, w.time + 40.0)), ..s.clone() };
+            let s2 = if s.shielded() {
+                let flux = s.flux + amount * dtype.vs_shield() * st.shield_eff;
+                if flux >= st.flux_cap {
+                    Ship { flux: st.flux_cap, overload: OVERLOAD, shield_up: false, ..s.clone() }
+                } else {
+                    Ship { flux, ..s.clone() }
+                }
+            } else {
+                Ship { hull: s.hull - amount * dtype.vs_hull(), ..s.clone() }
+            };
+            let overloaded = s2.overload > 0.0 && s.overload <= 0.0;
+            let hull = s2.hull;
+            let s2 = Ship { calm: 0.0, grudge: Some((by, w.time + 40.0)), ..s2 };
             let w = World { ships: w.ships.update(id, s2), ..w }.pipe_if(by_player && !was_hostile && !s.is_player(), |w| rep_ripple(w, s.faction, -1.5));
+            let w = if overloaded {
+                let w = events::apply(w, fx(s.system, FxKind::Flash, s.body.pos, Vec3::ZERO, 0.6, st.radius * 2.5, Vec3::new(0.7, 0.5, 1.0)));
+                w.pipe_if(s.is_player(), |w| w.note("FLUX OVERLOAD - shields down!", Vec3::new(0.85, 0.5, 1.0)))
+            } else {
+                w
+            };
             if hull <= 0.0 { destroy(w, id, by, at) } else { w }
         }
         Victim::Creature(id) => {
@@ -202,6 +286,7 @@ fn destroy(w: World, id: Id, by: Id, at: Vec3) -> World {
         return w.with_view(|v| View { mode: Mode::Dead { since: t }, autopilot: false, ..v });
     }
     let w = World { ships: w.ships.without(&id), ..w };
+    let w = super::salvage::wreck(w, &s);
     let w = super::missions::on_ship_destroyed(w, &s);
     if by != w.player.ship {
         return w;

@@ -1,10 +1,11 @@
 //! The renderer: the one place that touches the GPU. It reads a `&World`
 //! and a widget list and draws them; it never changes game state.
 //!
-//! Passes: (1) low-resolution offscreen — sky, PBR hull meshes, additive
-//! glows; (2) nearest-neighbour upscale to the window; (3) UI.
+//! Passes: (1) offscreen (optionally low-resolution for a pixel-art look) —
+//! sky, PBR hull meshes, additive glows; (2) upscale to the window; (3) UI.
 
 pub mod font;
+pub mod icons;
 pub mod shaders;
 
 use crate::content::{self, ModelKey};
@@ -92,8 +93,9 @@ pub struct Renderer {
     surface: TextureId,
     font: TextureId,
     font_size: (f32, f32),
+    icon_base: u32,
     info: HashMap<Mat, MatInfo>,
-    atlas_px: f32,
+    atlas_px: (f32, f32),
     models: HashMap<ModelKey, Gpu>,
     quad: (BufferId, BufferId),
     glow_stream: Stream,
@@ -129,14 +131,17 @@ impl Renderer {
         let c = ctx.as_mut();
 
         let atlas = bake_atlas(&Mat::all());
-        let tex = |c: &mut dyn RenderingBackend, size: u32, bytes: &[u8]| {
-            let t = c.new_texture_from_rgba8(size as u16, size as u16, bytes);
-            c.texture_set_filter(t, FilterMode::Nearest, MipmapFilterMode::None);
+        let tex = |c: &mut dyn RenderingBackend, bytes: &[u8]| {
+            let t = c.new_texture_from_rgba8(atlas.width as u16, atlas.height as u16, bytes);
+            c.texture_set_filter(t, FilterMode::Linear, MipmapFilterMode::None);
             t
         };
-        let albedo = tex(c, atlas.size, &atlas.albedo);
-        let surface = tex(c, atlas.size, &atlas.surface);
-        let (fw, fh, fpx) = font::atlas();
+        let albedo = tex(c, &atlas.albedo);
+        let surface = tex(c, &atlas.surface);
+        let (fw, fh0, mut fpx) = font::atlas();
+        let fh = fh0 + icons::rows() * icons::CELL;
+        fpx.resize((fw * fh * 4) as usize, 0);
+        icons::paint(&mut fpx, fw, fh0);
         let font = c.new_texture_from_rgba8(fw as u16, fh as u16, &fpx);
         c.texture_set_filter(font, FilterMode::Nearest, MipmapFilterMode::None);
 
@@ -164,6 +169,7 @@ impl Renderer {
                 VertexAttribute::new("in_uv", VertexFormat::Float2),
                 VertexAttribute::new("in_tint", VertexFormat::Float4),
                 VertexAttribute::new("in_misc", VertexFormat::Float4),
+                VertexAttribute::new("in_frame", VertexFormat::Float4),
             ],
             mesh_shader,
             PipelineParams { depth_test: Comparison::LessOrEqual, depth_write: true, cull_face: CullFace::Back, ..Default::default() },
@@ -224,8 +230,9 @@ impl Renderer {
             surface,
             font,
             font_size: (fw as f32, fh as f32),
+            icon_base: fh0,
             info: atlas.info,
-            atlas_px: atlas.size as f32,
+            atlas_px: (atlas.width as f32, atlas.height as f32),
             models: HashMap::new(),
             quad: (quad_vb, quad_ib),
             glow_stream,
@@ -316,7 +323,7 @@ impl Renderer {
             sky_a: v4(sys.sky.a, 1.0),
             sky_b: v4(sys.sky.b, 1.0),
             sky_axis: v4(sys.sky.axis, 0.0),
-            params: [self.atlas_px, 32.0, 1.0, w.time as f32],
+            params: [self.atlas_px.0, self.atlas_px.1, 1.0, 2.0 * (crate::ui::camera::FOV_Y * 0.5).tan() / self.target.as_ref().map_or(720.0, |t| t.size.1 as f32)],
         };
         let (albedo, surface) = (self.albedo, self.surface);
         for it in items {
@@ -354,9 +361,9 @@ impl Renderer {
         let verts: Vec<GlowVertex> = sprites
             .iter()
             .flat_map(|s| match *s {
-                Sprite::Point { pos, size, color } => {
+                Sprite::Point { pos, size, color } | Sprite::Bubble { pos, size, color } => {
                     let (r, u) = (right * size, up * size);
-                    let c = [color.x, color.y, color.z, 1.0];
+                    let c = [color.x, color.y, color.z, if matches!(s, Sprite::Bubble { .. }) { 2.0 } else { 1.0 }];
                     [(pos - r - u, [-1.0, -1.0]), (pos + r - u, [1.0, -1.0]), (pos + r + u, [1.0, 1.0]), (pos - r + u, [-1.0, 1.0])].map(|(p, uv)| GlowVertex { pos: p.to_array(), uv, color: c })
                 }
                 Sprite::Beam { a, b, width, color } => {
@@ -382,7 +389,7 @@ impl Renderer {
     }
 
     fn draw_ui(&mut self, widgets: &[Widget], sc: &Screen, mouse: Vec2) {
-        let mut q = UiQuads { verts: vec![], font: self.font_size, s: sc.s };
+        let mut q = UiQuads { verts: vec![], font: self.font_size, icon_base: self.icon_base, s: sc.s };
         for wd in widgets {
             q.widget(wd, mouse);
         }
@@ -419,6 +426,8 @@ struct Item {
 
 enum Sprite {
     Point { pos: Vec3, size: f32, color: Vec3 },
+    /// A shield shell.
+    Bubble { pos: Vec3, size: f32, color: Vec3 },
     Beam { a: Vec3, b: Vec3, width: f32, color: Vec3 },
 }
 
@@ -449,11 +458,12 @@ fn scene(w: &World, cam: &CamMats, sys: &StarSystem) -> Vec<Item> {
             .filter(|a| a.system == here && visible(cam, a.pos, a.radius * 1.4, 14_000.0))
             .map(|a| item(ModelKey::Asteroid(a.variant, a.ore), cam, a.pos, Quat::from_axis_angle(a.axis, t * a.spin + a.id as f32), a.radius)),
     );
+    v.extend(w.pods.values().filter(|p| p.system == here && visible(cam, p.pos, 5.0, 6_000.0)).map(|p| Item { phase: p.id as f32, ..item(ModelKey::Pod, cam, p.pos, Quat::from_rotation_z(t * 0.5 + p.id as f32) * Quat::from_rotation_x(t * 0.3), 1.0) }));
     v.extend(w.creatures.values().filter(|c| c.system == here && visible(cam, c.body.pos, 40.0, 12_000.0)).map(|c| Item { phase: c.phase, ..item(ModelKey::Creature(c.kind), cam, c.body.pos, c.body.rot, 1.0) }));
     v.extend(w.ships.values().filter(|s| s.system == here && visible(cam, s.body.pos, s.stats().radius * 2.0, 12_000.0)).map(|s| Item {
         throttle: s.throttle,
         phase: s.id as f32 * 0.37,
-        ..item(ModelKey::Ship(s.class, s.faction.0), cam, s.body.pos, s.body.rot, 1.0)
+        ..item(ModelKey::Ship(s.class, s.faction.0, s.look()), cam, s.body.pos, s.body.rot, 1.0)
     }));
     v
 }
@@ -494,6 +504,11 @@ fn effects(w: &World, cam: &CamMats, here: SysId) -> Vec<Sprite> {
             Sprite::Beam { a: rel(muzzle), b: rel(hit), width: 1.6 + (w.time as f32 * 30.0).sin() * 0.4, color: Vec3::new(1.0, 0.7, 0.3) }
         })
     }));
+    v.extend(w.ships.values().filter(|s| s.system == here && s.shielded()).map(|s| {
+        let k = s.flux_frac();
+        let color = Vec3::new(0.3, 0.75, 1.0).lerp(Vec3::new(0.85, 0.45, 1.0), k) * (0.55 + 0.6 * k);
+        Sprite::Bubble { pos: rel(s.body.pos), size: crate::sim::combat::shield_radius(&s.stats()), color }
+    }));
     v.extend(w.fx.iter().filter(|f| f.system == here).map(|f| {
         let k = f.age / f.ttl;
         let (size, color) = match f.kind {
@@ -512,19 +527,34 @@ fn effects(w: &World, cam: &CamMats, here: SysId) -> Vec<Sprite> {
 struct UiQuads {
     verts: Vec<UiVertex>,
     font: (f32, f32),
+    icon_base: u32,
     s: f32,
 }
 
 impl UiQuads {
     fn quad(&mut self, r: Rect, uv: [f32; 4], c: Vec4) {
-        let col = c.to_array();
+        self.quad2(r, uv, c, c);
+    }
+
+    /// A quad shaded from `top` to `bottom`.
+    fn quad2(&mut self, r: Rect, uv: [f32; 4], top: Vec4, bottom: Vec4) {
+        let (t, b) = (top.to_array(), bottom.to_array());
         let (x0, y0, x1, y1) = (r.x, r.y, r.x + r.w, r.y + r.h);
         self.verts.extend([
-            UiVertex { pos: [x0, y0], uv: [uv[0], uv[1]], color: col },
-            UiVertex { pos: [x1, y0], uv: [uv[2], uv[1]], color: col },
-            UiVertex { pos: [x1, y1], uv: [uv[2], uv[3]], color: col },
-            UiVertex { pos: [x0, y1], uv: [uv[0], uv[3]], color: col },
+            UiVertex { pos: [x0, y0], uv: [uv[0], uv[1]], color: t },
+            UiVertex { pos: [x1, y0], uv: [uv[2], uv[1]], color: t },
+            UiVertex { pos: [x1, y1], uv: [uv[2], uv[3]], color: b },
+            UiVertex { pos: [x0, y1], uv: [uv[0], uv[3]], color: b },
         ]);
+    }
+
+    fn icon(&mut self, at: Vec2, i: crate::ui::widgets::Icon, tint: Vec4, scale: f32) {
+        let k = self.s * scale;
+        let (x, y) = icons::cell(i, self.icon_base);
+        let n = icons::SIZE as f32;
+        let uv = [x as f32 / self.font.0, y as f32 / self.font.1, (x as f32 + n) / self.font.0, (y as f32 + n) / self.font.1];
+        self.quad(Rect::new(at.x + k, at.y + k, n * k, n * k), uv, Vec4::new(0.0, 0.0, 0.0, 0.6 * tint.w));
+        self.quad(Rect::new(at.x, at.y, n * k, n * k), uv, tint);
     }
 
     fn solid_uv(&self) -> [f32; 4] {
@@ -547,18 +577,19 @@ impl UiQuads {
         self.fill(Rect::new(r.x + r.w - t, r.y, t, r.h), c);
     }
 
-    fn text(&mut self, at: Vec2, t: &str, c: Vec4, scale: f32) {
+    fn text(&mut self, at: Vec2, t: &str, c: Vec4, c2: Vec4, scale: f32) {
         let k = self.s * scale;
         let (cw, ch) = (font::CELL_W as f32, font::CELL_H as f32);
         for pass in [true, false] {
-            let (off, col) = if pass { (Vec2::splat(k), Vec4::new(0.0, 0.0, 0.0, 0.7 * c.w)) } else { (Vec2::ZERO, c) };
+            let shadow = Vec4::new(0.0, 0.0, 0.0, 0.7 * c.w);
+            let (off, top, bottom) = if pass { (Vec2::splat(k), shadow, shadow) } else { (Vec2::ZERO, c, c2) };
             for (i, ch_) in t.chars().enumerate() {
                 if ch_ == ' ' {
                     continue;
                 }
                 let (cx, cy) = font::cell(ch_);
                 let uv = [cx as f32 * cw / self.font.0, cy as f32 * ch / self.font.1, (cx as f32 + 1.0) * cw / self.font.0, (cy as f32 + 1.0) * ch / self.font.1];
-                self.quad(Rect::new(at.x + off.x + i as f32 * GLYPH_W * k, at.y + off.y, cw * k, ch * k), uv, col);
+                self.quad2(Rect::new(at.x + off.x + i as f32 * GLYPH_W * k, at.y + off.y, cw * k, ch * k), uv, top, bottom);
             }
         }
     }
@@ -566,16 +597,23 @@ impl UiQuads {
     fn widget(&mut self, w: &Widget, mouse: Vec2) {
         match w {
             Widget::Fill { r, c } => self.fill(*r, *c),
+            Widget::Grad { r, top, bottom } => {
+                let uv = self.solid_uv();
+                self.quad2(*r, uv, *top, *bottom)
+            }
             Widget::Frame { r, c } => self.frame(*r, *c),
-            Widget::Text { at, text, c, scale } => self.text(*at, &text.to_uppercase(), *c, *scale),
+            Widget::Text { at, text, c, c2, scale } => self.text(*at, &text.to_uppercase(), *c, *c2, *scale),
+            Widget::Icon { at, icon, tint, scale } => self.icon(*at, *icon, *tint, *scale),
             Widget::Button { r, label, enabled, .. } => {
                 let hot = *enabled && r.contains(mouse);
-                let bg = if hot { Vec4::new(0.2, 0.45, 0.55, 0.85) } else { Vec4::new(0.06, 0.12, 0.16, 0.75) };
-                self.fill(*r, bg);
+                let (bt, bb) = if hot { (Vec4::new(0.3, 0.62, 0.72, 0.92), Vec4::new(0.1, 0.3, 0.38, 0.92)) } else { (Vec4::new(0.1, 0.19, 0.25, 0.85), Vec4::new(0.03, 0.07, 0.1, 0.85)) };
+                let uv = self.solid_uv();
+                self.quad2(*r, uv, bt, bb);
                 self.frame(*r, if *enabled { Vec4::new(0.35, 0.75, 0.9, 0.8) } else { Vec4::new(0.3, 0.3, 0.3, 0.6) });
                 let ty = r.y + (r.h - GLYPH_H * self.s) * 0.5 + self.s * 0.5;
                 let c = if *enabled { Vec4::new(0.9, 0.97, 1.0, 1.0) } else { Vec4::new(0.45, 0.48, 0.5, 1.0) };
-                self.text(Vec2::new(r.x + 3.0 * self.s, ty), &label.to_uppercase(), c, 1.0);
+                let (c, c2) = crate::ui::widgets::shade(c);
+                self.text(Vec2::new(r.x + 3.0 * self.s, ty), &label.to_uppercase(), c, c2, 1.0);
             }
             Widget::Line { a, b, c, width } => {
                 let d = *b - *a;

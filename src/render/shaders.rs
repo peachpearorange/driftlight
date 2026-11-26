@@ -6,18 +6,37 @@ attribute vec3 in_normal;
 attribute vec2 in_uv;
 attribute vec4 in_tint;
 attribute vec4 in_misc;
+attribute vec4 in_frame;
 uniform mat4 view_proj;
 uniform mat4 bones[16];
+uniform vec4 params;
 varying highp vec3 v_pos;
 varying vec3 v_normal;
+varying vec3 v_t;
+varying vec3 v_b;
 varying highp vec2 v_uv;
 varying vec4 v_tint;
 varying vec3 v_misc;
+varying float v_lod;
 void main() {
     mat4 b = bones[int(in_misc.w + 0.5)];
     vec4 wp = b * vec4(in_pos, 1.0);
+    mat3 m = mat3(b[0].xyz, b[1].xyz, b[2].xyz);
+    float sc = max(length(b[0].xyz), 1e-6);
+    // Tangent frame of the planar projection (see mesh::project).
+    vec3 ta = vec3(1.0, 0.0, 0.0);
+    vec3 ba = vec3(0.0, -1.0, 0.0);
+    if (in_frame.x < 0.5) { ta = vec3(0.0, 0.0, 1.0); }
+    else if (in_frame.x < 1.5) { ba = vec3(0.0, 0.0, 1.0); }
+    v_t = m * ta / sc;
+    v_b = m * ba / sc;
     v_pos = wp.xyz;
-    v_normal = mat3(b[0].xyz, b[1].xyz, b[2].xyz) * in_normal;
+    v_normal = m * in_normal / sc;
+    // Mip level from the texel footprint on screen, widened at grazing angles.
+    float dist = length(wp.xyz);
+    float ndv = abs(dot(normalize(v_normal), wp.xyz / max(dist, 1e-4)));
+    float footprint = in_frame.y / sc * dist * params.w / sqrt(max(ndv, 0.08));
+    v_lod = log2(max(footprint, 1e-4));
     v_uv = in_uv;
     v_tint = in_tint;
     v_misc = in_misc.xyz;
@@ -29,9 +48,12 @@ pub const MESH_FS: &str = r#"#version 100
 precision highp float;
 varying highp vec3 v_pos;
 varying vec3 v_normal;
+varying vec3 v_t;
+varying vec3 v_b;
 varying highp vec2 v_uv;
 varying vec4 v_tint;
 varying vec3 v_misc;
+varying float v_lod;
 uniform sampler2D albedo_tex;
 uniform sampler2D surface_tex;
 uniform vec4 light_pos;
@@ -52,19 +74,37 @@ vec3 aces(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
+// Bilinear lookup in mip level L of this material's block (see gfx::atlas).
+vec2 level_px(highp vec2 uv, float L) {
+    float p = exp2(L);
+    float size = 128.0 / p;
+    vec2 c = mod(uv / p, size);
+    return v_misc.xy + vec2(256.0 - 256.0 / p + 2.0 * L + 1.0, 1.0) + c;
+}
+
 void main() {
-    // Pixel-exact lookup inside this material's 32x32 tile.
-    vec2 t = mod(floor(v_uv), 32.0);
-    vec2 uv = (v_misc.xy + t + 0.5) / params.x;
-    vec4 A = texture2D(albedo_tex, uv);
-    vec4 S = texture2D(surface_tex, uv);
+    float lod = clamp(v_lod, 0.0, 5.0);
+    float L0 = floor(lod);
+    float L1 = min(L0 + 1.0, 5.0);
+    float f = lod - L0;
+    vec2 p0 = level_px(v_uv, L0) / params.xy;
+    vec2 p1 = level_px(v_uv, L1) / params.xy;
+    vec4 A = mix(texture2D(albedo_tex, p0), texture2D(albedo_tex, p1), f);
+    vec4 S0 = texture2D(surface_tex, p0);
+    vec4 S = mix(S0, texture2D(surface_tex, p1), f);
+
+    // Bump from the relief channel: one-texel differences at level L0.
+    float step0 = exp2(L0);
+    float hu = texture2D(surface_tex, level_px(v_uv + vec2(step0, 0.0), L0) / params.xy).a;
+    float hv = texture2D(surface_tex, level_px(v_uv + vec2(0.0, step0), L0) / params.xy).a;
+    float bs = 1.4 / (1.0 + L0 + f);
+    vec3 N = normalize(normalize(v_normal) - (v_t * (hu - S0.a) + v_b * (hv - S0.a)) * bs);
 
     vec3 albedo = pow(A.rgb * v_tint.rgb, vec3(2.2));
     float rough = clamp(mix(S.r, 0.07, v_tint.a), 0.045, 1.0);
     float metal = S.g;
     float ao = S.b;
 
-    vec3 N = normalize(v_normal);
     vec3 V = normalize(-v_pos);
     vec3 L = normalize(light_pos.xyz - v_pos);
     vec3 H = normalize(L + V);
@@ -189,10 +229,16 @@ varying vec2 v_uv;
 varying vec4 v_color;
 void main() {
     float r = length(v_uv);
+    if (v_color.a > 1.5) {
+        // Shield bubble: a bright rim with a faint fill.
+        float inside = 1.0 - smoothstep(0.98, 1.0, r);
+        float rim = smoothstep(0.72, 0.98, r) * inside;
+        gl_FragColor = vec4(v_color.rgb * (rim * rim * 0.9 + inside * 0.06), 1.0);
+        return;
+    }
     float a = max(1.0 - r, 0.0);
-    // Banded falloff: a pixel-art halo rather than a smooth gradient.
-    a = floor(a * a * 4.0) / 4.0;
-    float core = step(r, 0.2) * 0.8;
+    a = a * a * (0.6 + 0.4 * a);
+    float core = smoothstep(0.25, 0.1, r) * 0.8;
     gl_FragColor = vec4(v_color.rgb * (a + core) * v_color.a, 1.0);
 }
 "#;

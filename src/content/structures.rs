@@ -171,3 +171,13 @@ pub fn asteroid(variant: u8, ore: Commodity) -> Model {
         .collect();
     Model::new().with_all(parts)
 }
+
+/// A jettisoned cargo pod: hazard-striped canister with a beacon.
+pub fn pod() -> Model {
+    Model::new()
+        .with(part(Shape::cylinder(8, 1.6, 4.0).rot_x(std::f32::consts::FRAC_PI_2), Hazard))
+        .with(part(Shape::cylinder(8, 1.75, 0.6).rot_x(std::f32::consts::FRAC_PI_2).at_xyz(0.0, 1.6, 0.0), DarkPlate))
+        .with(part(Shape::cylinder(8, 1.75, 0.6).rot_x(std::f32::consts::FRAC_PI_2).at_xyz(0.0, -1.6, 0.0), DarkPlate))
+        .glow(glow(Blink, Vec3::new(0.0, 2.3, 0.0), Vec3::new(1.0, 0.8, 0.3), 1.6))
+        .rounded(0.4)
+}

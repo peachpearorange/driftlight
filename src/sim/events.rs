@@ -18,7 +18,7 @@ pub enum Victim {
 
 #[derive(Clone, Debug)]
 pub enum Event {
-    Damage { victim: Victim, amount: f32, by: Id, at: Vec3 },
+    Damage { victim: Victim, amount: f32, dtype: DamageType, by: Id, at: Vec3 },
     Fx(Fx),
     Trade { ship: Id, station: Id, item: Commodity, qty: i64 },
     Jump { ship: Id, gate: Id },
@@ -31,7 +31,7 @@ pub fn apply_all(w: World, events: Vec<Event>) -> World {
 
 pub fn apply(w: World, e: Event) -> World {
     match e {
-        Event::Damage { victim, amount, by, at } => super::combat::damage(w, victim, amount, by, at),
+        Event::Damage { victim, amount, dtype, by, at } => super::combat::damage(w, victim, amount, dtype, by, at),
         Event::Fx(fx) => {
             let mut v = w.fx.clone();
             if v.len() < 1500 {

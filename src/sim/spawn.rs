@@ -53,11 +53,11 @@ fn faction_for(sys: &StarSystem, role: Role) -> FactionId {
 
 fn class_for(g: &mut Gen, role: Role, faction: FactionId) -> ShipClass {
     match role {
-        Role::Trader => *g.pick(&[ShipClass::Mule, ShipClass::Mule, ShipClass::Wren]),
+        Role::Trader => *g.pick(&[ShipClass::Mule, ShipClass::Mule, ShipClass::Wren, ShipClass::Atlas]),
         Role::Miner => ShipClass::Prospector,
-        Role::Patrol if faction == NAVY => *g.pick(&[ShipClass::Kestrel, ShipClass::Warden, ShipClass::Warden, ShipClass::Sovereign]),
-        Role::Patrol => *g.pick(&[ShipClass::Kestrel, ShipClass::Kestrel, ShipClass::Warden]),
-        Role::Pirate => *g.pick(&[ShipClass::Kestrel, ShipClass::Kestrel, ShipClass::Wren, ShipClass::Warden]),
+        Role::Patrol if faction == NAVY => *g.pick(&[ShipClass::Kestrel, ShipClass::Lancer, ShipClass::Warden, ShipClass::Warden, ShipClass::Sovereign]),
+        Role::Patrol => *g.pick(&[ShipClass::Kestrel, ShipClass::Kestrel, ShipClass::Lancer, ShipClass::Warden]),
+        Role::Pirate => *g.pick(&[ShipClass::Kestrel, ShipClass::Kestrel, ShipClass::Wren, ShipClass::Lancer, ShipClass::Warden]),
     }
 }
 

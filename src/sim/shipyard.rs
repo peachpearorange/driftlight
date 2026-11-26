@@ -1,4 +1,5 @@
-//! Buying ships. Your old hull is taken in part-exchange.
+//! Buying ships and outfitting them. Your old hull is taken in
+//! part-exchange (with whatever is bolted to it); weapons resell at half.
 
 use super::data::*;
 use super::world::*;
@@ -39,7 +40,7 @@ pub fn buy(w: World, station: Id, class: ShipClass) -> World {
                     room -= keep;
                     (keep > 0).then_some((c, keep))
                 }).collect();
-                Ship { class, hull: spec.hull, shield: spec.shield, cargo, ..s }
+                Ship { class, hull: spec.hull, flux: 0.0, overload: 0.0, mounts: mounts(class.loadout(INDEPENDENT)), cargo, ..s }
             });
             let crew: im::Vector<CrewMember> = w.player.crew.iter().take(spec.crew as usize).cloned().collect();
             let left = w.player.crew.len() - crew.len();
@@ -48,4 +49,40 @@ pub fn buy(w: World, station: Id, class: ShipClass) -> World {
             w.note(format!("Took delivery of a {}. {}", spec.name, spec.blurb), Vec3::new(0.5, 1.0, 0.6))
         }
     }
+}
+
+/// Half price back for anything you unbolt.
+pub fn resale(k: WeaponKind) -> i64 {
+    k.stats().price / 2
+}
+
+/// Install `kind` in mount `slot` (appending if the slot is new), selling
+/// whatever was there.
+pub fn fit(w: World, station: Id, slot: usize, kind: WeaponKind) -> World {
+    let Some(st) = w.stations.get(&station) else { return w };
+    let Some(me) = w.player_ship().cloned() else { return w };
+    if !st.kind.sells_weapons().contains(&kind) {
+        return w.note("Not stocked here.", Vec3::new(1.0, 0.5, 0.4));
+    }
+    if slot >= me.stats().slots as usize {
+        return w.note("No such mount.", Vec3::new(1.0, 0.5, 0.4));
+    }
+    let refund = me.mounts.get(slot).map_or(0, |m| resale(m.kind));
+    let cost = kind.stats().price - refund;
+    if cost > w.player.credits {
+        return w.note("Insufficient credits.", Vec3::new(1.0, 0.5, 0.4));
+    }
+    let mut ms = me.mounts.clone();
+    let m = Mount { kind, cooldown: 0.0 };
+    if slot < ms.len() { ms.set(slot, m); } else { ms.push_back(m); }
+    w.credit(-cost).with_ship(me.id, |s| Ship { mounts: ms, ..s }).note(format!("Fitted {} to mount {}.", kind.stats().name, slot + 1), Vec3::new(0.5, 1.0, 0.6))
+}
+
+/// Unbolt and sell the weapon in `slot`.
+pub fn strip(w: World, slot: usize) -> World {
+    let Some(me) = w.player_ship().cloned() else { return w };
+    let Some(m) = me.mounts.get(slot).copied() else { return w };
+    let mut ms = me.mounts.clone();
+    ms.remove(slot);
+    w.credit(resale(m.kind)).with_ship(me.id, |s| Ship { mounts: ms, ..s }).note(format!("Sold {} for {} cr.", m.kind.stats().name, resale(m.kind)), Vec3::new(0.7, 0.9, 1.0))
 }
