@@ -34,7 +34,7 @@ fn directions(fine: bool) -> Vec<Vec3> {
 
 /// Above this many hull vertices, rounding is skipped: the facets are
 /// already fine enough that bevels only add triangles.
-const MAX_ROUNDED_VERTS: usize = 24;
+const MAX_ROUNDED_VERTS: usize = 16;
 
 /// Unique face planes of a hull as (normal, offset).
 fn planes(h: &Hull) -> Vec<(Vec3, f32)> {

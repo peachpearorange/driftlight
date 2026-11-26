@@ -15,7 +15,7 @@ pub const OVERLOAD: f32 = 4.0;
 pub const SALVO_PER_MUNITION: u32 = 4;
 
 /// Muzzle of mount `i` of `n`, in ship-local space, spread across the hull.
-fn muzzle(st: &ClassStats, i: usize, n: usize) -> Vec3 {
+fn muzzle(st: &ShipStats, i: usize, n: usize) -> Vec3 {
     let x = if n == 1 { 0.0 } else { (i as f32 / (n - 1) as f32 - 0.5) * st.radius * 1.3 };
     Vec3::new(x, -0.2 * st.radius, -st.radius * 0.9)
 }
@@ -25,12 +25,8 @@ pub fn bolt_color(f: FactionId, k: WeaponKind) -> Vec3 {
         WeaponKind::Autocannon => Vec3::new(1.0, 0.8, 0.45),
         WeaponKind::Railgun => Vec3::new(0.75, 0.85, 1.0),
         WeaponKind::Missiles => Vec3::new(1.0, 0.5, 0.25),
-        WeaponKind::PulseLaser => match f {
-            DRIFT => Vec3::new(1.0, 0.25, 0.2),
-            NAVY => Vec3::new(0.4, 0.7, 1.0),
-            INDEPENDENT => Vec3::new(0.5, 1.0, 0.6),
-            _ => Vec3::new(1.0, 0.85, 0.35),
-        },
+        // Lasers burn in the faction's lamp colour.
+        WeaponKind::PulseLaser => f.get().lamp,
     }
 }
 
@@ -127,7 +123,7 @@ fn guide(w: &World, p: &Projectile, dt: f32) -> Vec3 {
 }
 
 /// Shields bubble out past the hull.
-pub fn shield_radius(st: &ClassStats) -> f32 {
+pub fn shield_radius(st: &ShipStats) -> f32 {
     st.radius * 1.35
 }
 
@@ -172,7 +168,7 @@ pub fn creature_radius(k: CreatureKind) -> f32 {
 /// Does `faction` currently want the player dead?
 pub fn hostile_to_player(w: &World, f: FactionId) -> bool {
     let rep = w.player.standing(f);
-    rep < -25.0 || (f == DRIFT && rep < 15.0)
+    rep < -25.0 || (f.is_pirate() && rep < 15.0)
 }
 
 pub fn hostile(w: &World, a: &Ship, b: &Ship) -> bool {
@@ -200,7 +196,8 @@ fn rep_hit(w: World, f: FactionId, amount: f32) -> World {
 
 /// Standing shifts ripple: the victim's friends frown, its enemies smile.
 pub fn rep_ripple(w: World, f: FactionId, amount: f32) -> World {
-    FACTIONS.iter().fold(w, |w, &g| {
+    let factions = w.galaxy.factions.clone();
+    factions.into_iter().fold(w, |w, g| {
         let k = if g == f { 1.0 } else { f.relation(g) * 0.4 };
         if k.abs() < 0.05 || g == INDEPENDENT { w } else { rep_hit(w, g, amount * k) }
     })
@@ -291,7 +288,7 @@ fn destroy(w: World, id: Id, by: Id, at: Vec3) -> World {
     if by != w.player.ship {
         return w;
     }
-    let bounty = if s.faction == DRIFT { (s.stats().price / 40).max(250) } else { 0 };
+    let bounty = if s.faction.is_pirate() { (s.stats().price / 40).max(250) } else { 0 };
     let w = World { player: Player { kills: w.player.kills + 1, ..w.player.clone() }, ..w }.pipe(|w| rep_ripple(w, s.faction, -12.0));
     if bounty > 0 {
         w.credit(bounty).note(format!("Destroyed {}. Bounty paid: {} cr.", s.name, bounty), Vec3::new(1.0, 0.85, 0.4))

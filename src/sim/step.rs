@@ -90,12 +90,14 @@ fn respawn(w: World, _dt: f32) -> World {
     let home = w.player.home;
     let Some(st) = w.stations.get(&home).cloned() else { return w };
     let pid = w.player.ship;
-    let ship = gen::new_ship(pid, "Second Wind", data::ShipClass::Wren, data::INDEPENDENT, st.system, Body::at(st.pos + Vec3::new(0.0, 40.0, 260.0), Quat::IDENTITY), Brain::Player);
+    let starter = gen::starter(w.player.home as u64);
+    let ship = gen::new_ship(pid, "Second Wind", starter, st.system, Body::at(st.pos + Vec3::new(0.0, 40.0, 260.0), Quat::IDENTITY), Brain::Player);
+    let hull = data::Design::of(starter).title();
     let fee = (w.player.credits / 10).max(0);
     World { ships: w.ships.update(pid, ship), ..w }
         .credit(-fee)
         .with_view(|v| View { mode: Mode::Docked { station: home, tab: Tab::Shipyard }, target: None, route: vec![], ..v })
-        .note(format!("Your insurer pulls you from the wreckage. A fresh Wren awaits at {} (fee {} cr).", st.name, fee), Vec3::new(0.9, 0.8, 0.5))
+        .note(format!("Your insurer pulls you from the wreckage. A fresh {} awaits at {} (fee {} cr).", hull, st.name, fee), Vec3::new(0.9, 0.8, 0.5))
 }
 
 /// Chase camera with lag in rotation only (no positional rubber-banding,

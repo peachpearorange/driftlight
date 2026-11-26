@@ -6,7 +6,7 @@ use crate::gfx::materials::Mat::{self, *};
 use super::greeble::{greeble_all, Greebles};
 use crate::gfx::model::{glow, part, Facing, GlowKind::*, Layer, Model, Part};
 use crate::rng::Gen;
-use crate::sim::data::{Commodity, FacilityKind, StationKind};
+use crate::sim::data::{Commodity, FacilityKind, FactionId, StationKind};
 use glam::{vec3, Vec3};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -36,14 +36,24 @@ fn blinkers(m: Model, n: usize, r: f32, y: f32, color: Vec3) -> Model {
     around(n, r, y).fold(m, |m, (_, p)| m.glow(glow(Blink, p, color, 4.0)))
 }
 
-/// The faction's running-light colour.
-pub fn lamp(f: u8) -> Mat {
-    match f {
-        2 => LampAmber,
-        3 => LampWhite,
-        4 => LampRed,
-        _ => LampCyan,
+/// The lamp material closest to a faction's running-light colour.
+pub fn lamp(f: FactionId) -> Mat {
+    let c = f.get().lamp;
+    let (mx, mn) = (c.max_element(), c.min_element());
+    if mx - mn < 0.25 {
+        LampWhite
+    } else if c.x >= c.y && c.x >= c.z {
+        if c.y > c.x * 0.55 { LampAmber } else { LampRed }
+    } else if c.y > c.z * 1.2 && c.x > c.z {
+        LampAmber
+    } else {
+        LampCyan
     }
+}
+
+/// The livery pattern a faction paints its structures in.
+fn pattern(f: FactionId) -> u8 {
+    f.get().pattern
 }
 
 /// Rows of windows wrapping round a vertical cylinder or ring.
@@ -52,12 +62,12 @@ fn windows_around(rows: u32, lo: f32, hi: f32, seed: f32) -> Layer {
 }
 
 /// A dashed light strip round the middle of a vertical part.
-fn strip_around(f: u8, lo: f32, hi: f32) -> Layer {
+fn strip_around(f: FactionId, lo: f32, hi: f32) -> Layer {
     Layer::strip(lamp(f), Vec3::Y).around(Vec3::ZERO).facing(Facing::Side).band(lo, hi).pitch(5.0)
 }
 
 /// Dashed lights along the sides of a horizontal beam.
-fn strip_sides(f: u8) -> Layer {
+fn strip_sides(f: FactionId) -> Layer {
     Layer::strip(lamp(f), Vec3::Y).facing(Facing::Side).band(0.4, 0.6).pitch(4.0)
 }
 
@@ -72,12 +82,12 @@ struct RingFit {
 
 /// Every station shares a spine: hub tower, rotating habitat ring, spokes,
 /// docking arm. Detail comes from layers (windows, lights) and greebles.
-fn spine(f: u8, fit: RingFit) -> Model {
+fn spine(f: FactionId, fit: RingFit) -> Model {
     let pipe_x = |a: f32| Shape::cylinder(8, 1.1, 62.0).rot_y(FRAC_PI_2 - a);
     let hub = vec![
         part(Shape::cylinder(16, 16.0, 70.0).rot_x(FRAC_PI_2), Hull).layer(windows_around(22, 0.08, 0.92, 1.0)),
-        part(Shape::cylinder(16, 22.0, 12.0).rot_x(FRAC_PI_2).at_xyz(0.0, 20.0, 0.0), Paint(f)).layer(strip_around(f, 0.4, 0.6)),
-        part(Shape::cylinder(16, 22.0, 12.0).rot_x(FRAC_PI_2).at_xyz(0.0, -20.0, 0.0), Accent(f)).layer(strip_around(f, 0.4, 0.6)),
+        part(Shape::cylinder(16, 22.0, 12.0).rot_x(FRAC_PI_2).at_xyz(0.0, 20.0, 0.0), Livery(pattern(f))).layer(strip_around(f, 0.4, 0.6)),
+        part(Shape::cylinder(16, 22.0, 12.0).rot_x(FRAC_PI_2).at_xyz(0.0, -20.0, 0.0), Trim(pattern(f))).layer(strip_around(f, 0.4, 0.6)),
         // Command deck and spire.
         part(Shape::frustum(16, 9.0, 15.0, 14.0).rot_x(FRAC_PI_2).at_xyz(0.0, 42.0, 0.0), Hull),
         part(Shape::cylinder(16, 11.0, 5.0).rot_x(FRAC_PI_2).at_xyz(0.0, 51.0, 0.0), DarkPlate).layer(windows_around(2, 0.15, 0.85, 2.0)),
@@ -94,7 +104,7 @@ fn spine(f: u8, fit: RingFit) -> Model {
             let a1 = (i as f32 + 0.9) / 16.0 * TAU;
             let shape = Shape::ring_segment(82.0, 96.0, 14.0, a0, a1).rot_x(FRAC_PI_2);
             let p = if i % 4 == 0 {
-                part(shape, Paint(f)).layer(strip_around(f, 0.42, 0.58))
+                part(shape, Livery(pattern(f))).layer(strip_around(f, 0.42, 0.58))
             } else if fit.rows > 0 {
                 part(shape, fit.hull).layer(windows_around(fit.rows, 0.14, 0.86, 10.0 + i as f32))
             } else {
@@ -131,7 +141,12 @@ fn spine(f: u8, fit: RingFit) -> Model {
     blinkers(m, 8, 96.0, 8.0, AMBER)
 }
 
-pub fn station(kind: StationKind, f: u8) -> Model {
+pub fn station(kind: StationKind, f: FactionId) -> Model {
+    let fac = f.get();
+    station_parts(kind, f).liveried(fac.paint, fac.trim)
+}
+
+fn station_parts(kind: StationKind, f: FactionId) -> Model {
     let habitat = RingFit { hull: Hull, rows: 6, greebles: 2.5 };
     match kind {
         StationKind::Hub => spine(f, habitat).with_all(around(3, 0.0, 0.0).map(|(a, _)| part(Shape::cuboid(70.0, 1.0, 22.0).rot_y(a).at_xyz(0.0, -38.0, 0.0), Solar))),
@@ -169,7 +184,7 @@ pub fn station(kind: StationKind, f: u8) -> Model {
                 part(Shape::cuboid(60.0, 8.0, 8.0), Hull).layer(strip_sides(f)),
                 part(Shape::cuboid(8.0, 8.0, 60.0), Hull).layer(strip_sides(f)),
             ];
-            let pods = around(4, 34.0, 0.0).map(|(_, p)| part(Shape::cuboid(14.0, 14.0, 14.0).at(p), Paint(f)).layer(Layer::windows(Vec3::Y).facing(Facing::Side).band(0.2, 0.8).rows(4).pitch(1.3).seed(p.x + p.z)));
+            let pods = around(4, 34.0, 0.0).map(|(_, p)| part(Shape::cuboid(14.0, 14.0, 14.0).at(p), Livery(pattern(f))).layer(Layer::windows(Vec3::Y).facing(Facing::Side).band(0.2, 0.8).rows(4).pitch(1.3).seed(p.x + p.z)));
             Model::new()
                 .with_all(greeble_all(core, Greebles::new(1.2, 5.0, 3)))
                 .with_all(pods)
@@ -185,7 +200,7 @@ pub fn station(kind: StationKind, f: u8) -> Model {
                 .map(|i| {
                     let s = vec3(g.range(10.0, 34.0), g.range(8.0, 22.0), g.range(10.0, 40.0));
                     let p = g.unit_vec3() * g.range(10.0, 48.0);
-                    let mat = [Rust, DarkPlate, Paint(f), Accent(f), Rust, Hull][i % 6];
+                    let mat = [Rust, DarkPlate, Livery(pattern(f)), Trim(pattern(f)), Rust, Hull][i % 6];
                     let pt = part(Shape::cuboid(s.x, s.y, s.z).rot_y(g.range(0.0, 3.0)).rot_x(g.range(-0.4, 0.4)).at(p), mat);
                     if i % 3 == 0 { pt.layer(Layer::windows(Vec3::Y).facing(Facing::Side).band(0.25, 0.75).rows(3).pitch(1.4).seed(i as f32)) } else { pt }
                 })

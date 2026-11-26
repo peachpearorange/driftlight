@@ -6,6 +6,8 @@
 
 pub mod font;
 pub mod icons;
+pub mod planet_glsl;
+pub mod planets;
 pub mod shaders;
 
 use crate::content::{self, ModelKey};
@@ -190,6 +192,7 @@ pub struct Renderer {
     frame: Option<Frame>,
     sky_maps: Option<SkyMaps>,
     shadow_map: Target,
+    worlds: planets::Worlds,
 }
 
 fn v4(v: Vec3, w: f32) -> [f32; 4] {
@@ -219,9 +222,9 @@ fn f4(name: &str) -> UniformDesc {
 }
 
 fn mesh_attributes() -> Vec<VertexAttribute> {
-    ["in_pos", "in_normal", "in_uv", "in_tint", "in_misc", "in_frame", "in_layer", "in_mask", "in_band"]
+    ["in_pos", "in_normal", "in_uv", "in_tint", "in_tint2", "in_misc", "in_frame", "in_layer", "in_mask", "in_band"]
         .iter()
-        .zip([VertexFormat::Float3, VertexFormat::Float3, VertexFormat::Float2, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4])
+        .zip([VertexFormat::Float3, VertexFormat::Float3, VertexFormat::Float2, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4])
         .map(|(n, f)| VertexAttribute::new(n, f))
         .collect()
 }
@@ -342,6 +345,7 @@ impl Renderer {
         let quad_vb = c.new_buffer(BufferType::VertexBuffer, BufferUsage::Immutable, BufferSource::slice(&quad_v));
         let quad_ib = c.new_buffer(BufferType::IndexBuffer, BufferUsage::Immutable, BufferSource::slice(&[0u32, 1, 2, 0, 2, 3]));
 
+        let worlds = planets::Worlds::new(c);
         let glow_stream = stream(c, std::mem::size_of::<GlowVertex>(), 4096);
         let ui_stream = stream(c, std::mem::size_of::<UiVertex>(), 8192);
 
@@ -370,6 +374,7 @@ impl Renderer {
             frame: None,
             sky_maps: None,
             shadow_map,
+            worlds,
         }
     }
 
@@ -436,8 +441,17 @@ impl Renderer {
         let sys = w.sys(w.here()).clone();
         self.ensure_sky(&sys);
 
-        let (draws, mut sprites) = self.prepare(w, &cam, &sys);
-        let sun = sun_position(w, &cam, &draws);
+        let mut planets: Vec<((u8, u8), &Planet)> = sys.planets.iter().enumerate().map(|(i, p)| ((sys.id.0, i as u8), p)).collect();
+        // The showroom may show a world from another system.
+        if let Some((content::ModelKey::Planet(s, i), _)) = w.view.showroom.and_then(|k| content::gallery(&w.galaxy, w.here()).into_iter().nth(k)) {
+            if s != sys.id.0 {
+                planets.push(((s, i), &w.galaxy.systems[s as usize].planets[i as usize]));
+            }
+        }
+        self.worlds.ensure(self.ctx.as_mut(), self.quad, &planets);
+        let (draws, mut sprites, worlds) = self.prepare(w, &cam, &sys);
+        let focus = draws.first().map(|d| d.centre).or(worlds.first().map(|d| d.centre));
+        let sun = sun_position(w, &cam, focus);
         let light = shadow_frame(w, &cam, &draws, sun);
         if let Some(l) = &light {
             self.draw_shadows(&draws, l);
@@ -446,7 +460,12 @@ impl Renderer {
         let scene = self.frame.as_ref().unwrap().scene.pass;
         self.ctx.begin_pass(Some(scene), PassAction::clear_color(0.0, 0.0, 0.0, 1.0));
         self.draw_sky(&cam, &sys, th as f32);
+        let pix = 2.0 * (crate::ui::camera::FOV_Y * 0.5).tan() / th as f32;
+        let sun_color = sys.star.color * look::SUN;
+        let env_lo = self.sky_maps.as_ref().unwrap().lo.color;
+        self.worlds.draw_bodies(self.ctx.as_mut(), cam.view_proj, &worlds, sun, sun_color, env_lo, (w.time % 100_000.0) as f32, pix);
         self.draw_meshes(w, &cam, &sys, &draws, light.as_ref(), sun, th as f32);
+        self.worlds.draw_layers(self.ctx.as_mut(), cam.view_proj, &worlds, sun, sun_color);
         sprites.extend(effects(w, &cam, sys.id));
         self.draw_glows(&cam, sprites);
         self.ctx.end_render_pass();
@@ -460,10 +479,23 @@ impl Renderer {
     }
 
     /// Load models and pose every visible item; collect the glows they carry.
-    fn prepare(&mut self, w: &World, cam: &CamMats, sys: &StarSystem) -> (Vec<Draw>, Vec<Sprite>) {
+    fn prepare(&mut self, w: &World, cam: &CamMats, sys: &StarSystem) -> (Vec<Draw>, Vec<Sprite>, Vec<planets::WorldDraw>) {
         let t = w.time as f32;
         let mut sprites = vec![];
-        let draws = scene(w, cam, sys)
+        let (bodies, items): (Vec<Item>, Vec<Item>) = scene(w, cam, sys).into_iter().partition(|it| matches!(it.key, ModelKey::Star(_) | ModelKey::Planet(..)));
+        let worlds = bodies
+            .into_iter()
+            .map(|it| {
+                let (_, rot, centre) = it.xform.to_scale_rotation_translation();
+                let (key, planet, star) = match it.key {
+                    ModelKey::Planet(s, i) => ((s, i), Some(w.galaxy.systems[s as usize].planets[i as usize].clone()), None),
+                    ModelKey::Star(s) => ((s, 255), None, Some(w.galaxy.systems[s as usize].star.color)),
+                    _ => unreachable!(),
+                };
+                planets::WorldDraw { key, planet, centre, radius: it.scale, rot, ring_rot: it.aux_rot, star }
+            })
+            .collect();
+        let draws = items
             .into_iter()
             .map(|it| {
                 let gpu = self.model(it.key, w);
@@ -484,11 +516,10 @@ impl Renderer {
                         sprites.push(Sprite::Point { pos: p, size, color: g.color * alpha });
                     }
                 }
-                let casts = !matches!(it.key, ModelKey::Star(_) | ModelKey::Planet(..));
-                Draw { key: it.key, bones, centre: it.xform.w_axis.truncate(), radius: gpu.radius * it.scale, casts }
+                Draw { key: it.key, bones, centre: it.xform.w_axis.truncate(), radius: gpu.radius * it.scale, casts: true }
             })
             .collect();
-        (draws, sprites)
+        (draws, sprites, worlds)
     }
 
     fn draw_shadows(&mut self, draws: &[Draw], l: &LightFrame) {
@@ -660,6 +691,8 @@ struct Item {
     scale: f32,
     phase: f32,
     throttle: f32,
+    /// Secondary orientation (a planet's ring plane).
+    aux_rot: Quat,
 }
 
 enum Sprite {
@@ -704,9 +737,9 @@ fn ortho(l: f32, r: f32, b: f32, t: f32, n: f32, f: f32) -> Mat4 {
 
 /// Where the light comes from (camera-relative). In flight that's the star;
 /// the showroom uses a studio key light from high on the left.
-fn sun_position(w: &World, cam: &CamMats, draws: &[Draw]) -> Vec3 {
-    match (w.view.showroom, draws.first()) {
-        (Some(_), Some(d)) => d.centre + cam.view.inverse().transform_vector3(Vec3::new(-0.65, 0.6, 0.3).normalize()) * 1.0e6,
+fn sun_position(w: &World, cam: &CamMats, focus: Option<Vec3>) -> Vec3 {
+    match (w.view.showroom, focus) {
+        (Some(_), Some(c)) => c + cam.view.inverse().transform_vector3(Vec3::new(-0.65, 0.6, 0.3).normalize()) * 1.0e7,
         _ => -cam.eye,
     }
 }
@@ -742,7 +775,7 @@ fn visible(cam: &CamMats, p: Vec3, r: f32, max: f32) -> bool {
 }
 
 fn item(key: ModelKey, cam: &CamMats, pos: Vec3, rot: Quat, scale: f32) -> Item {
-    Item { key, xform: Mat4::from_scale_rotation_translation(Vec3::splat(scale), rot, pos - cam.eye), scale, phase: 0.0, throttle: 0.0 }
+    Item { key, xform: Mat4::from_scale_rotation_translation(Vec3::splat(scale), rot, pos - cam.eye), scale, phase: 0.0, throttle: 0.0, aux_rot: Quat::IDENTITY }
 }
 
 /// What to draw this frame, as plain data.
@@ -753,8 +786,8 @@ fn scene(w: &World, cam: &CamMats, sys: &StarSystem) -> Vec<Item> {
         return showcase(w, cam, here, i).into_iter().collect();
     }
     let mut v = vec![item(ModelKey::Star(here.0), cam, Vec3::ZERO, Quat::from_rotation_y(t * 0.01), sys.star.radius)];
-    v.extend(sys.planets.iter().enumerate().map(|(i, p)| item(ModelKey::Planet(here.0, i as u8), cam, p.pos(w.time), Quat::from_rotation_y(t * 0.004 + i as f32), p.radius)));
-    v.extend(w.stations.values().filter(|s| s.system == here && visible(cam, s.pos, 200.0, 60_000.0)).map(|s| Item { phase: s.id as f32, ..item(ModelKey::Station(s.kind, s.faction.0), cam, s.pos, s.rot, 1.0) }));
+    v.extend(sys.planets.iter().enumerate().map(|(i, p)| Item { aux_rot: planets::tilt(p), ..item(ModelKey::Planet(here.0, i as u8), cam, p.pos(w.time), planets::spin(p, t, i), p.radius) }));
+    v.extend(w.stations.values().filter(|s| s.system == here && visible(cam, s.pos, 200.0, 60_000.0)).map(|s| Item { phase: s.id as f32, ..item(ModelKey::Station(s.kind, s.faction), cam, s.pos, s.rot, 1.0) }));
     v.extend(w.gates.values().filter(|g| g.system == here && visible(cam, g.pos, 120.0, 60_000.0)).map(|g| item(ModelKey::Gate, cam, g.pos, g.rot, 1.0)));
     v.extend(w.facilities.values().filter(|f| f.system == here && visible(cam, f.pos, 40.0, 20_000.0)).map(|f| item(ModelKey::Facility(f.kind), cam, f.pos, Quat::from_rotation_y(t * 0.05 + f.id as f32), 1.0)));
     v.extend(
@@ -781,7 +814,7 @@ fn scene(w: &World, cam: &CamMats, sys: &StarSystem) -> Vec<Item> {
     v.extend(w.ships.values().filter(|s| s.system == here && visible(cam, s.body.pos, s.stats().radius * 2.0, 12_000.0)).map(|s| Item {
         throttle: s.throttle,
         phase: s.id as f32 * 0.37,
-        ..item(ModelKey::Ship(s.class, s.faction.0, s.look()), cam, s.body.pos, s.body.rot, 1.0)
+        ..item(ModelKey::Ship(s.design), cam, s.body.pos, s.body.rot, 1.0)
     }));
     v
 }
@@ -797,7 +830,12 @@ fn showcase(w: &World, cam: &CamMats, here: SysId, i: usize) -> Option<Item> {
     let fwd = w.view.cam.rot * Vec3::NEG_Z;
     let pos = cam.eye + fwd * r * dist * w.view.zoom;
     let t = w.time as f32;
-    let rot = w.view.cam.rot * Quat::from_rotation_x(0.35) * Quat::from_rotation_y(t * 0.3);
+    let base = w.view.cam.rot * Quat::from_rotation_x(0.35);
+    if let ModelKey::Planet(s, p) = key {
+        let tilt = planets::tilt(&w.galaxy.systems[s as usize].planets[p as usize]);
+        return Some(Item { aux_rot: base * tilt, ..item(key, cam, pos, base * tilt * Quat::from_rotation_y(t * 0.05), scale) });
+    }
+    let rot = base * Quat::from_rotation_y(t * 0.3);
     Some(Item { phase: t, throttle: 0.3, ..item(key, cam, pos, rot, scale) })
 }
 

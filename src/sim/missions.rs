@@ -35,7 +35,7 @@ pub fn offers(w: &World, station: Id) -> Vec<Offer> {
     (0..n as u8)
         .filter_map(|slot| {
             let roll = g.f32();
-            let kind_is_bounty = roll < 0.35 && st.faction != DRIFT && st.faction != INDEPENDENT;
+            let kind_is_bounty = roll < 0.35 && !st.faction.is_pirate() && st.faction != INDEPENDENT;
             let deadline = w.time + DAY_LENGTH * 4.0;
             let m = if kind_is_bounty {
                 let sys = w.galaxy.systems.iter().filter(|s| w.galaxy.hops(st.system, s.id) <= 2).map(|s| s.id).collect::<Vec<_>>();
@@ -120,12 +120,17 @@ pub fn accept(w: World, station: Id, slot: u8) -> World {
 /// Bounty marks are real pirate ships, flagged as wanted.
 fn spawn_mark(w: World, m: Mission, system: SysId) -> (Mission, World) {
     let (id, w) = w.fresh_id();
-    let ((pos, class), w) = w.roll(|g| {
+    let pirates = w.galaxy.pirates_near(system);
+    let generation = w.generation();
+    let ((pos, design), w) = w.roll(|g| {
         let a = g.range(0.0, 6.28);
-        (Vec3::new(a.cos(), 0.0, a.sin()) * g.range(6_000.0, 9_000.0), *g.pick(&[ShipClass::Kestrel, ShipClass::Warden]))
+        let role = *g.pick(&[Role::Fighter, Role::Gunship]);
+        let tier = g.int(1, 2) as u8;
+        let line = super::design::catalog(pirates, role, tier, generation, 3);
+        (Vec3::new(a.cos(), 0.0, a.sin()) * g.range(6_000.0, 9_000.0), *g.pick(&line))
     });
     let name = m.title.split(':').nth(1).and_then(|s| s.split(" in ").next()).unwrap_or("Mark").trim().to_string();
-    let ship = Ship { wanted: Some(m.id), credits: 0, ..new_ship(id, &name, class, DRIFT, system, Body::at(pos, Quat::IDENTITY), Brain::Pirate { lurk: pos, until: f64::MAX }) };
+    let ship = Ship { wanted: Some(m.id), credits: 0, ..new_ship(id, &name, design, system, Body::at(pos, Quat::IDENTITY), Brain::Pirate { lurk: pos, until: f64::MAX }) };
     let m = Mission { kind: MissionKind::Bounty { target: id, system }, ..m };
     (m, World { ships: w.ships.update(id, ship), ..w })
 }

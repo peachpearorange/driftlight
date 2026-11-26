@@ -94,7 +94,8 @@ pub enum Brain {
 pub struct Ship {
     pub id: Id,
     pub name: Rc<str>,
-    pub class: ShipClass,
+    /// The generated design this hull was built to.
+    pub design: DesignKey,
     pub faction: FactionId,
     pub system: SysId,
     pub body: Body,
@@ -107,6 +108,10 @@ pub struct Ship {
     /// Dumping flux fast, defenceless.
     pub venting: bool,
     pub mounts: Vector<Mount>,
+    /// Utility modules in the mid and low slots.
+    pub modules: Vector<ModuleKind>,
+    /// Working numbers of this hull with this fit (see `Ship::refit`).
+    pub fit: ShipStats,
     pub cargo: Cargo,
     /// Fractional mining progress before a whole unit lands in the hold.
     pub ore_acc: f32,
@@ -137,8 +142,18 @@ pub fn mounts(kinds: impl IntoIterator<Item = WeaponKind>) -> Vector<Mount> {
 }
 
 impl Ship {
-    pub fn stats(&self) -> ClassStats {
-        self.class.stats()
+    pub fn stats(&self) -> ShipStats {
+        self.fit
+    }
+    pub fn spec(&self) -> std::rc::Rc<Design> {
+        Design::of(self.design)
+    }
+    /// Recompute fitted stats after the hull, guns or modules change.
+    pub fn refit(self) -> Ship {
+        let guns: Vec<WeaponKind> = self.mounts.iter().map(|m| m.kind).collect();
+        let mods: Vec<ModuleKind> = self.modules.iter().copied().collect();
+        let fit = super::design::fitted(&Design::of(self.design).hull, &guns, &mods);
+        Ship { fit, ..self }
     }
     /// Shields actually standing between us and harm.
     pub fn shielded(&self) -> bool {
@@ -149,10 +164,6 @@ impl Ship {
     }
     pub fn is_player(&self) -> bool {
         matches!(self.brain, Brain::Player)
-    }
-    /// Which procedural hull variant this ship flies.
-    pub fn look(&self) -> u8 {
-        (crate::rng::mix64(self.id as u64) % HULL_VARIANTS as u64) as u8
     }
     pub fn free_cargo(&self) -> u32 {
         self.stats().cargo.saturating_sub(cargo_total(&self.cargo))
@@ -288,6 +299,10 @@ pub enum PlanetKind {
     Lava,
     Gas,
     Barren,
+    /// Runaway greenhouse under a sulphur cloud deck.
+    Toxic,
+    /// Cold, methane-blue giant.
+    IceGiant,
 }
 
 #[derive(Clone, Debug)]
@@ -354,9 +369,28 @@ pub struct StarSystem {
 pub struct Galaxy {
     pub systems: Vec<StarSystem>,
     pub fields: Vec<AsteroidField>,
+    /// The factions that live here (generated; `INDEPENDENT` not included).
+    pub factions: Vec<FactionId>,
 }
 
 impl Galaxy {
+    /// Factions of a temperament, in order of appearance.
+    pub fn with_ethos(&self, e: Ethos) -> impl Iterator<Item = FactionId> + '_ {
+        self.factions.iter().copied().filter(move |f| f.ethos() == e)
+    }
+
+    /// The raiders who prey on `sys`: whoever owns the nearest den system.
+    pub fn pirates_near(&self, sys: SysId) -> FactionId {
+        let here = self.sys(sys).map;
+        self.systems
+            .iter()
+            .filter(|s| s.owner.is_pirate())
+            .min_by(|a, b| a.map.distance(here).total_cmp(&b.map.distance(here)))
+            .map(|s| s.owner)
+            .or_else(|| self.with_ethos(Ethos::Pirate).next())
+            .unwrap_or(INDEPENDENT)
+    }
+
     pub fn sys(&self, id: SysId) -> &StarSystem {
         &self.systems[id.0 as usize]
     }
@@ -548,6 +582,11 @@ pub const ECON_TICK: f32 = 3.0;
 pub const DAY_LENGTH: f64 = 300.0;
 
 impl World {
+    /// Which generation of ship designs the bureaus are on.
+    pub fn generation(&self) -> u32 {
+        self.day() / super::design::GENERATION_DAYS
+    }
+
     pub fn day(&self) -> u32 {
         (self.time / DAY_LENGTH) as u32
     }
@@ -625,7 +664,7 @@ impl World {
 
     pub fn target_name(&self, t: Target) -> String {
         match t {
-            Target::Ship(id) => self.ships.get(&id).map_or("?".into(), |s| format!("{} ({})", s.name, s.stats().name)),
+            Target::Ship(id) => self.ships.get(&id).map_or("?".into(), |s| format!("{} ({})", s.name, s.spec().class)),
             Target::Station(id) => self.stations.get(&id).map_or("?".into(), |s| format!("{} {}", s.name, s.kind.name())),
             Target::Gate(id) => self.gates.get(&id).map_or("?".into(), |g| format!("Gate to {}", self.sys(g.to).name)),
             Target::Asteroid(id) => self.asteroids.get(&id).map_or("?".into(), |a| format!("Asteroid ({} {:.0})", a.ore.name(), a.amount)),

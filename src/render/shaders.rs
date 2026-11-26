@@ -33,6 +33,7 @@ attribute vec3 in_pos;
 attribute vec3 in_normal;
 attribute vec2 in_uv;
 attribute vec4 in_tint;
+attribute vec4 in_tint2;
 attribute vec4 in_misc;
 attribute vec4 in_frame;
 attribute vec4 in_layer;
@@ -49,6 +50,7 @@ varying vec3 v_t;
 varying vec3 v_b;
 varying highp vec2 v_uv;
 varying vec4 v_tint;
+varying vec4 v_tint2;
 varying vec3 v_misc;
 varying float v_lod;
 varying vec4 v_shadow;
@@ -77,6 +79,7 @@ void main() {
     v_lod = log2(max(in_frame.y / sc * pix, 1e-4));
     v_uv = in_uv;
     v_tint = in_tint;
+    v_tint2 = in_tint2;
     v_misc = in_misc.xyz;
     // Normal offset keeps lit faces out of their own shadow.
     vec3 nn = normalize(v_normal);
@@ -101,6 +104,7 @@ varying vec3 v_t;
 varying vec3 v_b;
 varying highp vec2 v_uv;
 varying vec4 v_tint;
+varying vec4 v_tint2;
 varying vec3 v_misc;
 varying float v_lod;
 varying vec4 v_shadow;
@@ -202,6 +206,15 @@ void main() {
     vec3 bump = (v_t * (hu - base.s0.a) + v_b * (hv - base.s0.a)) * bs;
     vec3 tint = v_tint.rgb;
     float wet = v_tint.a;
+    if (v_tint2.a > 0.5) {
+        // Livery masks: shade, trim, bare metal -> this part's paint.
+        vec3 paint = mix(v_tint.rgb, v_tint2.rgb, A.g);
+        // Paint reads as painted metal: a touch desaturated.
+        paint = mix(paint, vec3(dot(paint, vec3(0.3, 0.55, 0.15))), 0.12);
+        A.rgb = mix(paint, vec3(0.6, 0.62, 0.66), A.b) * A.r;
+        tint = vec3(1.0);
+        wet = 0.0;
+    }
     vec3 glass = vec3(0.0);
 
     // ---- layered material: an overlay confined to a band of the part ----

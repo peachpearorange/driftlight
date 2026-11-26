@@ -19,6 +19,9 @@ pub struct Vertex {
     pub uv: [f32; 2],
     /// rgb tint, a = wetness.
     pub tint: [f32; 4],
+    /// Livery: rgb = secondary paint colour, a = 1 decodes the material's
+    /// albedo as (shade, trim mask, bare mask) with `tint` as main paint.
+    pub tint2: [f32; 4],
     /// xy = block origin (atlas px), z = emissive strength, w = bone index.
     pub misc: [f32; 4],
     /// x = projection axis (0,1,2), y = level-0 texels per model unit,
@@ -154,6 +157,10 @@ pub fn bake_mesh(model: &Model, info: &HashMap<Mat, MatInfo>) -> MeshData {
             // Smooth parts (planets) blend their colour field across faces.
             let tint_at = |q: Vec3| part.field.as_ref().map_or(Vec4::new(1.0, 1.0, 1.0, 0.0), |f| f(q));
             let tints = if part.smooth { ps.map(tint_at) } else { [tint_at(centre); 3] };
+            let (tints, tint2) = match part.paint {
+                Some((a, b)) => ([a.extend(0.0); 3], b.extend(1.0).to_array()),
+                None => (tints, [0.0; 4]),
+            };
             let axis = project(centre, n).0;
             let lay = frame.as_ref().filter(|f| f.accepts(n, centre));
             let along = lay.map_or([0.0; 3], |f| f.along(ps, n));
@@ -175,6 +182,7 @@ pub fn bake_mesh(model: &Model, info: &HashMap<Mat, MatInfo>) -> MeshData {
                     normal: sn.to_array(),
                     uv: project(p, n).1.map(|c| c * tpu),
                     tint: tint.to_array(),
+                    tint2,
                     misc: [mi.tile.0 as f32, mi.tile.1 as f32, mi.emissive, part.bone as f32],
                     frame: [axis as f32, tpu, atmo.1, atmo.0],
                     layer,

@@ -8,10 +8,19 @@ flapping through nebula light.
 
 It runs in the browser (wasm + WebGL2) and natively, and all of it is single-threaded.
 
+Nothing is hand-made. Factions, their ship designs, liveries and planets all grow from
+seeds, and there's no end to any of them.
+
+![Generated ship designs from sixteen generated factions](docs/shots/ships.png)
+![Planets baked and lit per pixel](docs/shots/planets.png)
+
+More in `docs/shots/`: stations, the shipyard and outfitting tabs, the galaxy map and
+flight.
+
 ```
 ./build_web.sh && python3 -m http.server -d web 8080   # then open http://localhost:8080
 cargo run --release                                     # native window
-cargo test --release                                    # 27 tests, incl. 10 min of headless universe
+cargo test --release                                    # 33 tests, incl. 10 min of headless universe
 ```
 
 ## Controls
@@ -85,9 +94,17 @@ fight, holds fire near the cap, and backs off to vent.
 
 Weapons are data (`WeaponKind::stats`), and each damage type trades shield damage against
 hull damage. Kinetic autocannons and railguns strip shields, explosive missiles gut hulls,
-and energy pulse lasers sit in between. Every hull has a number of mounts. You fit them
-at the outfitting tab of shipyards, foundries, hubs and pirate dens, and resale is half
-price. Missiles home on your target and burn one unit of Munitions per four shots.
+and energy pulse lasers sit in between.
+
+Fitting works the way EVE's does. Every hull has a **powergrid** (MW), **CPU** (tf),
+internal **volume** (m³) and **high / mid / low slots**. Weapons go in the highs.
+Utility modules go in the mids (shield booster, flux capacitor, afterburner, mining
+laser) and the lows (armour plate, heat sink, cargo expander, gyrostabilizer, nanofiber
+frame, power relay). Every fitting draws power and CPU, and its volume comes out of the
+cargo hold. Repeated modules suffer stacking penalties (100%, 87%, 57%, 28%...). The
+outfitting tab (6) shows the grid and CPU gauges and refuses fits that don't fit; resale
+is half price. Each yard-fresh design comes with a stock fit chosen for its role and
+trimmed to its grid. Missiles home on your target and burn one unit of Munitions per four shots.
 Destroyed ships spill cargo pods (salvage), which your tractor scoops when you fly close.
 
 ### Models are convex hulls
@@ -98,44 +115,127 @@ it rides on. Shapes compose as values:
 
 ```rust
 Model::new()
-    .with(part(Shape::cylinder(8, 1.1, 6.0).taper(0.35), Paint(f)))
+    .with(part(Shape::cylinder(8, 1.1, 6.0).taper(0.35), Livery(k)))
     .with(part(Shape::sphere(24, 0.9).scale(vec3(0.75, 0.55, 1.5)).at_xyz(0.0, 0.55, -1.4), Glass))
-    .symmetric([part(Shape::wedge(3.0, 0.25, 2.4, 0.08).shear(vec2(-0.25, 0.0)).at_xyz(2.1, -0.2, 1.6), Accent(f))])
+    .symmetric([part(Shape::wedge(3.0, 0.25, 2.4, 0.08).shear(vec2(-0.25, 0.0)).at_xyz(2.1, -0.2, 1.6), Trim(k))])
     .glow(glow(Engine, vec3(0.0, 0.0, 4.9), HOT, 2.2))
+    .liveried(paint, trim)
 ```
 
 Hulls can be **rounded**. A rounded part is the Minkowski sum of an inset hull with a
 small sphere, so it keeps its flat faces while every edge and corner becomes a bevel. It
 is still exactly one convex hull. Each surface point is `core + r·d` for a known sphere
 direction `d`, and `d` is the exact bevel normal, so shading is smooth without guesswork
-(`geom/round.rs`). Domes and planets can instead use radial normals.
+(`geom/round.rs`). Domes can instead use radial normals, and moulded organic hulls use
+normals averaged across their facets.
 
-Planets are a single hull of 1,400 points, coloured per face by a spatial field
-(continents, ice caps, wet oceans that catch the sun, gas bands). Station rings and gate
-cores ride animated bones.
+The primitive vocabulary covers cuboids, n-gon prisms and frustums, cones, Fibonacci
+spheres, wedges, ring segments, lofts of any 2D outline (superellipses from round to
+boxy), capsules, gems (bipyramids), knife-edged lenses, chamfered boxes and teardrops.
+Station rings and gate cores ride animated bones.
 
-### Ships are generated
+### Worlds are drawn per pixel
 
-As in Limit Theory, no ship is hand-modelled. `content/shipgen.rs` makes each design
-from `(class, faction, variant)`:
+Planets don't use the hull pipeline (`render/planets.rs`, `render/planet_glsl.rs`). On
+entering a system, each planet's surface, a pure function of direction and its seed, is
+**baked once on the GPU** into two 2048×1024 equirectangular maps with full mip chains:
+albedo plus elevation, and water / cloud / emission / roughness. Recipes differ by kind:
 
-- The class gives the role and size. Haulers grow cargo racks, miners grow drills and ore
-  hoppers, gunships and capitals grow turret batteries, bridge towers and sponsons.
-- The faction gives a design language (`Style`): cross-section sides, rounding,
-  proportions, and whether it tends toward wings, nacelles, fins, spikes, exposed
-  scaffolding or asymmetry. Combine ships are sleek and pod-engined. Prospector ships are
-  scaffolded slabs. Navy ships are tall angular wedges. Drift ships are spiked, with
-  forward-swept blades.
-- The variant seeds everything else.
+* **Terran and ocean worlds**: domain-warped continents, ridged mountain ranges, biomes
+  from temperature and moisture (desert, steppe, forest, jungle, tundra), beaches,
+  snowlines, polar caps, and city lights clustered on temperate coasts.
+* **Desert**: strata, dune seas and canyons. **Ice**: crossing lineae and craters.
+  **Barren**: maria and four scales of craters with rims and ejecta. **Lava**: crust
+  plates whose cracks glow and molten lowland seas.
+* **Gas giants, ice giants and toxic cloud worlds**: turbulent zonal bands, filaments,
+  cyclones, and a great storm oval with a pale collar.
 
-A design is a fold of *features*, each `fn(&Ctx, Model) -> Model`: hull lofts between
-spine sections, bridge, wings, nacelles, engines, fins, struts, greebles, equipment and
-lights. Each feature draws from its own forked RNG, so tweaking one feature never
-reshuffles the others.
+A dense UV sphere (with a duplicated seam column, so mip selection never jumps) is
+then lit per pixel. It gets bump mapping from elevation, a GGX sun glint on water,
+clouds that drift and cast offset shadows, night-side lights and limb scattering. Ring
+shadows land on the globe, and a mip bias near the poles undoes equirect pinching. Up
+close, where the camera outruns the map, four octaves of procedural micro-relief fade
+in. An atmosphere shell adds a halo integrated along the view ray. Rings are a lit
+annulus with a baked radial profile of ringlets and gaps, forward-scattering from
+behind and shadowed by the planet. The star uses the same mesh with animated
+granulation, supergranules, sunspots, faculae and limb darkening.
 
-Liveries are generated too. Each faction's paint is a `Livery` (panel grid, rivets, chip
-and grime levels, gloss, and a motif: stripes, chevrons, camo or tiger slashes), rolled
-from a seed within the faction's temperament.
+### Factions are generated
+
+Any `FactionId` (a `u16`) names a faction: `Faction::of(id)` grows it from the id alone
+and memoizes it (`sim/faction.rs`). A faction gets:
+
+* an **ethos**: mercantile, industrial, military, pirate or collective. The ethos sets
+  where it settles (hubs and farms, outposts and refineries, shipyards, dens), what it
+  flies and how belligerent it is;
+* a **name** grown from syllables and temperament ("Mercantile Guild of Iseen",
+  "Ashen Knives", "Vesar Admiralty") and a short code;
+* **colours**: UI colour, livery paint and trim, a lamp colour for running lights and
+  lasers, and one of the baked livery patterns;
+* a **design language**: cross-section sides and squareness, rounding, proportions,
+  fondness for wings, pods and fins, bare metal versus paint, hot or cold engines. It
+  also carries weights over the hull forms and motifs, with a couple of signature
+  favourites and leanings from its ethos;
+* **relations** to every other faction, pure and symmetric: temperament sets the
+  baseline (everyone hates pirates, navies and traders get along) and a seeded rivalry
+  or friendship adds the rest.
+
+A galaxy just picks which factions live in it: one of each ethos the economy needs plus
+a wildcard or two, drawn from 65,535 possibilities. Systems, stations, patrols, pirates,
+bounties, the map legend and reputation ripples all work from ethos rather than from
+fixed names.
+
+### Ships are designed
+
+As in Limit Theory, no ship is hand-modelled, and there's no fixed list of classes. A
+**design** is named by `DesignKey { faction, role, tier, seed }` and everything else is a
+pure function of it (`sim/design.rs`):
+
+* **Role and tier** (courier, fighter, gunship, hauler, miner, capital; light / standard
+  / heavy) set size and baseline stats: hull, flux, shields, speed, agility, hold,
+  slots, powergrid, CPU, crew, price and the standing needed to buy.
+* The faction's language picks a **hull form**: keel, twin-hull, ring, delta, block,
+  spindle, saucer or cluster. It also picks two to four **motifs**: sleek, armoured,
+  industrial, spined, winged, podded, ringed, organic, monolithic, chromed, ceramic,
+  asymmetric, stacked, trussed, bulbous, hammerhead or crystalline. Some pairings
+  clash, and a rare wildcard keeps catalogues surprising.
+* Form and motifs **change the numbers**. Armoured hulls are tough and slow, trussed
+  ones roomy and fragile, winged ones turn, podded ones accelerate, ringed ones store
+  flux, crystalline ones run hot reactors, and chromed ones shed shield load. Spined
+  hulls may gain a high slot, stacked ones a low, monolithic ones a mid.
+* A **model name** ("Halberd Mk III", "Vexith-47", "Sparrow") and a spec-sheet blurb.
+
+Each faction's bureaus keep a few design lines per role and tier, and each **design
+generation** (every few game days) renews one line. New hulls appear in yards and
+traffic while older ones keep flying, so the supply of designs never runs out. The
+showroom (K) shows the current fleets of this galaxy's factions, then a parade of
+designs from factions that live in other galaxies.
+
+`content/shipgen.rs` turns a design into hulls. First it bends the faction's language
+by the motifs into a per-design `Style`. The cross-section profile is an n-gon,
+superellipse, keel, lens or diamond, with rounding from razor-sharp (crystalline) to
+moulded (organic, with soft normals). A form-specific **body builder** lays down the
+main hull and leaves an attachment spine behind. Then comes a fold of *features*, each
+`fn(&Ctx, Model) -> Model`:
+
+armour plates and hammerhead prows · bridge towers or canopies (domes, teardrops, gems) ·
+wings (swept slabs, forward blades, biplanes, with tip pods) · nacelles (frustum, capsule
+or box pods, one or two pairs) · engines (nozzle clusters, slot exhausts or ring
+exhausts) · fins · spines and dorsal blades · field hoops · spherical tanks · glowing
+crystal growths · trusses with strapped-on tanks and cross-bracing · role equipment
+(cargo pods, tanks or spheres; drills and claw arms; sponsons and hangars) · one weapon
+hardpoint per **high slot** (fixed guns on fighters, turrets of three kinds on bigger
+hulls) · greebles · lights.
+
+Each feature draws from its own forked RNG, so tweaking one never reshuffles the
+others. Plating mixes paint with the faction's preferred bare metals: brushed steel,
+heat-tinted titanium, gunmetal, chrome or brass, plus ceramic tiles on ceramic designs.
+
+Liveries are generated too, and **paint-swappable**. Twelve patterns (panel grids,
+rivets, chips, grime, gloss and a motif: stripes, chevrons, camo or tiger slashes) are
+baked as masks: shade, trim and bare metal. Each part carries its faction's two paint
+colours in the vertex stream, and the shader mixes them, so any number of factions can
+share the atlas.
 
 ### Materials are functions
 
@@ -143,8 +243,8 @@ A material is `point -> Texel { albedo, rough, metal, emit, ao, height }`. It is
 authored on a 32×32 design grid and baked at 128×128, with a full mip chain per tile,
 into two atlases. One expression drives every PBR channel, so features stay
 coherent: a paint chip is also shinier and metallic underneath. The library
-(`gfx/materials.rs`) has about 35 materials, including riveted plating, chipped faction
-liveries, chrome, crinkled gold foil, patinated copper, framed glass, lit windows,
+(`gfx/materials.rs`) has about 40 materials plus 24 livery masks, including riveted
+plating, chipped liveries, chrome, brushed steel, heat-tinted titanium, gunmetal, brass, crinkled gold foil, patinated copper, framed glass, lit windows,
 carbon weave, rust, solar cells, hazard stripes, basalt, ore veins, cracked ice,
 emissive crystal, granulated starfire, bioluminescent skin, chitin and veined membrane.
 
@@ -182,8 +282,7 @@ a capital ship.
 
 Asteroid fields are filled out with **debris clusters**: dozens of small rocks baked
 into one model, scattered through each field as scenery so a field is dense without a
-draw call per pebble. Gas giants have turbulent zonal bands and a storm oval; ringed
-planets get concentric ringlets with gaps.
+draw call per pebble.
 
 ### Lighting and post
 
@@ -235,8 +334,8 @@ src/fp.rs, rng.rs        functional helpers, pure RNG
 src/geom/                convex hull, shape DSL, 3D noise
 src/gfx/                 texel DSL, materials, atlas, models, mesh baking, skinning
 src/content/             procedural ships, stations, gates, asteroids, planets, stars, creatures, greebles
-src/sim/                 world, generation, AI, flight, combat, economy, missions, crew, industry
+src/sim/                 world, generation, factions, ship designs & fitting, AI, flight, combat, economy, missions, crew, industry
 src/ui/                  Elm-style view / update / input, camera math
-src/render/              miniquad renderer (HDR, sky bake, shadows, bloom), GLSL, 5×7 pixel font, icons
+src/render/              miniquad renderer (HDR, sky bake, shadows, bloom), planet bake & shading, GLSL, 5×7 pixel font, icons
 src/main.rs              the one stateful shell
 ```

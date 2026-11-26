@@ -13,8 +13,9 @@ fn all_models_bake() {
     let atlas = bake_atlas(&Mat::all());
     let w = new_world(1);
     let mut keys = vec![ModelKey::Gate, ModelKey::Creature(CreatureKind::LumenRay), ModelKey::Creature(CreatureKind::VoidEel), ModelKey::Star(0), ModelKey::Planet(0, 0), ModelKey::Planet(0, 1)];
-    keys.extend(ShipClass::ALL.iter().flat_map(|&c| (0..5).map(move |f| ModelKey::Ship(c, f, f % 3))));
-    keys.extend([StationKind::Hub, StationKind::Refinery, StationKind::Shipyard, StationKind::Farm, StationKind::Foundry, StationKind::Outpost, StationKind::Den].map(|k| ModelKey::Station(k, 1)));
+    // A few hundred designs across many generated factions, every role and tier.
+    keys.extend((0..300u32).map(|i| ModelKey::Ship(DesignKey { faction: FactionId((i * 7) as u16 % 997), role: Role::ALL[i as usize % 6], tier: (i / 6 % 3) as u8, seed: i.wrapping_mul(2654435761) })));
+    keys.extend([StationKind::Hub, StationKind::Refinery, StationKind::Shipyard, StationKind::Farm, StationKind::Foundry, StationKind::Outpost, StationKind::Den].map(|k| ModelKey::Station(k, w.galaxy.factions[0])));
     keys.extend(FacilityKind::ALL.map(ModelKey::Facility));
     keys.extend((0..8).flat_map(|v| [Commodity::Ore, Commodity::Ice, Commodity::Crystal].map(|c| ModelKey::Asteroid(v, c))));
     for k in keys {

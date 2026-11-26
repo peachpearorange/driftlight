@@ -5,8 +5,9 @@
 //!
 //! ```ignore
 //! Model::new()
-//!     .with(part(Shape::cylinder(8, 1.0, 6.0).taper(0.4), Mat::Paint(f)))
-//!     .symmetric([part(Shape::wedge(4.0, 0.3, 3.0, 0.1).at_xyz(2.5, 0.0, 1.0), Mat::Accent(f))])
+//!     .with(part(Shape::cylinder(8, 1.0, 6.0).taper(0.4), Mat::Livery(k)))
+//!     .symmetric([part(Shape::wedge(4.0, 0.3, 3.0, 0.1).at_xyz(2.5, 0.0, 1.0), Mat::Trim(k))])
+//!     .liveried(paint, trim)
 //! ```
 
 use super::materials::Mat;
@@ -35,10 +36,12 @@ pub struct Part {
     pub layer: Option<Layer>,
     /// Atmosphere: rim-light colour and strength (planets).
     pub atmosphere: Option<(Vec3, f32)>,
+    /// Paint colours (sRGB) for livery materials: (main, secondary).
+    pub paint: Option<(Vec3, Vec3)>,
 }
 
 pub fn part(shape: Shape, mat: Mat) -> Part {
-    Part { shape, mat, bone: 0, field: None, uv_scale: 1.0, round: 0.0, smooth: false, soft: false, layer: None, atmosphere: None }
+    Part { shape, mat, bone: 0, field: None, uv_scale: 1.0, round: 0.0, smooth: false, soft: false, layer: None, atmosphere: None, paint: None }
 }
 
 // ---- layered materials ------------------------------------------------------------
@@ -193,6 +196,10 @@ impl Part {
     pub fn atmosphere(self, colour: Vec3, strength: f32) -> Part {
         Part { atmosphere: Some((colour, strength)), ..self }
     }
+    /// Explicit paint colours for a livery part.
+    pub fn paint(self, main: Vec3, second: Vec3) -> Part {
+        Part { paint: Some((main, second)), ..self }
+    }
     pub fn layer(self, l: Layer) -> Part {
         Part { layer: Some(l), ..self }
     }
@@ -292,6 +299,22 @@ impl Model {
     /// Round every part that has no explicit rounding of its own.
     pub fn rounded(self, r: f32) -> Model {
         Model { parts: self.parts.into_iter().map(|p| if p.round == 0.0 { Part { round: r, ..p } } else { p }).collect(), ..self }
+    }
+
+    /// Give every livery part its colours: `Livery` parts wear `paint` with
+    /// `trim` motifs, `Trim` parts the reverse. Parts painted already keep
+    /// their own.
+    pub fn liveried(self, paint: Vec3, trim: Vec3) -> Model {
+        let parts = self
+            .parts
+            .into_iter()
+            .map(|p| match (p.mat, p.paint) {
+                (Mat::Livery(_), None) => Part { paint: Some((paint, trim)), ..p },
+                (Mat::Trim(_), None) => Part { paint: Some((trim, paint)), ..p },
+                _ => p,
+            })
+            .collect();
+        Model { parts, ..self }
     }
 
     pub fn radius(&self) -> f32 {

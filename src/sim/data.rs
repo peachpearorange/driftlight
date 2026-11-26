@@ -1,7 +1,6 @@
 //! Static game data: commodities, factions, ship classes, station economies.
 //! Plain tables; no behaviour beyond lookups.
 
-use glam::Vec3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Commodity {
@@ -56,130 +55,10 @@ impl Commodity {
     }
 }
 
-// ---- factions ---------------------------------------------------------------
+// ---- factions & ships (generated; see `faction` and `design`) ---------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct FactionId(pub u8);
-
-pub const INDEPENDENT: FactionId = FactionId(0);
-pub const COMBINE: FactionId = FactionId(1);
-pub const PROSPECTORS: FactionId = FactionId(2);
-pub const NAVY: FactionId = FactionId(3);
-pub const DRIFT: FactionId = FactionId(4);
-pub const FACTIONS: [FactionId; 5] = [INDEPENDENT, COMBINE, PROSPECTORS, NAVY, DRIFT];
-
-impl FactionId {
-    pub fn name(self) -> &'static str {
-        ["Independent", "Aurelian Combine", "Free Prospectors", "Vesper Navy", "Red Drift"][self.0 as usize]
-    }
-    pub fn short(self) -> &'static str {
-        ["IND", "AUR", "FPG", "VSN", "RDR"][self.0 as usize]
-    }
-    pub fn color(self) -> Vec3 {
-        [Vec3::new(0.8, 0.8, 0.8), Vec3::new(0.3, 0.85, 0.78), Vec3::new(1.0, 0.62, 0.2), Vec3::new(0.45, 0.6, 1.0), Vec3::new(1.0, 0.3, 0.3)][self.0 as usize]
-    }
-    /// Standing between NPC factions, in [-1, 1].
-    pub fn relation(self, other: FactionId) -> f32 {
-        if self == other {
-            return 1.0;
-        }
-        let (a, b) = if self.0 < other.0 { (self, other) } else { (other, self) };
-        match (a, b) {
-            (_, DRIFT) => -1.0,
-            (COMBINE, NAVY) => 0.6,
-            (COMBINE, PROSPECTORS) => 0.1,
-            (PROSPECTORS, NAVY) => -0.2,
-            (INDEPENDENT, _) => 0.0,
-            _ => 0.0,
-        }
-    }
-}
-
-// ---- ships ------------------------------------------------------------------
-
-/// Procedural hull variants per (class, faction).
-pub const HULL_VARIANTS: u8 = 3;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ShipClass {
-    Wren,
-    Kestrel,
-    Lancer,
-    Mule,
-    Atlas,
-    Prospector,
-    Warden,
-    Sovereign,
-}
-
-/// Hull performance. Shields follow Starsector: raising them turns incoming
-/// damage into *flux* (`shield_eff` flux per point of damage); weapons add
-/// flux too; the hull sheds `flux_diss` per second. Max out and you overload.
-#[derive(Clone, Copy, Debug)]
-pub struct ClassStats {
-    pub name: &'static str,
-    pub blurb: &'static str,
-    pub hull: f32,
-    pub flux_cap: f32,
-    pub flux_diss: f32,
-    pub shield_eff: f32,
-    pub speed: f32,
-    pub accel: f32,
-    pub turn: f32,
-    pub cargo: u32,
-    /// Weapon mounts.
-    pub slots: u32,
-    /// Damage multiplier (gunnery crew raise it).
-    pub gunnery: f32,
-    pub mining: f32,
-    pub price: i64,
-    pub crew: u32,
-    /// Standing with the shipyard's faction needed to buy.
-    pub rep_req: f32,
-    pub radius: f32,
-}
-
-impl ShipClass {
-    pub const ALL: [ShipClass; 8] =
-        [ShipClass::Wren, ShipClass::Kestrel, ShipClass::Lancer, ShipClass::Mule, ShipClass::Atlas, ShipClass::Prospector, ShipClass::Warden, ShipClass::Sovereign];
-
-    pub fn stats(self) -> ClassStats {
-        #[rustfmt::skip]
-        let s = |name, blurb, hull, flux_cap, flux_diss, shield_eff, speed, accel, turn, cargo, slots, mining, price, crew, rep_req, radius| ClassStats {
-            name, blurb, hull, flux_cap, flux_diss, shield_eff, speed, accel, turn, cargo, slots, gunnery: 1.0, mining, price, crew, rep_req, radius,
-        };
-        #[rustfmt::skip]
-        let st = match self {
-            ShipClass::Wren => s("Wren", "Nimble courier. Everyone starts somewhere.", 110.0, 180.0, 22.0, 0.9, 95.0, 70.0, 1.8, 20, 1, 1.0, 9_000, 1, -100.0, 5.0),
-            ShipClass::Kestrel => s("Kestrel", "Interceptor. Two mounts, no patience.", 150.0, 260.0, 38.0, 0.7, 150.0, 130.0, 2.5, 8, 2, 0.5, 34_000, 1, 0.0, 6.0),
-            ShipClass::Lancer => s("Lancer", "Missile frigate. Hits like a freight train, once.", 200.0, 300.0, 34.0, 0.8, 120.0, 95.0, 2.0, 12, 3, 0.4, 58_000, 2, 10.0, 7.5),
-            ShipClass::Mule => s("Mule", "Slab-sided hauler with a cavernous hold.", 340.0, 240.0, 26.0, 1.0, 72.0, 32.0, 0.8, 120, 1, 0.6, 46_000, 2, 0.0, 11.0),
-            ShipClass::Atlas => s("Atlas", "Bulk freighter. A warehouse with engines.", 620.0, 320.0, 30.0, 1.0, 58.0, 22.0, 0.55, 300, 2, 0.5, 145_000, 3, 15.0, 18.0),
-            ShipClass::Prospector => s("Prospector", "Rock-cracker. Heavy beam, armoured nose.", 260.0, 220.0, 26.0, 0.9, 78.0, 42.0, 1.0, 80, 1, 3.0, 42_000, 2, 0.0, 9.0),
-            ShipClass::Warden => s("Warden", "Gunship of the line. Four mounts.", 520.0, 700.0, 70.0, 0.6, 105.0, 75.0, 1.3, 30, 4, 0.6, 125_000, 3, 20.0, 12.0),
-            ShipClass::Sovereign => s("Sovereign", "A corvette. A statement. A home.", 1400.0, 1600.0, 140.0, 0.5, 88.0, 46.0, 0.75, 160, 6, 2.0, 420_000, 5, 45.0, 22.0),
-        };
-        st
-    }
-
-    /// What this class carries out of the yard.
-    pub fn loadout(self, f: FactionId) -> Vec<WeaponKind> {
-        use WeaponKind::*;
-        let favourite = match f {
-            NAVY => Railgun,
-            DRIFT | PROSPECTORS => Autocannon,
-            _ => PulseLaser,
-        };
-        match self {
-            ShipClass::Wren | ShipClass::Mule | ShipClass::Prospector => vec![PulseLaser],
-            ShipClass::Kestrel => vec![favourite, Autocannon],
-            ShipClass::Lancer => vec![Missiles, Missiles, PulseLaser],
-            ShipClass::Atlas => vec![PulseLaser, PulseLaser],
-            ShipClass::Warden => vec![favourite, Autocannon, PulseLaser, Missiles],
-            ShipClass::Sovereign => vec![Railgun, favourite, PulseLaser, PulseLaser, Missiles, Missiles],
-        }
-    }
-}
+pub use super::design::{Design, DesignKey, ModuleKind, Role, ShipStats, Slot};
+pub use super::faction::{Ethos, Faction, FactionId, INDEPENDENT};
 
 // ---- weapons -----------------------------------------------------------------
 
@@ -345,13 +224,26 @@ impl StationKind {
         }
     }
 
-    pub fn sells_ships(self) -> &'static [ShipClass] {
+    /// Which hull roles the yard here builds.
+    pub fn sells_roles(self) -> &'static [Role] {
         match self {
-            StationKind::Shipyard => &ShipClass::ALL,
-            StationKind::Hub => &[ShipClass::Wren, ShipClass::Mule],
-            StationKind::Outpost => &[ShipClass::Wren, ShipClass::Prospector],
-            StationKind::Den => &[ShipClass::Kestrel, ShipClass::Lancer],
-            StationKind::Foundry => &[ShipClass::Lancer, ShipClass::Atlas],
+            StationKind::Shipyard => &Role::ALL,
+            StationKind::Hub => &[Role::Courier, Role::Hauler],
+            StationKind::Outpost => &[Role::Courier, Role::Miner],
+            StationKind::Den => &[Role::Fighter, Role::Gunship],
+            StationKind::Foundry => &[Role::Gunship, Role::Hauler, Role::Miner],
+            _ => &[],
+        }
+    }
+
+    /// Utility modules on the outfitting rack.
+    pub fn sells_modules(self) -> &'static [ModuleKind] {
+        use ModuleKind::*;
+        match self {
+            StationKind::Shipyard | StationKind::Foundry => &ModuleKind::ALL,
+            StationKind::Hub => &[ShieldBooster, FluxCapacitor, CargoExpander, Afterburner],
+            StationKind::Den => &[Afterburner, Gyrostabilizer, Nanofiber, HeatSink],
+            StationKind::Outpost | StationKind::Refinery => &[MiningLaser, CargoExpander, ArmorPlate],
             _ => &[],
         }
     }

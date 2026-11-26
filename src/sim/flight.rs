@@ -10,14 +10,14 @@ pub const CRUISE_MULT: f32 = 9.0;
 pub const BOOST_MULT: f32 = 2.2;
 
 /// Stats after crew perks (crew only serve the player).
-pub fn effective_stats(w: &World, s: &Ship) -> ClassStats {
+pub fn effective_stats(w: &World, s: &Ship) -> ShipStats {
     let base = s.stats();
     if !s.is_player() {
         return base;
     }
     let p = &w.player;
     let pilot = 1.0 + 0.04 * p.crew_skill(CrewRole::Pilot);
-    ClassStats {
+    ShipStats {
         speed: base.speed * pilot,
         turn: base.turn * pilot,
         accel: base.accel * pilot,
@@ -28,7 +28,7 @@ pub fn effective_stats(w: &World, s: &Ship) -> ClassStats {
     }
 }
 
-fn fly_ship(st: &ClassStats, repair: f32, s: Ship, dt: f32) -> Ship {
+fn fly_ship(st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship {
     let c = s.controls;
     let speed_mult = if c.cruise { CRUISE_MULT } else if c.boost { BOOST_MULT } else { 1.0 };
     let turn_mult = if c.cruise { 0.45 } else { 1.0 };
@@ -117,7 +117,7 @@ mod tests {
 
     #[test]
     fn full_throttle_approaches_top_speed_forward() {
-        let s = new_ship(1, "t", ShipClass::Kestrel, COMBINE, SysId(0), Body::default(), Brain::Player);
+        let s = new_ship(1, "t", DesignKey { faction: FactionId(7), role: Role::Fighter, tier: 1, seed: 3 }, SysId(0), Body::default(), Brain::Player);
         let s = Ship { controls: Controls { thrust: Vec3::NEG_Z, ..Default::default() }, ..s };
         let st = s.stats();
         let s = (0..600).fold(s, |s, _| fly_ship(&st, 0.0, s, 1.0 / 60.0));

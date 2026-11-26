@@ -48,7 +48,8 @@ fn autopilot_follows_a_route_across_systems() {
     let w = update(w, Msg::PlotRoute(far));
     assert!(w.view.autopilot);
     // Make the trip safe: nobody hates us for this test.
-    let w = w.with_player(|p| Player { rep: p.rep.update(DRIFT, 50.0), ..p });
+    let pirates: Vec<FactionId> = w.galaxy.with_ethos(Ethos::Pirate).collect();
+    let w = w.with_player(|p| Player { rep: pirates.iter().fold(p.rep.clone(), |r, &f| r.update(f, 50.0)), ..p });
     let w = (0..hops * 4).fold(w, |w, _| if w.here() == far { w } else { tick(w, 30.0) });
     assert_eq!(w.here(), far, "autopilot did not arrive after {hops} hops");
 }
@@ -74,8 +75,10 @@ fn shooting_a_pirate_to_death_pays_a_bounty() {
     let (id, w) = w.fresh_id();
     let target_pos = me.body.pos + me.body.forward() * 200.0;
     // Nearly flux-capped: the first hit on its shields overloads it.
-    let cap = ShipClass::Wren.stats().flux_cap;
-    let pirate = Ship { brain: Brain::Pirate { lurk: target_pos, until: f64::MAX }, hull: 5.0, flux: cap - 1.0, ..gen::new_ship(id, "Test Mark", ShipClass::Wren, DRIFT, me.system, Body::at(target_pos, Quat::IDENTITY), Brain::Player) };
+    let raiders = w.galaxy.pirates_near(me.system);
+    let mark = gen::new_ship(id, "Test Mark", DesignKey { faction: raiders, role: Role::Courier, tier: 0, seed: 1 }, me.system, Body::at(target_pos, Quat::IDENTITY), Brain::Player);
+    let cap = mark.stats().flux_cap;
+    let pirate = Ship { brain: Brain::Pirate { lurk: target_pos, until: f64::MAX }, hull: 5.0, flux: cap - 1.0, ..mark };
     let w = World { ships: w.ships.update(id, pirate), ..w };
     let credits = w.player.credits;
     let w = w.with_ship(pid, |s| Ship { controls: Controls { fire: true, ..Default::default() }, ..s });
@@ -84,7 +87,8 @@ fn shooting_a_pirate_to_death_pays_a_bounty() {
     assert!(!w.ships.contains_key(&id), "pirate survived");
     assert!(w.player.credits > credits, "no bounty");
     assert_eq!(w.player.kills, 1);
-    assert!(w.player.standing(NAVY) > 0.0, "the Navy should appreciate it");
+    let navy = w.galaxy.with_ethos(Ethos::Military).next().unwrap();
+    assert!(w.player.standing(navy) > 0.0, "the navy should appreciate it");
 }
 
 #[test]
@@ -92,10 +96,13 @@ fn buying_a_ship_trades_in_the_old_one() {
     let w = gen::new_world(16);
     let yard = w.stations.values().find(|s| s.kind == StationKind::Shipyard || s.kind == StationKind::Hub).unwrap().clone();
     let w = w.with_view(|v| View { mode: Mode::Docked { station: yard.id, tab: Tab::Shipyard }, ..v }).credit(100_000);
-    let w = update(w, Msg::BuyShip(ShipClass::Mule));
+    let old = w.player_ship().unwrap().stats().price;
+    let offer = *driftlight::sim::shipyard::offers(&w, yard.id).iter().find(|k| Design::of(**k).hull.rep_req <= 0.0).expect("something for sale");
+    let w = update(w, Msg::BuyShip(offer));
     let s = w.player_ship().unwrap();
-    assert_eq!(s.class, ShipClass::Mule);
-    assert_eq!(w.player.credits, 103_000 - (ShipClass::Mule.stats().price - ShipClass::Wren.stats().price / 2));
+    assert_eq!(s.design, offer);
+    assert_eq!(w.player.credits, 103_000 - (Design::of(offer).hull.price - old / 2));
+    assert!(s.mounts.len() as u32 <= s.stats().slots && s.hull == s.stats().hull);
 }
 
 #[test]
@@ -103,7 +110,8 @@ fn hiring_crew_improves_the_ship() {
     let w = gen::new_world(17);
     let st = w.player.home;
     let pid = w.player.ship;
-    let w = w.credit(50_000).with_ship(pid, |s| Ship { class: ShipClass::Sovereign, ..s });
+    let big = DesignKey { faction: w.galaxy.factions[0], role: Role::Capital, tier: 1, seed: 5 };
+    let w = w.credit(50_000).with_ship(pid, |s| Ship { design: big, ..s }.refit());
     let cands = driftlight::sim::crew::candidates(&w, st);
     let w = cands.iter().fold(w, |w, c| update(w, Msg::Hire(c.name.clone())));
     assert_eq!(w.player.crew.len(), cands.len());
@@ -130,12 +138,13 @@ fn facilities_earn_money() {
 fn death_respawns_at_home_in_a_wren() {
     let w = update(gen::new_world(19), Msg::Undock);
     let pid = w.player.ship;
-    let w = w.with_ship(pid, |s| Ship { class: ShipClass::Warden, hull: 1.0, shield_up: false, ..s });
+    let gunship = DesignKey { faction: w.galaxy.factions[2], role: Role::Gunship, tier: 1, seed: 2 };
+    let w = w.with_ship(pid, |s| Ship { design: gunship, hull: 1.0, shield_up: false, ..s }.refit());
     let w = driftlight::sim::combat::damage(w, driftlight::sim::events::Victim::Ship(pid), 50.0, driftlight::sim::data::DamageType::Energy, 9999, Vec3::ZERO);
     assert!(matches!(w.view.mode, Mode::Dead { .. }));
     let w = tick(w, 6.0);
     assert!(matches!(w.view.mode, Mode::Docked { .. }));
-    assert_eq!(w.player_ship().unwrap().class, ShipClass::Wren);
+    assert_eq!(w.player_ship().unwrap().design, gen::starter(w.player.home as u64));
 }
 
 #[test]
@@ -166,12 +175,26 @@ fn outfitting_swaps_weapons_for_credits() {
     let w = World { stations: w.stations.update(station, Station { kind: StationKind::Shipyard, ..w.stations[&station].clone() }), ..w };
     let w = w.credit(50_000);
     let before = w.player.credits;
-    let w = update(w, Msg::Fit(0, WeaponKind::Railgun));
+    let old = w.player_ship().unwrap().mounts[0].kind;
+    let w = update(w, Msg::Fit(0, WeaponKind::Autocannon));
     let me = w.player_ship().unwrap();
-    assert_eq!(me.mounts[0].kind, WeaponKind::Railgun);
-    assert_eq!(w.player.credits, before - WeaponKind::Railgun.stats().price + WeaponKind::PulseLaser.stats().price / 2);
+    assert_eq!(me.mounts[0].kind, WeaponKind::Autocannon);
+    assert_eq!(w.player.credits, before - WeaponKind::Autocannon.stats().price + old.stats().price / 2);
     let w = update(w, Msg::Strip(0));
     assert!(w.player_ship().unwrap().mounts.is_empty());
+    // Modules: fitting one costs grid and CPU and shows up in the stats.
+    let me = w.player_ship().unwrap().clone();
+    let free = w.player_ship().unwrap().modules.len();
+    let w = w.with_ship(me.id, |s| Ship { modules: Default::default(), ..s }.refit());
+    let cargo0 = w.player_ship().unwrap().stats().cargo;
+    let w = update(w, Msg::FitModule(ModuleKind::CargoExpander));
+    let me = w.player_ship().unwrap();
+    assert_eq!(me.modules.len(), 1, "had {free} before");
+    assert!(me.stats().cargo > cargo0);
+    // A hull can't take more than its powergrid allows.
+    let w = (0..10).fold(w, |w, _| update(w, Msg::FitModule(ModuleKind::Afterburner)));
+    let r = driftlight::sim::shipyard::report(w.player_ship().unwrap());
+    assert!(r.ok(), "overfitted: {r:?}");
 }
 
 #[test]
@@ -179,7 +202,7 @@ fn wrecks_leave_pods_that_can_be_scooped() {
     let w = update(gen::new_world(23), Msg::Undock);
     let me = w.player_ship().unwrap().clone();
     let (id, w) = w.fresh_id();
-    let mut victim = gen::new_ship(id, "Loot Piñata", ShipClass::Mule, COMBINE, me.system, Body::at(me.body.pos + Vec3::new(0.0, 0.0, 30.0), Quat::IDENTITY), Brain::Player);
+    let mut victim = gen::new_ship(id, "Loot Piñata", DesignKey { faction: w.galaxy.factions[0], role: Role::Hauler, tier: 0, seed: 4 }, me.system, Body::at(me.body.pos + Vec3::new(0.0, 0.0, 30.0), Quat::IDENTITY), Brain::Player);
     victim.cargo = victim.cargo.update(Commodity::Food, 40);
     let w = World { ships: w.ships.update(id, Ship { brain: Brain::Trader(TradeStage::Pick), ..victim }), ..w };
     let w = driftlight::sim::combat::damage(w, driftlight::sim::events::Victim::Ship(id), 99_999.0, driftlight::sim::data::DamageType::Explosive, 4242, Vec3::ZERO);

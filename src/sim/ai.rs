@@ -124,7 +124,7 @@ fn attacker<'a>(w: &'a World, s: &Ship) -> Option<&'a Ship> {
 // ---- trade planning ---------------------------------------------------------
 
 fn can_dock(s: &Ship, st: &Station) -> bool {
-    (st.kind == StationKind::Den) == (s.faction == DRIFT) || st.faction == s.faction
+    (st.kind == StationKind::Den) == s.faction.is_pirate() || st.faction == s.faction
 }
 
 /// Best (buy-at, item, sell-at) within one jump. Pure search over markets.

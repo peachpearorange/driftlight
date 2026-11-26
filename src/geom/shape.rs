@@ -66,6 +66,69 @@ impl Shape {
         })
     }
 
+    /// Extrude a closed 2D outline (XY) along Z, front outline scaled by
+    /// `front`: any cross-section becomes a prism or a frustum.
+    pub fn loft(outline: &[glam::Vec2], l: f32, front: f32) -> Shape {
+        let ring = |k: f32, z: f32| outline.iter().map(move |p| Vec3::new(p.x * k, p.y * k, z));
+        Shape::from_points(ring(front, -l * 0.5).chain(ring(1.0, l * 0.5)))
+    }
+
+    /// Two spheres shrink-wrapped: a pill along Z.
+    pub fn capsule(n: usize, r: f32, l: f32) -> Shape {
+        let half = (l * 0.5 - r).max(0.0);
+        Shape::sphere(n, r).at(Vec3::new(0.0, 0.0, -half)).hull_with(Shape::sphere(n, r).at(Vec3::new(0.0, 0.0, half)))
+    }
+
+    /// Bipyramid gem along Z: an `n`-gon girdle at `girdle` (0 = front tip,
+    /// 1 = back tip) with pointed ends.
+    pub fn gem(n: usize, r: f32, l: f32, girdle: f32) -> Shape {
+        let z = -l * 0.5 + l * girdle;
+        let ring = (0..n).map(|i| {
+            let a = (i as f32 + 0.5) / n as f32 * TAU;
+            Vec3::new(a.cos() * r, a.sin() * r, z)
+        });
+        Shape::from_points(ring.chain([Vec3::new(0.0, 0.0, -l * 0.5), Vec3::new(0.0, 0.0, l * 0.5)]))
+    }
+
+    /// A lens: a flat disc in XZ whose rim is a knife edge.
+    pub fn lens(n: usize, r: f32, t: f32) -> Shape {
+        let rim = (0..n).map(|i| {
+            let a = (i as f32 + 0.5) / n as f32 * TAU;
+            Vec3::new(a.cos() * r, 0.0, a.sin() * r)
+        });
+        let cap = |y: f32| (0..n).map(move |i| {
+            let a = (i as f32 + 0.5) / n as f32 * TAU;
+            Vec3::new(a.cos() * r * 0.55, y, a.sin() * r * 0.55)
+        });
+        Shape::from_points(rim.chain(cap(t * 0.5)).chain(cap(-t * 0.5)))
+    }
+
+    /// Box with its four long edges (along Z) chamfered by `c`.
+    pub fn chamfered(w: f32, h: f32, l: f32, c: f32) -> Shape {
+        let (x, y) = (w * 0.5, h * 0.5);
+        let c = c.min(x).min(y);
+        let outline = [(x, y - c), (x - c, y), (-x + c, y), (-x, y - c), (-x, -y + c), (-x + c, -y), (x - c, -y), (x, -y + c)].map(|(a, b)| glam::Vec2::new(a, b));
+        Shape::loft(&outline, l, 1.0)
+    }
+
+    /// Teardrop along Z: round front, tapering to a point behind.
+    pub fn teardrop(n: usize, r: f32, l: f32) -> Shape {
+        Shape::sphere(n, r).at(Vec3::new(0.0, 0.0, -l * 0.5 + r)).hull_with(Shape::from_points([Vec3::new(0.0, 0.0, l * 0.5)]))
+    }
+
+    /// Superellipse outline with `n` points, half-extents `a`, `b` and
+    /// exponent `e` (2 = ellipse; larger = squarer).
+    pub fn superellipse(n: usize, a: f32, b: f32, e: f32) -> Vec<glam::Vec2> {
+        (0..n)
+            .map(|i| {
+                let t = (i as f32 + 0.5) / n as f32 * TAU;
+                let (c, s) = (t.cos(), t.sin());
+                let k = 2.0 / e;
+                glam::Vec2::new(a * c.signum() * c.abs().powf(k), b * s.signum() * s.abs().powf(k))
+            })
+            .collect()
+    }
+
     /// Torus-like ring approximated by `segs` separate boxes is a *model*
     /// concern; here we provide a single ring segment between two angles.
     pub fn ring_segment(r_in: f32, r_out: f32, thick: f32, a0: f32, a1: f32) -> Shape {

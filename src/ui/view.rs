@@ -132,7 +132,7 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
             }
         } else if let Target::Station(id) = t {
             if let Some(stn) = w.stations.get(&id) {
-                v.push(text(r.x + 4.0 * s, r.y + 4.0 * s + 2.0 * l, stn.faction.name(), col));
+                v.push(text(r.x + 4.0 * s, r.y + 4.0 * s + 2.0 * l, stn.faction.name().to_string(), col));
                 v.push(text(r.x + 4.0 * s, r.y + 4.0 * s + 3.0 * l, format!("STANDING {:+.0}", w.player.standing(stn.faction)), DIM));
             }
         }
@@ -320,7 +320,10 @@ fn map(w: &World, sc: &Screen) -> Vec<Widget> {
     let r = Rect::new(20.0 * s, 20.0 * s, sc.w - 40.0 * s, sc.h - 40.0 * s);
     let mut v: Vec<Widget> = panel(r).into();
     v.push(text(r.x + 6.0 * s, r.y + 5.0 * s, "GALAXY MAP - CLICK A SYSTEM TO PLOT A ROUTE   [M] CLOSE", ACCENT));
+    // Leave room at the bottom for the faction legend (two columns).
+    let legend_rows = w.galaxy.factions.len().div_ceil(2) as f32;
     let inner = r.inset(30.0 * s);
+    let inner = Rect::new(inner.x, inner.y, inner.w, inner.h - legend_rows * l);
     let to_screen = |p: Vec2| Vec2::new(inner.x + p.x / 100.0 * inner.w, inner.y + p.y / 60.0 * inner.h);
     let here = w.here();
     let route: Vec<SysId> = std::iter::once(here).chain(w.view.route.iter().copied()).collect();
@@ -356,18 +359,19 @@ fn map(w: &World, sc: &Screen) -> Vec<Widget> {
         v.push(button(Rect::new(p.x - 4.0 * s, p.y + k, sc.text_w(&sys.name, 1.0) + 8.0 * s, l), sys.name.to_string(), Msg::PlotRoute(sys.id), sys.id != here));
         v.push(emblem(p.x - 4.0 * s, p.y + k + l - s, col));
         v.push(text(p.x + 7.0 * s, p.y + k + l, format!("{} {}", sys.owner.short(), stations), col * Vec4::new(1.0, 1.0, 1.0, 0.8)));
-        if crate::sim::combat::hostile_to_player(w, DRIFT) && sys.owner == DRIFT {
+        if sys.owner.is_pirate() && crate::sim::combat::hostile_to_player(w, sys.owner) {
             v.extend(labelled(p.x - 4.0 * s, p.y + k + 2.0 * l + if sys.fauna.is_some() { l } else { 0.0 }, s, Icon::Skull, "PIRATES", BAD));
         }
         if sys.fauna.is_some() {
             v.push(text(p.x - 2.0 * s, p.y + k + 2.0 * l, "FAUNA", Vec4::new(0.5, 1.0, 1.0, 0.8)));
         }
     }
-    let legend = FACTIONS.iter().skip(1).map(|f| (f.name(), f.color()));
-    for (i, (name, c)) in legend.enumerate() {
-        let y = r.y + r.h - l * (4 - i) as f32 - 4.0 * s;
-        v.push(emblem(r.x + 6.0 * s, y - s, rgb(c)));
-        v.push(text(r.x + 17.0 * s, y, format!("{} {:+.0}", name, w.player.standing(FACTIONS[i + 1])), rgb(c)));
+    for (i, &f) in w.galaxy.factions.iter().enumerate() {
+        let y = r.y + r.h - l * (legend_rows - (i / 2) as f32) - 4.0 * s;
+        let x = r.x + (i % 2) as f32 * r.w * 0.5;
+        let c = f.color();
+        v.push(emblem(x + 6.0 * s, y - s, rgb(c)));
+        v.push(text(x + 17.0 * s, y, format!("{} {:+.0}  {}", f.name(), w.player.standing(f), f.ethos().name().to_uppercase()), rgb(c)));
     }
     v
 }
@@ -440,29 +444,34 @@ fn shipyard_tab(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
     let l = sc.line();
     let s = sc.s;
     let Some(me) = w.player_ship() else { return vec![] };
-    let mut v = vec![text(b.x, b.y, format!("YOU FLY A {}. TRADE-IN VALUE {} CR. REPAIRS ARE FREE WHILE DOCKED.", me.stats().name.to_uppercase(), shipyard::trade_in(me)), DIM)];
-    let classes = st.kind.sells_ships();
-    if classes.is_empty() {
-        v.push(text(b.x, b.y + l * 2.0, "NO SHIPYARD HERE. TRY A NAVY SHIPYARD OR A TRADE HUB.", TEXT));
+    let mine = me.spec();
+    let mut v = vec![text(b.x, b.y, format!("YOU FLY A {}. TRADE-IN {} CR. REPAIRS FREE WHILE DOCKED.", clip(&mine.title(), 30).to_uppercase(), shipyard::trade_in(me)), DIM)];
+    let offers = shipyard::offers(w, st.id);
+    if offers.is_empty() {
+        v.push(text(b.x, b.y + l * 2.0, "NO SHIPYARD HERE. TRY A SHIPYARD, HUB, FOUNDRY OR OUTPOST.", TEXT));
         return v;
     }
-    v.push(text(b.x + 11.0 * s, b.y + l, format!("{:<11}{:>7}{:>6}{:>6}{:>5}{:>5}{:>4}{:>5}", "CLASS", "COST", "HULL", "FLUX", "SPD", "CRG", "MNT", "CREW"), DIM));
-    for (i, &c) in classes.iter().enumerate() {
-        let y = b.y + l * (2.2 + i as f32 * 1.75);
-        let k = c.stats();
-        let q = shipyard::quote(w, st.id, c);
-        v.extend(labelled(b.x, y, s, Icon::Ship, format!("{:<11}{:>7}{:>6.0}{:>6.0}{:>5.0}{:>5}{:>4}{:>5}", k.name, k.price, k.hull, k.flux_cap, k.speed, k.cargo, k.slots, k.crew), TEXT));
-        v.push(text(b.x + 15.0 * s, y + l * 0.8, k.blurb, DIM));
+    v.push(text(b.x + 15.0 * s, b.y + l, format!("{:<24}{:>8}{:>6}{:>5}{:>5}{:>7}", "MODEL / CLASS", "COST", "HULL", "SPD", "HOLD", "H/M/L"), DIM));
+    for (i, &k) in offers.iter().enumerate() {
+        let y = b.y + l * (2.2 + i as f32 * 2.55);
+        let d = Design::of(k);
+        let h = d.hull;
+        let (guns, mods) = d.stock_fit();
+        let fit = crate::sim::design::fitted(&h, &guns, &mods);
+        let q = shipyard::quote(w, st.id, k);
+        v.extend(labelled(b.x, y, s, Icon::Ship, format!("{:<24}{:>8}{:>6.0}{:>5.0}{:>5}{:>7}", clip(&d.title(), 23), h.price, fit.hull, fit.speed, fit.cargo, format!("{}/{}/{}", h.high, h.mid, h.low)), TEXT));
+        let motifs = d.motifs.iter().map(|m| m.name()).collect::<Vec<_>>().join(", ");
+        v.push(text(b.x + 15.0 * s, y + l * 0.85, clip(&format!("PG {:.0}  CPU {:.0}  {} HULL: {}", h.power, h.cpu, d.form.name(), motifs), 64).to_uppercase(), DIM));
         let (label, ok) = match q {
             Ok(cost) => (format!("BUY {}", cost), cost <= w.player.credits),
-            Err(e) => (e, false),
+            Err(_) if w.player.standing(st.faction) < h.rep_req => (format!("NEED {:+.0} REP", h.rep_req), false),
+            Err(e) => (clip(&e, 16), false),
         };
         let bw = sc.text_w(&label, 1.0) + 8.0 * s;
-        v.push(button(Rect::new(b.x + b.w - bw, y - s, bw, l - s), label, Msg::BuyShip(c), ok));
+        v.push(button(Rect::new(b.x + b.w - bw, y - s, bw, l - s), label, Msg::BuyShip(k), ok));
     }
     v
 }
-
 fn jobs(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
     let l = sc.line();
     let s = sc.s;
@@ -534,15 +543,42 @@ fn industry_tab(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
     v
 }
 
+fn module_icon(k: ModuleKind) -> Icon {
+    match k {
+        ModuleKind::ShieldBooster => Icon::Shield,
+        ModuleKind::FluxCapacitor | ModuleKind::HeatSink | ModuleKind::PowerRelay => Icon::Flux,
+        ModuleKind::CargoExpander => Icon::Cargo,
+        ModuleKind::MiningLaser => Icon::Ore,
+        _ => Icon::Hull,
+    }
+}
+
 fn outfit_tab(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
     let l = sc.line();
     let s = sc.s;
     let Some(me) = w.player_ship() else { return vec![] };
+    let d = me.spec();
+    let rep = shipyard::report(me);
+    let stats = me.stats();
     let rack = st.kind.sells_weapons();
-    let slots = me.stats().slots as usize;
-    let mut v = vec![text(b.x, b.y, format!("{} MOUNTS ON YOUR {}. RESALE IS HALF PRICE.", slots, me.stats().name.to_uppercase()), DIM)];
+    let mod_rack = st.kind.sells_modules();
+    let slots = stats.slots as usize;
+    let mut v = vec![text(b.x, b.y, format!("{}  HOLD {}  SLOTS H{}/{} M{}/{} L{}/{}", clip(&d.title(), 28).to_uppercase(), stats.cargo, rep.high.0, rep.high.1, rep.mid.0, rep.mid.1, rep.low.0, rep.low.1), DIM)];
+    // Powergrid and CPU gauges.
+    let gauge = |v: &mut Vec<Widget>, x: f32, label: &str, used: f32, max: f32, c: Vec4| {
+        let over = used > max + 1e-3;
+        v.push(text(x, b.y + l, format!("{} {:.0}/{:.0}", label, used, max), if over { BAD } else { c }));
+        v.extend(bar(Rect::new(x + 82.0 * s, b.y + l + s, 70.0 * s, 6.0 * s), (used / max.max(1.0)).min(1.0), if over { BAD } else { c }));
+    };
+    gauge(&mut v, b.x, "PG MW", rep.power, rep.power_max, GOLD);
+    gauge(&mut v, b.x + 170.0 * s, "CPU TF", rep.cpu, rep.cpu_max, ACCENT);
+    v.push(text(b.x + 340.0 * s, b.y + l, "RESALE 1/2", DIM));
+
+    // High slots: weapons, with the rack's options on each row.
+    let y0 = b.y + l * 2.3;
+    v.push(text(b.x, y0, "HIGH SLOTS", DIM));
     for i in 0..slots {
-        let y = b.y + l * (1.2 + i as f32);
+        let y = y0 + l * (1.0 + i as f32);
         let m = me.mounts.get(i);
         let label = m.map_or("- EMPTY -".to_string(), |m| m.kind.stats().name.to_uppercase());
         v.push(text(b.x, y, format!("{}", i + 1), DIM));
@@ -550,7 +586,6 @@ fn outfit_tab(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
         if m.is_some() {
             v.push(button(Rect::new(b.x + 100.0 * s, y - s, 34.0 * s, l - s), "SELL", Msg::Strip(i as u8), true));
         }
-        // Buttons to fit each rack item into this mount.
         for (j, &k) in rack.iter().enumerate() {
             let price = k.stats().price - m.map_or(0, |m| shipyard::resale(m.kind));
             let bx = b.x + 140.0 * s + j as f32 * 38.0 * s;
@@ -559,21 +594,54 @@ fn outfit_tab(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
             v.push(button(Rect::new(bx + 10.0 * s, y - s, 26.0 * s, l - s), format!("{}K", (price.max(0) + 500) / 1000), Msg::Fit(i as u8, k), !same && price <= w.player.credits));
         }
     }
-    let y0 = b.y + l * (1.6 + slots.max(1) as f32);
-    if rack.is_empty() {
-        v.push(text(b.x, y0, "NO WEAPONS RACK HERE. SHIPYARDS AND FOUNDRIES STOCK EVERYTHING.", TEXT));
+    if !rack.is_empty() && slots > 0 {
+        let rx = b.x + 140.0 * s + rack.len() as f32 * 38.0 * s + 4.0 * s;
+        for (j, &k) in rack.iter().enumerate() {
+            let ws = k.stats();
+            let (pg, cpu, _) = crate::sim::design::weapon_fit(k);
+            v.push(text(rx, y0 + l * (1.0 + j as f32), clip(&format!("{} {:.0}{} PG{:.0} CPU{:.0}", ws.name, ws.damage, ws.dtype.name(), pg, cpu), 30).to_uppercase(), DIM));
+        }
+    }
+
+    // Mid and low slots: fitted modules, two to a row.
+    let y1 = y0 + l * (1.4 + slots.max(rack.len().min(4)) as f32);
+    v.push(text(b.x, y1, format!("MID {}/{}  LOW {}/{}", rep.mid.0, rep.mid.1, rep.low.0, rep.low.1), DIM));
+    let half = b.w * 0.5;
+    for (i, &k) in me.modules.iter().enumerate() {
+        let (x, y) = (b.x + (i % 2) as f32 * half, y1 + l * (1.0 + (i / 2) as f32));
+        let ms = k.stats();
+        v.extend(labelled(x, y, s, module_icon(k), format!("{} {}", if ms.slot == Slot::Mid { "M" } else { "L" }, ms.name.to_uppercase()), TEXT));
+        v.push(button(Rect::new(x + half - 44.0 * s, y - s, 34.0 * s, l - s), "SELL", Msg::StripModule(i as u8), true));
+    }
+    let y2 = y1 + l * (1.4 + me.modules.len().div_ceil(2).max(1) as f32);
+    if mod_rack.is_empty() {
+        v.push(text(b.x, y2, "NO MODULE RACK HERE. SHIPYARDS AND FOUNDRIES STOCK EVERYTHING.", DIM));
         return v;
     }
-    v.push(text(b.x, y0, format!("{:<12}{:>4}{:>5}{:>6}{:>6}{:>7}", "RACK", "DMG", "TYPE", "RATE", "FLUX", "PRICE"), DIM));
-    for (j, &k) in rack.iter().enumerate() {
-        let ws = k.stats();
-        let y = y0 + l * (1.0 + j as f32 * 1.6);
-        v.extend(labelled(b.x, y, s, weapon_icon(k), format!("{:<12}{:>4.0}{:>5}{:>6.1}{:>6.0}{:>7}", ws.name, ws.damage, ws.dtype.name(), 1.0 / ws.cooldown, ws.flux, ws.price), TEXT));
-        v.push(text(b.x + 15.0 * s, y + l * 0.75, ws.blurb, DIM));
+    v.push(text(b.x, y2, "MODULE RACK (CLICK TO FIT)", DIM));
+    let third = b.w / 3.0;
+    for (j, &k) in mod_rack.iter().enumerate() {
+        let ms = k.stats();
+        let (x, y) = (b.x + (j % 3) as f32 * third, y2 + l * (1.0 + (j / 3) as f32));
+        let mut next = me.modules.clone();
+        next.push_back(k);
+        let ok = shipyard::report(&Ship { modules: next, ..me.clone() }).ok() && ms.price <= w.player.credits;
+        let label = format!("{} {}K", clip(&ms.name.to_uppercase(), 15), (ms.price + 500) / 1000);
+        v.push(button(Rect::new(x, y - s, third - 4.0 * s, l - s), label, Msg::FitModule(k), ok));
+    }
+    // What each rack item does, two to a line, while there's room.
+    let y3 = y2 + l * (1.2 + mod_rack.len().div_ceil(3) as f32);
+    let cols = ((half - 6.0 * s) / (GLYPH_W * s)) as usize;
+    for (j, &k) in mod_rack.iter().enumerate() {
+        let y = y3 + l * 0.8 * (j / 2) as f32;
+        if y + l > b.y + b.h {
+            break;
+        }
+        let ms = k.stats();
+        v.push(text(b.x + (j % 2) as f32 * half, y, clip(&format!("{}: {}", ms.name, ms.blurb), cols).to_uppercase(), DIM * Vec4::new(1.0, 1.0, 1.0, 0.8)));
     }
     v
 }
-
 fn dead(w: &World, sc: &Screen) -> Vec<Widget> {
     let t = "HULL BREACH - SHIP LOST";
     let tw = sc.text_w(t, 2.0);

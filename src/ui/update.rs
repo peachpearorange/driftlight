@@ -21,7 +21,7 @@ fn docked_at(w: &World) -> Option<Id> {
 
 pub fn may_dock(w: &World, st: &Station) -> Result<(), String> {
     if st.kind == StationKind::Den {
-        return if w.player.standing(DRIFT) >= -40.0 { Ok(()) } else { Err("The Den's guns track you. Not today.".into()) };
+        return if w.player.standing(st.faction) >= -40.0 { Ok(()) } else { Err("The Den's guns track you. Not today.".into()) };
     }
     if hostile_to_player(w, st.faction) {
         return Err(format!("{} denies docking clearance.", st.faction.name()));
@@ -120,10 +120,14 @@ fn plot(w: World, to: SysId) -> World {
         Some(r) if !r.is_empty() => {
             let n = r.len();
             let name = w.sys(to).name.clone();
-            let risky = r.iter().any(|s| w.sys(*s).owner == DRIFT) && hostile_to_player(&w, DRIFT);
+            let raiders = r.iter().map(|s| w.sys(*s).owner).find(|&o| o.is_pirate() && hostile_to_player(&w, o));
+            let risky = raiders.is_some();
             w.with_view(|v| View { route: r, autopilot: true, mode: if v.mode == Mode::Map { Mode::Flight } else { v.mode }, ..v })
                 .note(format!("Route to {} plotted: {} jump{}. Autopilot engaged.", name, n, if n == 1 { "" } else { "s" }), INFO)
-                .pipe_if(risky, |w| w.note("Warning: the route crosses Red Drift space. They shoot first.", WARN))
+                .pipe_if(risky, |w| {
+                    let who = raiders.map(|f| f.name()).unwrap_or_default();
+                    w.note(format!("Warning: the route crosses {who} space. They shoot first."), WARN)
+                })
         }
         _ => w.with_view(|v| View { route: vec![], ..v }),
     }
@@ -173,6 +177,11 @@ pub fn update(w: World, msg: Msg) -> World {
             None => w,
         },
         Msg::Strip(slot) => shipyard::strip(w, slot as usize),
+        Msg::FitModule(kind) => match docked_at(&w) {
+            Some(st) => shipyard::fit_module(w, st, kind),
+            None => w,
+        },
+        Msg::StripModule(i) => shipyard::strip_module(w, i as usize),
         Msg::ToggleCruise => {
             let on = !w.view.cruise;
             w.with_view(|v| View { cruise: on, ..v }).note(if on { "Cruise drive engaged." } else { "Cruise drive off." }, INFO)
@@ -195,8 +204,8 @@ pub fn update(w: World, msg: Msg) -> World {
         },
         Msg::Buy(item, n) => trade(w, item, n as i64),
         Msg::Sell(item, n) => trade(w, item, -(n as i64)),
-        Msg::BuyShip(class) => match docked_at(&w) {
-            Some(st) => shipyard::buy(w, st, class),
+        Msg::BuyShip(key) => match docked_at(&w) {
+            Some(st) => shipyard::buy(w, st, key),
             None => w,
         },
         Msg::Accept(slot) => match docked_at(&w) {

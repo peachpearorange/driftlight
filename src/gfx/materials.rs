@@ -17,10 +17,19 @@ pub enum Mat {
     LampAmber,
     LampRed,
     LampWhite,
-    /// Faction livery (index into `FACTION_PAINT`).
-    Paint(u8),
-    /// Secondary livery accent.
-    Accent(u8),
+    /// Paint-swappable livery pattern `k`: the hull colours come from the
+    /// part (see `Part::paint`), so any faction can wear any pattern.
+    Livery(u8),
+    /// The same pattern's secondary scheme (finer panels, no motif).
+    Trim(u8),
+    /// Brushed steel: long fine streaks.
+    Brushed,
+    /// Heat-tinted titanium: straw, purple and blue temper bands.
+    Titanium,
+    /// Dark polished gunmetal panels.
+    Gunmetal,
+    /// Polished brass fittings.
+    Brass,
     Chrome,
     GoldFoil,
     Copper,
@@ -49,14 +58,8 @@ pub enum Mat {
     Biolume,
 }
 
-/// Livery colours by faction id (0 = independent / player).
-pub const FACTION_PAINT: [(u32, u32); 5] = [
-    (0xd8d2c4, 0x3a7bd5), // independent: bone white + blue
-    (0x3f8f8a, 0xe2ded2), // Aurelian Combine: teal + ivory
-    (0xc9862f, 0x3b3530), // Free Prospectors: safety orange + soot
-    (0x2b3f73, 0xc9b25a), // Vesper Navy: navy + brass
-    (0x9b1f24, 0x1b1718), // Red Drift: blood red + black
-];
+/// Baked livery patterns (paint colours are applied per part, per faction).
+pub const LIVERY_PATTERNS: u8 = 12;
 
 pub struct MaterialDef {
     pub surface: Box<dyn Fn(Vec2) -> Texel>,
@@ -71,9 +74,9 @@ impl Mat {
         use Mat::*;
         let mut v = vec![
             Plate, DarkPlate, Hull, LampCyan, LampAmber, LampRed, LampWhite, Chrome, GoldFoil, Copper, Glass, EngineHot, EngineCold, Windows, Carbon, Rust, Grille, Hazard, Solar, Ceramic, GateCore, Rock,
-            OreRock, IceRock, CrystalRock, Star, PlanetRock, PlanetGas, PlanetLava, Skin, Chitin, Membrane, Biolume,
+            OreRock, IceRock, CrystalRock, Star, PlanetRock, PlanetGas, PlanetLava, Skin, Chitin, Membrane, Biolume, Brushed, Titanium, Gunmetal, Brass,
         ];
-        v.extend((0..FACTION_PAINT.len() as u8).flat_map(|f| [Paint(f), Accent(f)]));
+        v.extend((0..LIVERY_PATTERNS).flat_map(|k| [Livery(k), Trim(k)]));
         v
     }
 
@@ -88,14 +91,59 @@ impl Mat {
             LampAmber => d(Box::new(|p| lamp(p, hex(0xffb060))), 5.0, 4.0),
             LampRed => d(Box::new(|p| lamp(p, hex(0xff4a3a))), 5.0, 4.0),
             LampWhite => d(Box::new(|p| lamp(p, hex(0xf2f4ff))), 5.0, 4.0),
-            Paint(f) => {
-                let l = livery(f);
+            Livery(k) => {
+                let l = livery(k);
                 d(Box::new(move |p| livery_texel(p, &l)), 0.0, 7.0)
             }
-            Accent(f) => {
-                let l = livery(f).trim();
+            Trim(k) => {
+                let l = livery(k).trim();
                 d(Box::new(move |p| livery_texel(p, &l)), 0.0, 8.0)
             }
+            Brushed => d(
+                Box::new(|p| {
+                    let streak = vnoise(Vec2::new(p.x * 0.08, p.y * 6.0), 4, 61) * 0.6 + vnoise(Vec2::new(p.x * 0.3, p.y * 16.0), 8, 62) * 0.4;
+                    let pl = panels(p, 2, 1, 63);
+                    let tone = 0.9 + 0.12 * pl.id;
+                    Texel::metal(hex(0xb8bcc2) * tone * (0.92 + 0.12 * streak), 0.22 + 0.12 * streak)
+                        .with_height(0.5 + 0.3 * ramp(pl.edge, 0.3, 1.2))
+                        .pick(Texel::metal(hex(0x5a5e64), 0.5).with_ao(0.5).with_height(0.1), pl.edge < 0.3)
+                }),
+                0.0,
+                6.0,
+            ),
+            Titanium => d(
+                Box::new(|p| {
+                    // Temper colours run in bands where the hull took heat.
+                    let t = fbm(Vec2::new(p.x * 0.5, p.y), 2, 3, 64) * 0.7 + p.y / 32.0 * 0.3;
+                    let c = if t < 0.38 { hex(0x9ea3a8) } else if t < 0.5 { hex(0xc9b27a) } else if t < 0.6 { hex(0x8a5a9a) } else { hex(0x4a6ab0) };
+                    let pl = panels(p, 1, 2, 65);
+                    Texel::metal(c * (0.9 + 0.12 * pl.id), 0.25).with_height(0.5 + 0.3 * ramp(pl.edge, 0.3, 1.2)).pick(Texel::metal(hex(0x3a3c40), 0.5).with_ao(0.5).with_height(0.1), pl.edge < 0.3)
+                }),
+                0.0,
+                5.0,
+            ),
+            Gunmetal => d(
+                Box::new(|p| {
+                    let pl = panels(p, 3, 2, 66);
+                    let sub = panels(p, 6, 4, 67);
+                    let tone = 0.85 + 0.2 * pl.id;
+                    Texel::metal(hex(0x3c4046) * tone, 0.18 + 0.12 * sub.id)
+                        .with_height(0.55 + 0.35 * ramp(pl.edge, 0.3, 1.4))
+                        .pick(Texel::metal(hex(0x1c1e22), 0.6).with_ao(0.45).with_height(0.2), sub.edge < 0.15)
+                        .pick(Texel::metal(hex(0x141518), 0.7).with_ao(0.35).with_height(0.0), pl.edge < 0.35)
+                }),
+                0.0,
+                6.0,
+            ),
+            Brass => d(
+                Box::new(|p| {
+                    let tarnish = fbm(p, 4, 3, 68);
+                    let ring = (p.y.rem_euclid(8.0) - 4.0).abs() < 0.6;
+                    Texel::metal(hex(0xd4a84a).lerp(hex(0x8a6a2a), ramp(tarnish, 0.5, 0.8)), 0.18 + 0.25 * tarnish).pick(Texel::metal(hex(0x6a5020), 0.4).with_ao(0.6), ring)
+                }),
+                0.0,
+                6.0,
+            ),
             Chrome => d(
                 Box::new(|p| {
                     let streak = steps(vnoise(Vec2::new(p.x * 0.2, p.y * 3.0), 4, 3), 4.0);
@@ -389,22 +437,22 @@ impl Livery {
     }
 }
 
-pub fn livery(f: u8) -> Livery {
-    let mut g = crate::rng::Gen::seeded(0x11_7e_ee + f as u64 * 7919);
-    let (base, trim) = FACTION_PAINT[f as usize % FACTION_PAINT.len()];
-    let (base, trim) = (hex(base), hex(trim));
-    let l = Livery { base, trim, cols: 2, rows: 2, rivets: false, chip: 0.2, grime: 0.25, gloss: 0.4, motif: Motif::Plain, seed: g.u64() };
+pub fn livery(k: u8) -> Livery {
+    let mut g = crate::rng::Gen::seeded(0x11_7e_ee + k as u64 * 7919);
+    let l = Livery { base: Vec3::ONE, trim: Vec3::ONE, cols: 2, rows: 2, rivets: false, chip: 0.2, grime: 0.25, gloss: 0.4, motif: Motif::Plain, seed: g.u64() };
     let stripe = |g: &mut crate::rng::Gen| Motif::Stripe { angle: *g.pick(&[0.0, 0.785, -0.785, 1.5708]), period: *g.pick(&[16.0, 32.0]), width: g.range(2.0, 6.0) };
-    match f {
-        // Combine: glossy, seamless, sweeping bands.
+    match k % 6 {
+        // Glossy, seamless, sweeping bands.
         1 => Livery { cols: 1, rows: g.int(1, 2) as u32, chip: 0.0, grime: 0.05, gloss: 0.18, motif: stripe(&mut g), ..l },
-        // Prospectors: battered, chevroned, filthy.
+        // Battered, chevroned, filthy.
         2 => Livery { cols: g.int(2, 4) as u32, rows: g.int(2, 3) as u32, rivets: true, chip: 0.55, grime: 0.6, gloss: 0.6, motif: if g.chance(0.6) { Motif::Chevron { period: 16.0 } } else { Motif::Camo { scale: 3, threshold: 0.6 } }, ..l },
-        // Navy: crisp riveted plates, pinstripes.
+        // Crisp riveted plates, pinstripes.
         3 => Livery { cols: g.int(2, 3) as u32, rows: 4, rivets: true, chip: 0.08, grime: 0.15, gloss: 0.3, motif: Motif::Stripe { angle: 0.0, period: 32.0, width: 1.5 }, ..l },
-        // Drift: tiger slashes over scratched plate.
+        // Tiger slashes over scratched plate.
         4 => Livery { cols: g.int(1, 3) as u32, rows: g.int(1, 3) as u32, chip: 0.35, grime: 0.4, gloss: 0.35, motif: Motif::Tiger { period: g.range(9.0, 14.0), warp: g.range(3.0, 6.0) }, ..l },
-        _ => Livery { cols: 2, rows: 2, rivets: g.chance(0.5), motif: stripe(&mut g), ..l },
+        // Camouflage blotches, matte.
+        5 => Livery { cols: g.int(1, 2) as u32, rows: g.int(1, 2) as u32, chip: 0.2, grime: 0.3, gloss: 0.7, motif: Motif::Camo { scale: g.int(2, 4) as u32, threshold: g.range(0.5, 0.6) }, ..l },
+        _ => Livery { cols: 2, rows: 2, rivets: g.chance(0.5), chip: g.range(0.05, 0.3), grime: g.range(0.1, 0.4), motif: stripe(&mut g), ..l },
     }
 }
 
@@ -428,32 +476,34 @@ fn motif_mask(p: Vec2, m: Motif, seed: u64) -> f32 {
     }
 }
 
-/// Paint over plating. Reads as painted *metal*, not plastic: the paint is a
-/// metallic-flake finish whose sheen varies plate to plate; some panels are
-/// left as bare gunmetal; big panels split into smaller plates with hairline
-/// seams; edges are worn back to bright metal; grime streaks run down the
-/// hull; and the odd panel carries a stencilled marking or a vent. Every
-/// effect writes all channels, so a scratch is brighter, shinier, more
-/// metallic and lower all at once.
+/// Paint over plating, baked as *masks* so the colours can be swapped per
+/// faction: albedo r = shade, g = trim (motif) mask, b = bare-metal mask;
+/// the mesh shader mixes the part's two paint colours and gunmetal by them.
+///
+/// It reads as painted metal, not plastic: a metallic-flake finish whose
+/// sheen varies plate to plate; some panels are left as bare gunmetal; big
+/// panels split into smaller plates with hairline seams; edges are worn back
+/// to bright metal; grime streaks run down the hull; and the odd panel
+/// carries a stencilled marking or a vent. Every effect writes all channels,
+/// so a scratch is brighter, shinier, more metallic and lower all at once.
 pub fn livery_texel(p: Vec2, l: &Livery) -> Texel {
+    let mask = |shade: f32, trim: f32, bare: f32| Vec3::new(shade.clamp(0.0, 1.0), trim, bare);
     let pl = panels(p, l.cols, l.rows, l.seed);
     let sub = panels(p, l.cols * 2, l.rows * 2, l.seed + 13);
     let grime = fbm(p, 3, 4, l.seed + 1);
     let streak = ramp(vnoise(Vec2::new(p.x * 2.0, p.y * 0.12), 8, l.seed + 21), 0.55, 0.95);
     let dirt = l.grime * (0.6 * ramp(grime, 0.35, 0.8) + 0.5 * streak);
 
-    // Colour: the motif over the base, desaturated a little, toned per plate.
-    let raw = l.base.lerp(l.trim, motif_mask(p, l.motif, l.seed));
-    let grey = Vec3::splat(raw.dot(Vec3::new(0.3, 0.55, 0.15)));
-    let tone = 0.88 + 0.1 * pl.id + 0.08 * sub.id;
-    let colour = raw.lerp(grey, 0.18) * tone * (1.0 - 0.4 * dirt);
+    let trim = motif_mask(p, l.motif, l.seed);
+    let tone = 0.86 + 0.08 * pl.id + 0.06 * sub.id;
+    let shade = tone * (1.0 - 0.4 * dirt);
     let bevel = ramp(pl.edge, 0.35, 1.6) * ramp(sub.edge, 0.15, 0.8);
     let sheen = 0.34 + 0.1 * sub.id + 0.25 * dirt + (1.0 - l.gloss) * 0.15;
-    let paint = Texel::new(colour, sheen, 0.4).with_height(0.55 + 0.4 * bevel).with_ao(0.78 + 0.22 * bevel);
+    let paint = Texel::new(mask(shade, trim, 0.0), sheen, 0.4).with_height(0.55 + 0.4 * bevel).with_ao(0.78 + 0.22 * bevel);
 
     // Unpainted panels: dark gunmetal plating.
     let bare_panel = pl.id < 0.12 + 0.25 * l.grime;
-    let gunmetal = Texel::new(hex(0x4c5258) * tone * (1.0 - 0.3 * dirt), 0.45 + 0.2 * dirt, 0.75).with_height(0.5 + 0.4 * bevel).with_ao(0.75 + 0.25 * bevel);
+    let gunmetal = Texel::new(mask(0.5 * tone * (1.0 - 0.3 * dirt), 0.0, 1.0), 0.45 + 0.2 * dirt, 0.75).with_height(0.5 + 0.4 * bevel).with_ao(0.75 + 0.25 * bevel);
     let surface = if bare_panel { gunmetal } else { paint };
 
     // Wear: chips along panel edges and long scratches.
@@ -462,28 +512,27 @@ pub fn livery_texel(p: Vec2, l: &Livery) -> Texel {
         let v = p.x * 0.8 + p.y * 0.25 + fbm(p, 4, 2, l.seed + 7) * 6.0;
         (v.rem_euclid(7.3) - 0.15).abs() < 0.1 && vnoise(p, 4, l.seed + 8) > 0.72 - l.chip * 0.3
     };
-    let worn = Texel::metal(hex(0x9da2a8), 0.28).with_height(0.45);
+    let worn = Texel::metal(mask(1.0, 0.0, 1.0), 0.28).with_height(0.45);
 
     // Rivet rows just inside the big seams.
     let along = if pl.local.x.min(pl.size.x - pl.local.x) < pl.local.y.min(pl.size.y - pl.local.y) { p.y } else { p.x };
     let rivet = (l.rivets || l.grime > 0.3) && (0.7..1.2).contains(&pl.edge) && along.rem_euclid(1.6) < 0.5;
 
-    // A stencilled block or stripe in the corner of the odd panel.
+    // A stencilled block in the trim colour in the corner of the odd panel.
     let marked = (0.45..0.53).contains(&pl.id) && !bare_panel;
     let mark_box = marked && pl.local.x > 1.2 && pl.local.x < 1.2 + pl.size.x * 0.4 && pl.local.y > 1.2 && pl.local.y < 2.6;
     let mark_ticks = mark_box && (pl.local.x * 1.5).rem_euclid(1.0) < 0.55;
-    let mark_colour = if l.base.dot(Vec3::ONE) > 1.5 { hex(0x2a2d31) } else { hex(0xe8e4d8) };
 
     // A vent plate on a few sub-panels.
     let vent = sub.id > 0.94 && sub.edge > 0.8 && sub.local.y.rem_euclid(0.8) < 0.4;
 
     surface
         .pick(worn, chipped || scratch)
-        .pick(Texel::new(mark_colour, 0.5, 0.2).with_height(0.56), mark_ticks)
-        .pick(Texel::dielectric(hex(0x0c0d0f), 0.8).with_ao(0.35).with_height(0.2), vent)
-        .pick(Texel::metal(colour * 0.5 + Vec3::splat(0.3), 0.3).with_height(0.95), rivet)
-        .pick(Texel::new(colour * 0.45, 0.7, 0.4).with_ao(0.65).with_height(0.42), sub.edge < 0.18 && !bare_panel)
-        .pick(Texel::dielectric(colour * 0.25, 0.85).with_ao(0.4).with_height(0.0), pl.edge < 0.35)
+        .pick(Texel::new(mask(1.0, 1.0 - trim, 0.0), 0.5, 0.2).with_height(0.56), mark_ticks)
+        .pick(Texel::dielectric(mask(0.1, 0.0, 1.0), 0.8).with_ao(0.35).with_height(0.2), vent)
+        .pick(Texel::metal(mask(0.8, 0.0, 1.0), 0.3).with_height(0.95), rivet)
+        .pick(Texel::new(mask(shade * 0.45, trim, 0.0), 0.7, 0.4).with_ao(0.65).with_height(0.42), sub.edge < 0.18 && !bare_panel)
+        .pick(Texel::dielectric(mask(shade * 0.25, trim, 0.0), 0.85).with_ao(0.4).with_height(0.0), pl.edge < 0.35)
 }
 
 /// Regolith: layered noise, soft craters with raised rims, fine grit.

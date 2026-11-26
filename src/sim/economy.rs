@@ -104,7 +104,7 @@ mod tests {
     use super::*;
 
     fn station(kind: StationKind) -> Station {
-        Station { id: 1, name: "T".into(), kind, faction: COMBINE, system: SysId(0), pos: glam::Vec3::ZERO, rot: glam::Quat::IDENTITY, stock: Default::default() }
+        Station { id: 1, name: "T".into(), kind, faction: FactionId(1), system: SysId(0), pos: glam::Vec3::ZERO, rot: glam::Quat::IDENTITY, stock: Default::default() }
     }
 
     #[test]

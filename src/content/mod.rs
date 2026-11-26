@@ -8,15 +8,16 @@ pub mod structures;
 
 use crate::gfx::anim::Pose;
 use crate::gfx::model::Model;
-use crate::sim::data::{Commodity, FacilityKind, FactionId, ShipClass, StationKind};
+use crate::sim::data::{Commodity, FacilityKind, FactionId, StationKind};
+use crate::sim::design::{catalog, Design, DesignKey, Role};
 use crate::sim::world::{CreatureKind, Galaxy, SysId};
 use glam::Quat;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ModelKey {
-    /// (class, faction, hull variant)
-    Ship(ShipClass, u8, u8),
-    Station(StationKind, u8),
+    /// A generated ship design.
+    Ship(DesignKey),
+    Station(StationKind, FactionId),
     Gate,
     Facility(FacilityKind),
     Asteroid(u8, Commodity),
@@ -30,7 +31,7 @@ pub enum ModelKey {
 
 pub fn build(key: ModelKey, galaxy: &Galaxy) -> Model {
     match key {
-        ModelKey::Ship(c, f, v) => shipgen::design(c, FactionId(f), v),
+        ModelKey::Ship(k) => shipgen::design(k),
         ModelKey::Station(k, f) => structures::station(k, f).uv_scale(0.4).rounded(2.5),
         ModelKey::Gate => structures::gate().uv_scale(0.5).rounded(2.0),
         ModelKey::Facility(k) => structures::facility(k).rounded(0.8),
@@ -55,22 +56,36 @@ pub fn pose(key: ModelKey, bones: usize, t: f32, phase: f32) -> Pose {
     }
 }
 
+/// Designs from elsewhere in the showroom parade.
+const PARADE: usize = 120;
+
 /// Everything worth admiring, for the showroom. Planets come from `sys`.
 pub fn gallery(galaxy: &Galaxy, sys: SysId) -> Vec<(ModelKey, String)> {
     let mut v: Vec<(ModelKey, String)> = vec![
         (ModelKey::Creature(CreatureKind::LumenRay), "Lumen Ray".into()),
         (ModelKey::Creature(CreatureKind::VoidEel), "Void Eel".into()),
     ];
-    v.extend(ShipClass::ALL.iter().flat_map(|&c| {
-        (0..5u8).flat_map(move |f| (0..shipgen::VARIANTS).map(move |k| (ModelKey::Ship(c, f, k), format!("{} - {} #{}", c.stats().name, FactionId(f).name(), k + 1))))
+    // This galaxy's fleets: one current design per faction and role...
+    let ship = |k: DesignKey| {
+        let d = Design::of(k);
+        (ModelKey::Ship(k), format!("{} - {} ({})", d.title(), k.faction.short(), d.motifs.iter().map(|m| m.name()).collect::<Vec<_>>().join(", ")))
+    };
+    v.extend(galaxy.factions.iter().flat_map(|&f| Role::ALL.into_iter().filter(move |&r| f.get().builds(r)).map(move |r| ship(catalog(f, r, 1, 0, 1)[0]))));
+    // ...then a parade from factions that live in other galaxies.
+    v.extend((0..PARADE).map(|i| {
+        let h = crate::rng::mix64(0x9a4a_de ^ i as u64);
+        let f = FactionId(1 + (h % 60000) as u16);
+        ship(DesignKey { faction: f, role: Role::ALL[(h >> 20) as usize % 6], tier: ((h >> 28) % 3) as u8, seed: (h >> 32) as u32 })
     }));
-    v.extend([StationKind::Hub, StationKind::Refinery, StationKind::Shipyard, StationKind::Farm, StationKind::Foundry, StationKind::Outpost, StationKind::Den].map(|k| (ModelKey::Station(k, 1), k.name().to_string())));
+    let owner = galaxy.factions.first().copied().unwrap_or_default();
+    v.extend([StationKind::Hub, StationKind::Refinery, StationKind::Shipyard, StationKind::Farm, StationKind::Foundry, StationKind::Outpost, StationKind::Den].map(|k| (ModelKey::Station(k, owner), k.name().to_string())));
     v.push((ModelKey::Gate, "Jump Gate".into()));
     v.extend(FacilityKind::ALL.map(|k| (ModelKey::Facility(k), k.name().to_string())));
     v.extend([(0, Commodity::Ore), (1, Commodity::Ore), (2, Commodity::Ice), (5, Commodity::Crystal)].map(|(i, c)| (ModelKey::Asteroid(i, c), format!("{} asteroid", c.name()))));
     v.push((ModelKey::Debris(0), "Debris cluster".into()));
-    let s = galaxy.sys(sys);
-    v.extend(s.planets.iter().enumerate().map(|(i, p)| (ModelKey::Planet(sys.0, i as u8), format!("{} ({:?})", p.name, p.kind))));
+    // Worlds: this system's first, then every other system's.
+    let order = std::iter::once(galaxy.sys(sys)).chain(galaxy.systems.iter().filter(|s| s.id != sys));
+    v.extend(order.flat_map(|s| s.planets.iter().enumerate().map(move |(i, p)| (ModelKey::Planet(s.id.0, i as u8), format!("{} ({:?})", p.name, p.kind)))));
     v
 }
 

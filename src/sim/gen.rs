@@ -10,21 +10,24 @@ use std::rc::Rc;
 
 const SYSTEM_COUNT: usize = 8;
 
-pub fn new_ship(id: Id, name: &str, class: ShipClass, faction: FactionId, system: SysId, body: Body, brain: Brain) -> Ship {
-    let st = class.stats();
-    Ship {
+/// A ship fresh from the yard: the design's stock fit, full hull, empty hold.
+pub fn new_ship(id: Id, name: &str, design: DesignKey, system: SysId, body: Body, brain: Brain) -> Ship {
+    let (guns, modules) = Design::of(design).stock_fit();
+    let ship = Ship {
         id,
         name: name.into(),
-        class,
-        faction,
+        design,
+        faction: design.faction,
         system,
         body,
-        hull: st.hull,
+        hull: 0.0,
         flux: 0.0,
         shield_up: false,
         overload: 0.0,
         venting: false,
-        mounts: mounts(class.loadout(faction)),
+        mounts: mounts(guns),
+        modules: modules.into_iter().collect(),
+        fit: Design::of(design).hull_stats_unfitted(),
         cargo: OrdMap::new(),
         ore_acc: 0.0,
         credits: 6_000,
@@ -37,6 +40,13 @@ pub fn new_ship(id: Id, name: &str, class: ShipClass, faction: FactionId, system
         wanted: None,
         throttle: 0.0,
     }
+    .refit();
+    Ship { hull: ship.fit.hull, ..ship }
+}
+
+/// The hull a new pilot starts in: a light independent courier.
+pub fn starter(seed: u64) -> DesignKey {
+    DesignKey { faction: INDEPENDENT, role: Role::Courier, tier: 0, seed: (seed % 7) as u32 }
 }
 
 fn star_for(g: &mut Gen) -> Star {
@@ -69,12 +79,12 @@ fn planets_for(g: &mut Gen, sys_name: &str) -> Vec<Planet> {
         .map(|i| {
             let orbit = 16_000.0 + i as f32 * 10_000.0 + g.range(0.0, 3_000.0);
             let kind = match i {
-                0 => *g.pick(&[PlanetKind::Lava, PlanetKind::Barren, PlanetKind::Desert]),
-                1 => *g.pick(&[PlanetKind::Terran, PlanetKind::Ocean, PlanetKind::Desert]),
-                _ => *g.pick(&[PlanetKind::Gas, PlanetKind::Gas, PlanetKind::Ice, PlanetKind::Terran]),
+                0 => *g.pick(&[PlanetKind::Lava, PlanetKind::Barren, PlanetKind::Desert, PlanetKind::Toxic]),
+                1 => *g.pick(&[PlanetKind::Terran, PlanetKind::Ocean, PlanetKind::Desert, PlanetKind::Terran, PlanetKind::Ice]),
+                _ => *g.pick(&[PlanetKind::Gas, PlanetKind::Gas, PlanetKind::IceGiant, PlanetKind::Ice, PlanetKind::Terran, PlanetKind::Barren]),
             };
             let radius = match kind {
-                PlanetKind::Gas => g.range(2600.0, 3800.0),
+                PlanetKind::Gas | PlanetKind::IceGiant => g.range(2600.0, 3800.0),
                 _ => g.range(700.0, 1600.0),
             };
             Planet {
@@ -86,7 +96,7 @@ fn planets_for(g: &mut Gen, sys_name: &str) -> Vec<Planet> {
                 speed: 0.0004 / (1.0 + i as f32),
                 incline: g.range(-0.12, 0.12),
                 seed: g.u64(),
-                ring: kind == PlanetKind::Gas && g.chance(0.6),
+                ring: matches!(kind, PlanetKind::Gas | PlanetKind::IceGiant) && g.chance(0.6) || kind == PlanetKind::Ice && g.chance(0.15),
             }
         })
         .collect()
@@ -120,13 +130,32 @@ fn layout(g: &mut Gen) -> (Vec<Vec2>, Vec<(usize, usize)>) {
 }
 
 fn station_kinds(owner: FactionId) -> &'static [StationKind] {
-    match owner {
-        COMBINE => &[StationKind::Hub, StationKind::Farm, StationKind::Foundry],
-        PROSPECTORS => &[StationKind::Outpost, StationKind::Refinery],
-        NAVY => &[StationKind::Shipyard, StationKind::Hub],
-        DRIFT => &[StationKind::Den, StationKind::Outpost],
-        _ => &[StationKind::Hub, StationKind::Refinery],
+    if owner == INDEPENDENT {
+        return &[StationKind::Hub, StationKind::Refinery, StationKind::Shipyard];
     }
+    match owner.ethos() {
+        Ethos::Mercantile => &[StationKind::Hub, StationKind::Farm, StationKind::Foundry],
+        Ethos::Industrial => &[StationKind::Outpost, StationKind::Refinery, StationKind::Foundry],
+        Ethos::Military => &[StationKind::Shipyard, StationKind::Hub],
+        Ethos::Pirate => &[StationKind::Den, StationKind::Outpost],
+        Ethos::Collective => &[StationKind::Farm, StationKind::Shipyard, StationKind::Refinery],
+    }
+}
+
+/// Which factions live in this galaxy: one of each temperament the economy
+/// needs, plus one or two wildcards. All drawn from the endless id space.
+fn factions_for(g: &mut Gen) -> Vec<FactionId> {
+    let mut v: Vec<FactionId> = vec![];
+    let mut want = vec![Ethos::Mercantile, Ethos::Industrial, Ethos::Military, Ethos::Pirate];
+    for _ in 0..g.int(1, 2) {
+        want.push(*g.pick(&[Ethos::Collective, Ethos::Mercantile, Ethos::Industrial, Ethos::Military, Ethos::Collective]));
+    }
+    for e in want {
+        let start = g.int(1, 60_000) as u16;
+        let f = (0..).map(|k| Faction::find(e, start, k)).find(|f| !v.contains(f)).unwrap();
+        v.push(f);
+    }
+    v
 }
 
 fn ring_pos(g: &mut Gen, r0: f32, r1: f32, y: f32) -> Vec3 {
@@ -139,8 +168,14 @@ pub fn new_world(seed: u64) -> World {
     let mut g = Gen::seeded(seed);
     let (map, lanes) = layout(&mut g);
 
-    // Faction territories: start system belongs to the Combine.
-    let mut owners = vec![COMBINE, COMBINE, PROSPECTORS, PROSPECTORS, NAVY, NAVY, DRIFT, INDEPENDENT];
+    // Faction territories: the start system belongs to a trading power.
+    let factions = factions_for(&mut g);
+    let mut owners: Vec<FactionId> = factions.iter().copied().chain([INDEPENDENT]).collect();
+    while owners.len() < SYSTEM_COUNT {
+        let f = *g.pick(&factions[..4]);
+        owners.push(f);
+    }
+    owners.truncate(SYSTEM_COUNT);
     for i in (2..owners.len()).rev() {
         let j = g.int(1, i as i32) as usize;
         owners.swap(i, j);
@@ -153,7 +188,7 @@ pub fn new_world(seed: u64) -> World {
             let id = SysId(i as u8);
             let star = star_for(&mut g);
             let clear = star.radius + 1_500.0;
-            let n_fields = if owners[i] == PROSPECTORS { 2 } else { g.int(1, 2) as usize };
+            let n_fields = if owners[i].ethos() == Ethos::Industrial && owners[i] != INDEPENDENT { 2 } else { g.int(1, 2) as usize };
             let field_ids = (0..n_fields)
                 .map(|_| {
                     let ores = match g.int(0, 3) {
@@ -190,7 +225,7 @@ pub fn new_world(seed: u64) -> World {
     }
     systems[0].fauna = Some(CreatureKind::LumenRay);
 
-    let galaxy = Rc::new(Galaxy { systems, fields });
+    let galaxy = Rc::new(Galaxy { systems, fields, factions: factions.clone() });
     let mut next: Id = 1;
     let mut id = || {
         next += 1;
@@ -236,7 +271,7 @@ pub fn new_world(seed: u64) -> World {
     let home = stations.values().find(|s| s.system == SysId(0)).map(|s| s.id).unwrap();
     let home_pos = stations[&home].pos;
     let pid = id();
-    let player_ship = new_ship(pid, "Second Chance", ShipClass::Wren, INDEPENDENT, SysId(0), Body::at(home_pos + Vec3::new(0.0, 40.0, 260.0), Quat::IDENTITY), Brain::Player);
+    let player_ship = new_ship(pid, "Second Chance", starter(seed), SysId(0), Body::at(home_pos + Vec3::new(0.0, 40.0, 260.0), Quat::IDENTITY), Brain::Player);
 
     let world = World {
         time: 0.0,
@@ -257,7 +292,7 @@ pub fn new_world(seed: u64) -> World {
             credits: 3_000,
             crew: Vector::new(),
             missions: Vector::new(),
-            rep: FACTIONS.iter().map(|&f| (f, if f == DRIFT { -30.0f32 } else { 0.0 })).collect(),
+            rep: factions.iter().map(|&f| (f, if f.is_pirate() { -30.0f32 } else { 0.0 })).collect(),
             kills: 0,
             taken: Default::default(),
             home,
@@ -285,7 +320,8 @@ pub fn new_world(seed: u64) -> World {
     let world = super::spawn::populate_all(world);
     let start = world.sys(SysId(0)).name.clone();
     let home_name = world.stations[&home].name.clone();
-    world.note(format!("Docked at {} in the {} system.", home_name, start), Vec3::new(0.7, 0.9, 1.0)).note("A Wren, three thousand credits, and the whole black sky.", Vec3::new(0.7, 0.9, 1.0))
+    let hull = Design::of(starter(seed)).title();
+    world.note(format!("Docked at {} in the {} system.", home_name, start), Vec3::new(0.7, 0.9, 1.0)).note(format!("A {hull}, three thousand credits, and the whole black sky."), Vec3::new(0.7, 0.9, 1.0))
 }
 
 pub fn spawn_asteroid(g: &mut Gen, id: Id, field: usize, f: &AsteroidField) -> Asteroid {

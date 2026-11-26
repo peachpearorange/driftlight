@@ -2,6 +2,7 @@
 //! adds it. Keeps every system lively without scripting.
 
 use super::data::*;
+use super::design::catalog;
 use super::gen::{new_ship, spawn_asteroid};
 use super::names;
 use super::world::*;
@@ -10,86 +11,95 @@ use crate::rng::Gen;
 use glam::{Quat, Vec3};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Role {
+enum Job {
     Trader,
     Miner,
     Patrol,
     Pirate,
 }
 
-fn role_of(b: &Brain) -> Option<Role> {
+fn role_of(b: &Brain) -> Option<Job> {
     match b {
-        Brain::Trader(_) => Some(Role::Trader),
-        Brain::Miner(_) => Some(Role::Miner),
-        Brain::Patrol { .. } => Some(Role::Patrol),
-        Brain::Pirate { .. } => Some(Role::Pirate),
+        Brain::Trader(_) => Some(Job::Trader),
+        Brain::Miner(_) => Some(Job::Miner),
+        Brain::Patrol { .. } => Some(Job::Patrol),
+        Brain::Pirate { .. } => Some(Job::Pirate),
         Brain::Player => None,
     }
 }
 
-fn quota(w: &World, sys: &StarSystem, role: Role) -> usize {
-    let near_drift = sys.lanes.iter().any(|&l| w.sys(l).owner == DRIFT);
-    match (role, sys.owner) {
-        (Role::Trader, DRIFT) => 1,
-        (Role::Trader, _) => 4,
-        (Role::Miner, _) => 2 * sys.fields.len(),
-        (Role::Patrol, COMBINE | NAVY) => 3,
-        (Role::Patrol, PROSPECTORS) => 2,
-        (Role::Patrol, _) => 0,
-        (Role::Pirate, DRIFT) => 4,
-        (Role::Pirate, INDEPENDENT) => 2,
-        (Role::Pirate, _) => usize::from(near_drift),
+fn quota(w: &World, sys: &StarSystem, role: Job) -> usize {
+    let near_pirates = sys.lanes.iter().any(|&l| w.sys(l).owner.is_pirate());
+    let ethos = if sys.owner == INDEPENDENT { None } else { Some(sys.owner.ethos()) };
+    match (role, ethos) {
+        (Job::Trader, Some(Ethos::Pirate)) => 1,
+        (Job::Trader, Some(Ethos::Mercantile)) => 5,
+        (Job::Trader, _) => 4,
+        (Job::Miner, _) => 2 * sys.fields.len(),
+        (Job::Patrol, Some(Ethos::Military | Ethos::Mercantile)) => 3,
+        (Job::Patrol, Some(Ethos::Industrial | Ethos::Collective)) => 2,
+        (Job::Patrol, _) => 0,
+        (Job::Pirate, Some(Ethos::Pirate)) => 4,
+        (Job::Pirate, None) => 2,
+        (Job::Pirate, _) => usize::from(near_pirates),
     }
 }
 
-fn faction_for(sys: &StarSystem, role: Role) -> FactionId {
-    match (role, sys.owner) {
-        (Role::Pirate, _) => DRIFT,
-        (_, DRIFT) => INDEPENDENT,
-        (Role::Miner, INDEPENDENT) => PROSPECTORS,
-        (_, owner) => owner,
-    }
-}
-
-fn class_for(g: &mut Gen, role: Role, faction: FactionId) -> ShipClass {
+fn faction_for(w: &World, sys: &StarSystem, role: Job) -> FactionId {
     match role {
-        Role::Trader => *g.pick(&[ShipClass::Mule, ShipClass::Mule, ShipClass::Wren, ShipClass::Atlas]),
-        Role::Miner => ShipClass::Prospector,
-        Role::Patrol if faction == NAVY => *g.pick(&[ShipClass::Kestrel, ShipClass::Lancer, ShipClass::Warden, ShipClass::Warden, ShipClass::Sovereign]),
-        Role::Patrol => *g.pick(&[ShipClass::Kestrel, ShipClass::Kestrel, ShipClass::Lancer, ShipClass::Warden]),
-        Role::Pirate => *g.pick(&[ShipClass::Kestrel, ShipClass::Kestrel, ShipClass::Wren, ShipClass::Lancer, ShipClass::Warden]),
+        Job::Pirate => w.galaxy.pirates_near(sys.id),
+        _ if sys.owner.is_pirate() => INDEPENDENT,
+        Job::Miner if sys.owner == INDEPENDENT => w.galaxy.with_ethos(Ethos::Industrial).next().unwrap_or(INDEPENDENT),
+        _ => sys.owner,
     }
 }
 
-fn brain_for(role: Role, at: Vec3, now: f64) -> Brain {
+/// Pick a hull from the faction's current catalogue for the job.
+fn design_for(g: &mut Gen, role: Job, faction: FactionId, generation: u32) -> DesignKey {
+    let military = faction != INDEPENDENT && faction.ethos() == Ethos::Military;
+    let (r, tier) = match role {
+        Job::Trader => (*g.pick(&[Role::Hauler, Role::Hauler, Role::Courier, Role::Hauler]), *g.pick(&[0u8, 1, 1, 2])),
+        Job::Miner => (Role::Miner, *g.pick(&[0u8, 1, 1, 2])),
+        Job::Patrol if military => (*g.pick(&[Role::Fighter, Role::Gunship, Role::Gunship, Role::Gunship, Role::Capital]), *g.pick(&[0u8, 1, 1, 2])),
+        Job::Patrol => (*g.pick(&[Role::Fighter, Role::Fighter, Role::Gunship, Role::Gunship]), *g.pick(&[0u8, 1, 1])),
+        Job::Pirate => (*g.pick(&[Role::Fighter, Role::Fighter, Role::Courier, Role::Gunship, Role::Gunship]), *g.pick(&[0u8, 0, 1, 1, 2])),
+    };
+    let r = if faction.get().builds(r) { r } else { Role::Gunship };
+    // Mostly this generation's hulls, some from the last one still flying.
+    let gen = if g.chance(0.3) { generation.saturating_sub(1) } else { generation };
+    *g.pick(&catalog(faction, r, tier, gen, 3))
+}
+
+fn brain_for(role: Job, at: Vec3, now: f64) -> Brain {
     match role {
-        Role::Trader => Brain::Trader(TradeStage::Pick),
-        Role::Miner => Brain::Miner(MineStage::Pick),
-        Role::Patrol => Brain::Patrol { waypoint: at, until: now },
-        Role::Pirate => Brain::Pirate { lurk: at, until: now },
+        Job::Trader => Brain::Trader(TradeStage::Pick),
+        Job::Miner => Brain::Miner(MineStage::Pick),
+        Job::Patrol => Brain::Patrol { waypoint: at, until: now },
+        Job::Pirate => Brain::Pirate { lurk: at, until: now },
     }
 }
 
 /// Where do new ships appear? At a station (or a gate, for pirates).
-fn spawn_point(w: &World, sys: SysId, role: Role, g: &mut Gen) -> Vec3 {
-    let stations: Vec<Vec3> = w.stations.values().filter(|s| s.system == sys && (role == Role::Pirate) == (s.kind == StationKind::Den)).map(|s| s.pos).collect();
+fn spawn_point(w: &World, sys: SysId, role: Job, g: &mut Gen) -> Vec3 {
+    let stations: Vec<Vec3> = w.stations.values().filter(|s| s.system == sys && (role == Job::Pirate) == (s.kind == StationKind::Den)).map(|s| s.pos).collect();
     let gates: Vec<Vec3> = w.gates.values().filter(|gt| gt.system == sys).map(|gt| gt.pos).collect();
     let base = if !stations.is_empty() { *g.pick(&stations) } else if !gates.is_empty() { *g.pick(&gates) } else { Vec3::new(3000.0, 0.0, 0.0) };
     base + g.unit_vec3() * g.range(250.0, 450.0)
 }
 
 /// Add one ship of `role` to `sys`.
-fn spawn(w: World, sys: SysId, role: Role) -> World {
+fn spawn(w: World, sys: SysId, role: Job) -> World {
     let (id, w) = w.fresh_id();
-    let faction = faction_for(w.sys(sys), role);
+    let faction = faction_for(&w, w.sys(sys), role);
     let rng = w.rng;
-    let ((class, pos, name, yaw), rng) = rng.run(|g| (class_for(g, role, faction), spawn_point(&w, sys, role, g), names::ship(g), g.range(0.0, 6.28)));
-    let s = new_ship(id, &name, class, faction, sys, Body::at(pos, Quat::from_rotation_y(yaw)), brain_for(role, pos, w.time));
+    let generation = w.generation();
+    let ((design, pos, name, yaw), rng) = rng.run(|g| (design_for(g, role, faction, generation), spawn_point(&w, sys, role, g), names::ship(g), g.range(0.0, 6.28)));
+    let s = new_ship(id, &name, design, sys, Body::at(pos, Quat::from_rotation_y(yaw)), brain_for(role, pos, w.time));
     World { ships: w.ships.update(id, s), rng, ..w }
 }
 
-fn missing(w: &World) -> Vec<(SysId, Role)> {
-    let roles = [Role::Trader, Role::Miner, Role::Patrol, Role::Pirate];
+fn missing(w: &World) -> Vec<(SysId, Job)> {
+    let roles = [Job::Trader, Job::Miner, Job::Patrol, Job::Pirate];
     w.galaxy
         .systems
         .iter()
