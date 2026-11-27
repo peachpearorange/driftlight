@@ -193,9 +193,10 @@ vec3 env_brdf(vec3 F0, float rough, float NdV) {
 }
 
 // A line of half-width `w` at distance `d`, antialiased over one pixel
-// `px` and faded as it gets thinner than a pixel.
+// `px` and faded out as it gets thinner than half a pixel, so distant
+// seams settle to the plate's tone instead of sparkling.
 float line(float d, float w, float px) {
-    return (1.0 - smoothstep(w, w + px, d)) * clamp(w / px * 1.5 + 0.15, 0.0, 1.0);
+    return (1.0 - smoothstep(w, w + px, d)) * clamp(w / px * 2.0, 0.0, 1.0);
 }
 
 void main() {
@@ -314,6 +315,7 @@ void main() {
             vec2 fr = fract(r);
             vec2 rc = cs / mc;
             float e = min(min(fr.x, 1.0 - fr.x) * rc.x, min(fr.y, 1.0 - fr.y) * rc.y);
+            close *= smoothstep(6.0, 14.0, min(rc.x, rc.y) / px);
             float hair = line(e, ws * 0.3, px) * step(bw, rim);
             float rid = hash13(vec3(floor(r), v_cells.z * 37.0 + h));
             pshade *= mix(1.0, (0.98 + 0.04 * rid) * (1.0 - 0.2 * hair), close);
