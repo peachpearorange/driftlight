@@ -51,7 +51,7 @@ varying vec3 v_b;
 varying highp vec2 v_uv;
 varying vec4 v_tint;
 varying vec4 v_tint2;
-varying vec3 v_misc;
+varying vec4 v_misc;
 varying float v_lod;
 varying vec4 v_shadow;
 varying vec4 v_layer;
@@ -80,7 +80,7 @@ void main() {
     v_uv = in_uv;
     v_tint = in_tint;
     v_tint2 = in_tint2;
-    v_misc = in_misc.xyz;
+    v_misc = vec4(in_misc.xyz, in_mask.w);
     // Normal offset keeps lit faces out of their own shadow.
     vec3 nn = normalize(v_normal);
     v_shadow = shadow_mat * vec4(wp.xyz + nn * params2.w, 1.0);
@@ -105,7 +105,7 @@ varying vec3 v_b;
 varying highp vec2 v_uv;
 varying vec4 v_tint;
 varying vec4 v_tint2;
-varying vec3 v_misc;
+varying vec4 v_misc;
 varying float v_lod;
 varying vec4 v_shadow;
 varying vec4 v_layer;
@@ -142,9 +142,14 @@ vec2 level_px(vec2 origin, highp vec2 uv, float L) {
 
 struct Mat { vec4 a; vec4 s; vec4 s0; };
 
+// Texture coordinates after anti-tiling: every 128-texel tile is mirrored
+// at random, so rows of panels don't line up into stripes across a hull.
+highp vec2 g_uv;
+vec2 g_flip;
+
 Mat sample_mat(vec2 origin, float L0, float L1, float f) {
-    vec2 p0 = level_px(origin, v_uv, L0) / params.xy;
-    vec2 p1 = level_px(origin, v_uv, L1) / params.xy;
+    vec2 p0 = level_px(origin, g_uv, L0) / params.xy;
+    vec2 p1 = level_px(origin, g_uv, L1) / params.xy;
     Mat m;
     m.a = mix(texture2D(albedo_tex, p0), texture2D(albedo_tex, p1), f);
     m.s0 = texture2D(surface_tex, p0);
@@ -189,6 +194,11 @@ vec3 env_brdf(vec3 F0, float rough, float NdV) {
 }
 
 void main() {
+    highp vec2 tile = floor(v_uv / 128.0);
+    vec3 th = hash33(vec3(tile, v_misc.x * 0.013 + 3.0));
+    g_flip = step(0.5, th.xy) * 2.0 - 1.0;
+    highp vec2 local = v_uv - tile * 128.0;
+    g_uv = tile * 128.0 + mix(128.0 - local, local, step(0.0, g_flip));
     float lod = clamp(v_lod, 0.0, 5.0);
     float L0 = floor(lod);
     float L1 = min(L0 + 1.0, 5.0);
@@ -198,12 +208,23 @@ void main() {
     vec4 S = base.s;
     float emis = v_misc.z;
 
-    // Bump from the relief channel: one-texel differences at level L0.
+    // Bump from the relief channel: central differences at level L0, in a
+    // tangent frame squared up to the surface (the projection axes are not
+    // tangent to slanted faces).
+    vec3 Ng0 = normalize(v_normal);
+    vec3 T = v_t - Ng0 * dot(v_t, Ng0);
+    vec3 B = v_b - Ng0 * dot(v_b, Ng0);
     float step0 = exp2(L0);
-    float hu = texture2D(surface_tex, level_px(v_misc.xy, v_uv + vec2(step0, 0.0), L0) / params.xy).a;
-    float hv = texture2D(surface_tex, level_px(v_misc.xy, v_uv + vec2(0.0, step0), L0) / params.xy).a;
-    float bs = 1.4 / (1.0 + L0 + f);
-    vec3 bump = (v_t * (hu - base.s0.a) + v_b * (hv - base.s0.a)) * bs;
+    float hx1 = texture2D(surface_tex, level_px(v_misc.xy, g_uv + vec2(step0, 0.0), L0) / params.xy).a;
+    float hx0 = texture2D(surface_tex, level_px(v_misc.xy, g_uv - vec2(step0, 0.0), L0) / params.xy).a;
+    float hy1 = texture2D(surface_tex, level_px(v_misc.xy, g_uv + vec2(0.0, step0), L0) / params.xy).a;
+    float hy0 = texture2D(surface_tex, level_px(v_misc.xy, g_uv - vec2(0.0, step0), L0) / params.xy).a;
+    float bs = 0.8 / (1.0 + L0 + f);
+    vec3 bump = (T * g_flip.x * (hx1 - hx0) + B * g_flip.y * (hy1 - hy0)) * bs;
+    // Each tile also takes its own small shift of tone and finish.
+    float tone = 0.95 + 0.1 * th.z;
+    if (v_tint2.a > 0.5) { A.r *= tone; } else { A.rgb *= tone; }
+    S.r = clamp(S.r + (th.z - 0.5) * 0.1, 0.04, 1.0);
     vec3 tint = v_tint.rgb;
     float wet = v_tint.a;
     if (v_tint2.a > 0.5) {
@@ -222,6 +243,23 @@ void main() {
         A.rgb = mix(paint, vec3(0.6, 0.62, 0.66), A.b) * A.r;
         tint = vec3(1.0);
         wet = 0.0;
+        // Close up the baked tile runs out of texels. Below that scale, add
+        // analytic detail: staggered small plates, each with its own finish,
+        // parted by hairline seams kept one pixel wide.
+        float close = 1.0 - smoothstep(-2.2, -0.4, v_lod);
+        if (close > 0.0) {
+            vec2 q = v_uv / vec2(16.0, 8.0);
+            q.x += 0.5 * step(1.0, mod(floor(q.y), 2.0));
+            vec2 cell = floor(q);
+            vec2 fq = fract(q);
+            float e = min(min(fq.x, 1.0 - fq.x) * 16.0, min(fq.y, 1.0 - fq.y) * 8.0);
+            float px = exp2(v_lod);
+            float seam = 1.0 - smoothstep(0.04, 0.04 + px * 1.2, e);
+            float id = hash13(vec3(cell, v_misc.x * 0.37));
+            A.rgb *= mix(1.0, (0.96 + 0.08 * id) * (1.0 - 0.45 * seam), close);
+            S.r = clamp(S.r + close * ((id - 0.5) * 0.14 + 0.3 * seam), 0.05, 0.95);
+            S.b *= 1.0 - 0.4 * seam * close;
+        }
     }
     vec3 glass = vec3(0.0);
 
@@ -254,7 +292,7 @@ void main() {
             vec3 cell = vec3(col, r, v_mask.z);
             float cluster = noise3(vec3(col * 0.13, r * 0.5, v_mask.z * 7.1));
             float flick = floor(params2.x * 0.03 + hash13(cell + 5.0) * 40.0);
-            float lit = step(0.78 - cluster * 0.6, hash13(cell + vec3(0.0, 0.0, flick * 0.0137)));
+            float lit = step(0.84 - cluster * 0.5, hash13(cell + vec3(0.0, 0.0, flick * 0.0137)));
             vec3 warm = mix(vec3(1.0, 0.72, 0.42), vec3(0.75, 0.88, 1.0), step(0.7, hash13(cell + 2.0)));
             warm *= 0.6 + 0.6 * hash13(cell + 9.0);
             // Far away, panes shrink below a pixel: fade to their average.
@@ -286,7 +324,7 @@ void main() {
     vec3 albedo = pow(A.rgb * tint, vec3(2.2));
     float rough = clamp(mix(S.r, 0.07, wet), 0.045, 1.0);
     float metal = S.g;
-    float ao = S.b;
+    float ao = S.b * v_misc.w;
 
     vec3 V = normalize(-v_pos);
     vec3 L = normalize(light_pos.xyz - v_pos);
@@ -319,6 +357,10 @@ void main() {
     vec3 spec_env = env(R, rough) * params3.y * env_brdf(F0, rough, NdV);
     float spec_occ = clamp(ao * ao * 1.2, 0.0, 1.0);
     vec3 ambient = kd * albedo * diffuse_env * ao + spec_env * spec_occ;
+    // A grazing rim of sky light, strongest on the shadow side, keeps dark
+    // hulls from vanishing against space.
+    float rim = pow(1.0 - NdV, 4.0) * (1.0 - 0.75 * NdL * sh);
+    ambient += env(N, 0.7) * params3.x * rim * mix(vec3(0.35), albedo + 0.15, 0.5) * ao * 1.6;
 
     vec3 emit = albedo * A.a * emis + glass;
     if (v_atmo.w > 0.0) {

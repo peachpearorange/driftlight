@@ -4,6 +4,7 @@
 //! Everything that can be seen in the game is drawn from this list.
 
 use super::texel::*;
+use crate::fp::lerp;
 use glam::{Vec2, Vec3};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -87,17 +88,17 @@ impl Mat {
             Plate => d(Box::new(|p| plating(p, hex(0xa3a8ae), 0.4, 0.6, 11)), 0.0, 6.0),
             DarkPlate => d(Box::new(|p| plating(p, hex(0x4a5056), 0.5, 0.6, 23)), 0.0, 6.0),
             Hull => d(Box::new(|p| hull_plate(p, hex(0x6c727a), 41)), 0.0, 4.0),
-            LampCyan => d(Box::new(|p| lamp(p, hex(0x7fe8ff))), 5.0, 4.0),
-            LampAmber => d(Box::new(|p| lamp(p, hex(0xffb060))), 5.0, 4.0),
-            LampRed => d(Box::new(|p| lamp(p, hex(0xff4a3a))), 5.0, 4.0),
-            LampWhite => d(Box::new(|p| lamp(p, hex(0xf2f4ff))), 5.0, 4.0),
+            LampCyan => d(Box::new(|p| lamp(p, hex(0x7fe8ff))), 2.5, 4.0),
+            LampAmber => d(Box::new(|p| lamp(p, hex(0xffb060))), 2.5, 4.0),
+            LampRed => d(Box::new(|p| lamp(p, hex(0xff4a3a))), 2.5, 4.0),
+            LampWhite => d(Box::new(|p| lamp(p, hex(0xf2f4ff))), 2.5, 4.0),
             Livery(k) => {
                 let l = livery(k);
-                d(Box::new(move |p| livery_texel(p, &l)), 0.0, 7.0)
+                d(Box::new(move |p| livery_texel(p, &l)), 0.0, 4.0)
             }
             Trim(k) => {
                 let l = livery(k).trim();
-                d(Box::new(move |p| livery_texel(p, &l)), 0.0, 8.0)
+                d(Box::new(move |p| livery_texel(p, &l)), 0.0, 5.0)
             }
             Brushed => d(
                 Box::new(|p| {
@@ -402,34 +403,25 @@ fn painted(p: Vec2, paint: Vec3, seed: u64) -> Texel {
 
 // ---- procedural liveries ------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug)]
-pub enum Motif {
-    Plain,
-    /// Hazard chevrons.
-    Chevron { period: f32 },
-    /// Warped "tiger" slashes: raider warpaint.
-    Tiger { period: f32, warp: f32 },
-}
-
 /// A faction's paint job, generated from its seed within its temperament.
+/// No painted motifs: tiled into the texture they read as wallpaper. Bold
+/// markings belong on whole parts (see `Layer::paint`).
 #[derive(Clone, Copy, Debug)]
 pub struct Livery {
     pub base: Vec3,
     pub trim: Vec3,
     pub cols: u32,
     pub rows: u32,
-    pub rivets: bool,
     pub chip: f32,
     pub grime: f32,
     pub gloss: f32,
-    pub motif: Motif,
     pub seed: u64,
 }
 
 impl Livery {
-    /// The secondary scheme: trim colour, finer panels, no motif.
+    /// The secondary scheme: trim colour, finer panels.
     pub fn trim(self) -> Livery {
-        Livery { base: self.trim, trim: self.base, cols: self.cols.max(2), rows: self.rows.min(2), motif: Motif::Plain, seed: self.seed + 1, ..self }
+        Livery { base: self.trim, trim: self.base, cols: self.cols.max(2), rows: self.rows.min(2), seed: self.seed + 1, ..self }
     }
 }
 
@@ -438,50 +430,34 @@ impl Livery {
 /// schemes are kept clean so a hull reads as one colour with a little trim.
 pub fn livery(k: u8) -> Livery {
     let mut g = crate::rng::Gen::seeded(0x11_7e_ee + k as u64 * 7919);
-    let l = Livery { base: Vec3::ONE, trim: Vec3::ONE, cols: 2, rows: 2, rivets: false, chip: 0.2, grime: 0.25, gloss: 0.4, motif: Motif::Plain, seed: g.u64() };
+    let l = Livery { base: Vec3::ONE, trim: Vec3::ONE, cols: 2, rows: 2, chip: 0.2, grime: 0.25, gloss: 0.4, seed: g.u64() };
     match k % 12 {
         // Showroom gloss: big seamless panels.
         1 | 7 => Livery { cols: 1, rows: g.int(1, 2) as u32, chip: 0.0, grime: 0.03, gloss: 0.15, ..l },
-        // Raider warpaint over battered plate.
-        2 => Livery { cols: 3, rows: 2, rivets: true, chip: 0.5, grime: 0.5, gloss: 0.6, motif: Motif::Tiger { period: g.range(10.0, 14.0), warp: g.range(3.0, 5.0) }, ..l },
-        8 => Livery { cols: 2, rows: 3, rivets: true, chip: 0.55, grime: 0.55, gloss: 0.6, motif: Motif::Chevron { period: 16.0 }, ..l },
-        // Navy plate: crisp riveted panels.
-        3 | 9 => Livery { cols: g.int(2, 3) as u32, rows: 4, rivets: true, chip: 0.06, grime: 0.12, gloss: 0.35, ..l },
+        // Battered plate.
+        2 | 8 => Livery { cols: 3, rows: 2, chip: 0.45, grime: 0.45, gloss: 0.6, ..l },
+        // Navy plate: crisp panels.
+        3 | 9 => Livery { cols: g.int(2, 3) as u32, rows: 4, chip: 0.06, grime: 0.12, gloss: 0.35, ..l },
         // Smooth long panels.
         4 | 10 => Livery { cols: 1, rows: 3, chip: 0.04, grime: 0.06, gloss: 0.22, ..l },
         // Workhorse: scuffed and grimy.
-        5 | 11 => Livery { cols: 2, rows: 2, rivets: true, chip: 0.3, grime: 0.35, gloss: 0.5, ..l },
+        5 | 11 => Livery { cols: 2, rows: 2, chip: 0.3, grime: 0.35, gloss: 0.5, ..l },
         // Grown shell: seamless, glossy.
         6 => Livery { cols: 1, rows: 1, chip: 0.0, grime: 0.0, gloss: 0.12, ..l },
-        _ => Livery { cols: 2, rows: 2, rivets: true, chip: 0.15, grime: 0.25, ..l },
-    }
-}
-
-fn motif_mask(p: Vec2, m: Motif, seed: u64) -> f32 {
-    match m {
-        Motif::Plain => 0.0,
-        Motif::Chevron { period } => {
-            let v = (p.x - 16.0).abs() + p.y;
-            if v.rem_euclid(period) < period * 0.5 && p.y > 20.0 { 1.0 } else { 0.0 }
-        }
-        Motif::Tiger { period, warp } => {
-            let v = p.y + (fbm(p, 2, 2, seed + 9) - 0.5) * warp * 4.0 + p.x * 0.3;
-            let w = 1.0 + 2.5 * vnoise(p, 4, seed + 11);
-            ramp(w - (v.rem_euclid(period) - period * 0.5).abs(), -0.3, 0.3)
-        }
+        _ => Livery { cols: 2, rows: 2, chip: 0.15, grime: 0.25, ..l },
     }
 }
 
 /// Paint over plating, baked as *masks* so the colours can be swapped per
-/// faction: albedo r = shade, g = trim (motif) mask, b = bare-metal mask;
-/// the mesh shader mixes the part's two paint colours and gunmetal by them.
+/// faction: albedo r = shade, g = trim mask, b = bare-metal mask; the mesh
+/// shader mixes the part's two paint colours and gunmetal by them.
 ///
-/// It reads as painted metal, not plastic: a metallic-flake finish whose
-/// sheen varies plate to plate; some panels are left as bare gunmetal; big
-/// panels split into smaller plates with hairline seams; edges are worn back
-/// to bright metal; grime streaks run down the hull; and the odd panel
-/// carries a stencilled marking or a vent. Every effect writes all channels,
-/// so a scratch is brighter, shinier, more metallic and lower all at once.
+/// It reads as painted armour, not plastic. Albedo barely changes from
+/// panel to panel; the finish does: satin plates next to matte ones, the odd
+/// plate left as bright bare metal, so the sun breaks up across the hull.
+/// Big panels split into smaller plates with hairline seams; edges wear back
+/// to metal; grime streaks run down the hull; the odd panel carries a
+/// stencilled marking or a vent. No rivets: at hull scale they are a toy's.
 pub fn livery_texel(p: Vec2, l: &Livery) -> Texel {
     let mask = |shade: f32, trim: f32, bare: f32| Vec3::new(shade.clamp(0.0, 1.0), trim, bare);
     let pl = panels(p, l.cols, l.rows, l.seed);
@@ -490,29 +466,32 @@ pub fn livery_texel(p: Vec2, l: &Livery) -> Texel {
     let streak = ramp(vnoise(Vec2::new(p.x * 2.0, p.y * 0.12), 8, l.seed + 21), 0.55, 0.95);
     let dirt = l.grime * (0.6 * ramp(grime, 0.35, 0.8) + 0.5 * streak);
 
-    let trim = motif_mask(p, l.motif, l.seed);
-    let tone = 0.86 + 0.08 * pl.id + 0.06 * sub.id;
-    let shade = tone * (1.0 - 0.4 * dirt);
-    let bevel = ramp(pl.edge, 0.35, 1.6) * ramp(sub.edge, 0.15, 0.8);
-    let sheen = 0.34 + 0.1 * sub.id + 0.25 * dirt + (1.0 - l.gloss) * 0.15;
-    let paint = Texel::new(mask(shade, trim, 0.0), sheen, 0.4).with_height(0.55 + 0.4 * bevel).with_ao(0.78 + 0.22 * bevel);
+    let tone = 0.9 + 0.06 * pl.id + 0.04 * sub.id;
+    let shade = tone * (1.0 - 0.35 * dirt);
+    let bevel = ramp(pl.edge, 0.3, 1.4) * ramp(sub.edge, 0.12, 0.6);
+    // The finish varies plate by plate in four steps, satin to matte.
+    let finish = steps(pl.id, 4.0) * 0.6 + steps(sub.id, 3.0) * 0.4;
+    let sheen = lerp(0.3, 0.5, finish) + 0.2 * dirt + (1.0 - l.gloss) * 0.1;
+    let paint = Texel::new(mask(shade, 0.0, 0.0), sheen, 0.12).with_height(0.55 + 0.4 * bevel).with_ao(0.8 + 0.2 * bevel);
 
-    // Unpainted panels: dark gunmetal plating.
-    let bare_panel = pl.id < 0.02 + 0.12 * l.grime;
-    let gunmetal = Texel::new(mask(0.5 * tone * (1.0 - 0.3 * dirt), 0.0, 1.0), 0.45 + 0.2 * dirt, 0.75).with_height(0.5 + 0.4 * bevel).with_ao(0.75 + 0.25 * bevel);
+    // Unpainted plates: bright bare metal, and dark gunmetal on grimy hulls.
+    let bright = (0.72..0.8).contains(&pl.id);
+    let bare_panel = bright || pl.id < 0.02 + 0.1 * l.grime;
+    let gunmetal = if bright {
+        Texel::new(mask(0.95 * tone, 0.0, 1.0), 0.24 + 0.1 * dirt, 0.85)
+    } else {
+        Texel::new(mask(0.5 * tone * (1.0 - 0.3 * dirt), 0.0, 1.0), 0.45 + 0.2 * dirt, 0.75)
+    };
+    let gunmetal = gunmetal.with_height(0.5 + 0.4 * bevel).with_ao(0.75 + 0.25 * bevel);
     let surface = if bare_panel { gunmetal } else { paint };
 
     // Wear: chips along panel edges and long scratches.
     let chipped = l.chip > 0.0 && fbm(p, 8, 3, l.seed + 3) > 1.0 - (0.08 + l.chip) * 0.45 && pl.edge < 2.0 + 4.0 * l.chip;
     let scratch = {
         let v = p.x * 0.8 + p.y * 0.25 + fbm(p, 4, 2, l.seed + 7) * 6.0;
-        (v.rem_euclid(7.3) - 0.15).abs() < 0.1 && vnoise(p, 4, l.seed + 8) > 0.72 - l.chip * 0.3
+        (v.rem_euclid(7.3) - 0.15).abs() < 0.06 && vnoise(p, 4, l.seed + 8) > 0.86 - l.chip * 0.2
     };
     let worn = Texel::metal(mask(1.0, 0.0, 1.0), 0.28).with_height(0.45);
-
-    // Rivet rows just inside the big seams.
-    let along = if pl.local.x.min(pl.size.x - pl.local.x) < pl.local.y.min(pl.size.y - pl.local.y) { p.y } else { p.x };
-    let rivet = (l.rivets || l.grime > 0.3) && (0.7..1.2).contains(&pl.edge) && along.rem_euclid(1.6) < 0.5;
 
     // A stencilled block in the trim colour in the corner of the odd panel.
     let marked = (0.45..0.53).contains(&pl.id) && !bare_panel;
@@ -524,11 +503,10 @@ pub fn livery_texel(p: Vec2, l: &Livery) -> Texel {
 
     surface
         .pick(worn, chipped || scratch)
-        .pick(Texel::new(mask(1.0, 1.0 - trim, 0.0), 0.5, 0.2).with_height(0.56), mark_ticks)
+        .pick(Texel::new(mask(1.0, 1.0, 0.0), 0.5, 0.2).with_height(0.56), mark_ticks)
         .pick(Texel::dielectric(mask(0.1, 0.0, 1.0), 0.8).with_ao(0.35).with_height(0.2), vent)
-        .pick(Texel::metal(mask(0.8, 0.0, 1.0), 0.3).with_height(0.95), rivet)
-        .pick(Texel::new(mask(shade * 0.45, trim, 0.0), 0.7, 0.4).with_ao(0.65).with_height(0.42), sub.edge < 0.18 && !bare_panel)
-        .pick(Texel::dielectric(mask(shade * 0.25, trim, 0.0), 0.85).with_ao(0.4).with_height(0.0), pl.edge < 0.35)
+        .pick(Texel::new(mask(shade * 0.55, 0.0, 0.0), 0.6, 0.3).with_ao(0.7).with_height(0.44), sub.edge < 0.12 && !bare_panel)
+        .pick(Texel::dielectric(mask(shade * 0.3, 0.0, 0.0), 0.85).with_ao(0.45).with_height(0.0), pl.edge < 0.25)
 }
 
 /// Regolith: layered noise, soft craters with raised rims, fine grit.

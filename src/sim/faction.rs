@@ -148,10 +148,12 @@ fn colours(ethos: Ethos, hue: f32, g: &mut Gen) -> (Vec3, Vec3) {
         Ethos::Military => 0.4,
         _ => 0.2,
     });
-    let sat = g.range(0.03, 0.5).powf(1.3) + if ethos == Ethos::Industrial { 0.3 } else { 0.0 };
-    let paint = if dark { hsv(hue, sat, g.range(0.14, 0.36)) } else { hsv(hue, sat, g.range(0.66, 0.9)) };
+    // Hull paint is grounded: muted and mid-to-dark, like painted armour.
+    // Saturation is spent on the trim, which only covers small areas.
+    let sat = g.range(0.04, 0.42).powf(1.3) + if ethos == Ethos::Industrial { 0.12 } else { 0.0 };
+    let paint = if dark { hsv(hue, sat, g.range(0.16, 0.32)) } else { hsv(hue, sat * 0.6, g.range(0.5, 0.74)) };
     let trim_hue = if g.chance(0.5) { hue } else if g.chance(0.5) { hue + 0.5 } else { g.range(0.06, 0.14) };
-    let trim = if dark { hsv(trim_hue, g.range(0.45, 0.85), g.range(0.7, 0.9)) } else { hsv(trim_hue, g.range(0.55, 0.9), g.range(0.35, 0.7)) };
+    let trim = if dark { hsv(trim_hue, g.range(0.45, 0.8), g.range(0.6, 0.85)) } else { hsv(trim_hue, g.range(0.5, 0.85), g.range(0.3, 0.6)) };
     (paint, trim)
 }
 

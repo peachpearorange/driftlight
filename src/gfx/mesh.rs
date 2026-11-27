@@ -29,7 +29,8 @@ pub struct Vertex {
     pub frame: [f32; 4],
     /// Layer: xy = block origin, z = emission, w = kind (0 none, 1 overlay, 2 windows, 3 strip).
     pub layer: [f32; 4],
-    /// Layer coordinates in model units: x = along the band, y = across it, z = seed.
+    /// Layer coordinates in model units: x = along the band, y = across it,
+    /// z = seed; w = baked contact occlusion (1 open, lower in crevices).
     pub mask: [f32; 4],
     /// Layer band: (lo, hi) in model units along the axis, rows, pitch.
     pub band: [f32; 4],
@@ -129,10 +130,67 @@ fn layer_kind(k: LayerKind) -> f32 {
     }
 }
 
+/// Every part as a convex solid, bucketed in a coarse grid, to bake contact
+/// occlusion: a vertex goes dark where a short step off its surface lands
+/// inside another part, so joints, sockets and the feet of greebles shade
+/// as if they met, instead of looking pasted on.
+struct Occluders {
+    solids: Vec<(Vec3, Vec3, Vec<(Vec3, f32)>)>,
+    grid: HashMap<glam::IVec3, Vec<u32>>,
+    cell: f32,
+}
+
+impl Occluders {
+    fn new(model: &Model) -> Occluders {
+        let cell = (model.radius() / 6.0).max(0.05);
+        let mut grid: HashMap<glam::IVec3, Vec<u32>> = HashMap::new();
+        let mut solids = vec![];
+        for p in &model.parts {
+            let Some(h) = convex_hull(&p.shape.points) else { continue };
+            let planes: Vec<(Vec3, f32)> = (0..h.tris.len()).map(|t| (h.normal(t), h.normal(t).dot(h.verts[h.tris[t][0] as usize]))).collect();
+            let (lo, hi) = h.verts.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+            let i = solids.len() as u32;
+            let (a, b) = ((lo / cell).floor().as_ivec3(), (hi / cell).floor().as_ivec3());
+            if (b - a).max_element() < 12 {
+                for x in a.x..=b.x {
+                    for y in a.y..=b.y {
+                        for z in a.z..=b.z {
+                            grid.entry(glam::IVec3::new(x, y, z)).or_default().push(i);
+                        }
+                    }
+                }
+            }
+            solids.push((lo, hi, planes));
+        }
+        Occluders { solids, grid, cell }
+    }
+    fn inside(&self, q: Vec3, skip: usize) -> bool {
+        let Some(list) = self.grid.get(&(q / self.cell).floor().as_ivec3()) else { return false };
+        list.iter().any(|&i| {
+            let (lo, hi, planes) = &self.solids[i as usize];
+            i as usize != skip && q.cmpge(*lo).all() && q.cmple(*hi).all() && planes.iter().all(|(n, d)| n.dot(q) <= *d)
+        })
+    }
+    /// Openness at `p` with normal `n` on solid `skip`: two short probes.
+    fn ao(&self, p: Vec3, n: Vec3, skip: usize, reach: f32) -> f32 {
+        let near = self.inside(p + n * reach * 0.35, skip) as u8 as f32;
+        let far = self.inside(p + n * reach, skip) as u8 as f32;
+        1.0 - 0.38 * near - 0.24 * far
+    }
+}
+
 pub fn bake_mesh(model: &Model, info: &HashMap<Mat, MatInfo>) -> MeshData {
     let mut verts = Vec::new();
+    // Only hulls built from many parts need contact shading.
+    let occ = (model.parts.len() > 8).then(|| Occluders::new(model));
+    let reach = model.radius() * 0.025;
+    let mut solid = 0usize;
     for part in &model.parts {
         let surf = if part.round > 0.0 { rounded(&part.shape.points, part.round) } else { convex_hull(&part.shape.points).map(|h| faceted(&h)) };
+        let skip = solid;
+        if convex_hull(&part.shape.points).is_some() {
+            solid += 1;
+        }
         let Some(mut surf) = surf else { continue };
         let c = part.shape.centroid();
         if part.smooth {
@@ -172,12 +230,16 @@ pub fn bake_mesh(model: &Model, info: &HashMap<Mat, MatInfo>) -> MeshData {
                         let glow = if l.kind == LayerKind::Overlay { f.info.emissive.max(l.glow) } else { l.glow };
                         (
                             [f.info.tile.0 as f32, f.info.tile.1 as f32, glow, layer_kind(l.kind)],
-                            [s, p.dot(l.axis), l.seed, 0.0],
+                            [s, p.dot(l.axis), l.seed, 1.0],
                             [f.band.x, f.band.y, l.rows as f32, l.pitch],
                         )
                     }
-                    None => ([0.0; 4], [0.0; 4], [0.0; 4]),
+                    None => ([0.0; 4], [0.0, 0.0, 0.0, 1.0], [0.0; 4]),
                 };
+                let mut mask = mask;
+                if let Some(o) = &occ {
+                    mask[3] = o.ao(p, sn.normalize_or_zero(), skip, reach);
+                }
                 Vertex {
                     pos: p.to_array(),
                     normal: sn.to_array(),

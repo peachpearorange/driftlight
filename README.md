@@ -297,16 +297,24 @@ haulers grow pods, fighters blades, capitals depth.
 
 1. **Body.** Loft along an axis through six sections whose widths follow the nose,
    bulge and tail genes. Each section is a superellipse with the genome's facet count
-   and squareness, so the same code makes diamonds, octagons, ellipses and boxes.
+   and squareness, so the same code makes diamonds, octagons, ellipses and boxes. Top
+   and bottom differ, as on a real hull: the crown narrows into a deck and the belly
+   into a keel. Big bodies are a **dark chassis wrapped in armour plates**, split at
+   the bulkheads, along the waist and (on wide hulls) down the spine, so machinery
+   shows through the trenches. Square-sectioned genomes step their plates at the
+   bulkheads instead of lofting smoothly, and a high detail gene strips one aft
+   segment back to bare chassis.
 2. **Grow.** Pick sites on the body's surface by casting rays against the hull just
    built, so nothing floats. At each site, attach a child: a smaller *pod* running
-   alongside, or a *blade* reaching out and sweeping back, on struts if the spread gene
-   says so. Mirror it, or repeat it round the axis if the symmetry gene runs radial.
+   alongside on a tapered pylon if the spread gene stands it off, or a *blade*
+   reaching out and sweeping back from a root fairing. Mirror it, or repeat it round the axis if the symmetry gene runs radial.
 3. **Recurse** on each child, smaller at each level, while depth and a part budget
    last. Blade tips grow pods, and pods can grow blades.
-4. **Dress** by function, not by type. Aft-facing bodies get engines. The core gets a
-   cockpit or a glazed bridge. Guns go along the dorsal and ventral lines, big bodies
-   get window rows, and miners get a drill.
+4. **Dress** by function, not by type. Aft-facing bodies get engines, their glow set
+   back inside the bell. The core gets a canopy or a terraced bridge, both lofted from
+   the hull's own section. Guns go along the dorsal and ventral lines, big bodies get a
+   deck of small windows above the waist, the ring gene grows armoured arcs on pylons,
+   and miners get a drill.
 
 Needles, arrowheads, saucers, catamarans, trussed haulers, winged fighters and radial
 blooms all fall out of the numbers. The design's **form and motifs are read off the
@@ -326,19 +334,28 @@ special cases:
 
 **Up close**, hulls carry layered detail that only resolves when you get near:
 
-* proud seam collars at the section joints, one carrying a ring of running lights;
-* two scales of greebles: armour plates and boxes that read from across the room, and
-  fine conduits, vents, blisters and antennae;
-* the livery's own panel lines, rivets, chips and grime.
+* two scales of greebles in the structural material, clustered where the machinery is
+  (bare chassis, the aft half and top of the plates) while forward armour stays clean,
+  so big smooth plate reads against busy machinery;
+* the livery's panel lines, chips and grime, with the finish varying plate to plate
+  (satin, matte, the odd bright bare-metal plate) rather than the colour;
+* below the texture's resolution, the shader adds analytic micro-plating with
+  one-pixel hairline seams, and mirrors each texture tile at random so panel rows
+  never line up into stripes;
+* contact shading baked per vertex: a short probe off each vertex into neighbouring
+  parts darkens joints, sockets and greeble feet;
+* a rim of sky light on the shadow side keeps dark hulls from vanishing into space.
 
-Bevels go only on parts big enough to catch the light, which keeps triangle counts in
-check (median about 5.5k per ship).
+Scale comes from contrast: big clean plates against small window slits, thin masts and
+small nav lights. Faction paint is muted and mid-to-dark, with saturation spent on the
+trim. Bevels are spent on a fixed triangle budget, biggest parts first, which keeps
+ships between about 2k and 25k triangles (median about 7.5k).
 
 **Stations** grow by the same rule from their owner's genome, upright, radial and a
 level deeper, standing off on struts. A turning habitat ring is added if the genes run
 that way, plus the works their trade needs (refinery tanks, shipyard gantries, farm
 domes, foundries) and a docking arm. Liveries are finishes rather than colour schemes
-(navy plate, showroom gloss, workhorse grime, raider warpaint). They are baked as masks,
+(navy plate, showroom gloss, workhorse grime, battered raider plate). They are baked as masks,
 so any faction can wear any of them in its own colours.
 
 ### Materials are functions
