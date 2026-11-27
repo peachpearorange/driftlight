@@ -369,7 +369,7 @@ special cases:
 Scale comes from contrast: big clean plates against small window slits, thin masts and
 small nav lights. Faction paint is muted and mid-to-dark, with saturation spent on the
 trim. Bevels are spent on a fixed triangle budget, biggest parts first, which keeps
-ships between about 2k and 25k triangles (median about 7.5k).
+ships between about 2k and 31k triangles (median about 6.5k).
 
 **Stations** grow by the same rule from their owner's genome, upright, radial and a
 level deeper, standing off on struts. A turning habitat ring is added if the genes run

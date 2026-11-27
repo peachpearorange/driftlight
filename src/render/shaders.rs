@@ -354,6 +354,9 @@ void main() {
         // Paint reads as painted metal: a touch desaturated.
         paint = mix(paint, vec3(dot(paint, vec3(0.3, 0.55, 0.15))), 0.12);
         S.g = mix(S.g, 0.85, pbare * (1.0 - A.b));
+        // Bare plates are satin, never mirror-bright: a mirror shows the
+        // star field as sparkle.
+        S.r = mix(S.r, max(S.r, 0.5), pbare);
         A.rgb = mix(paint, vec3(0.6, 0.62, 0.66), bare) * shade;
         tint = vec3(1.0);
         wet = 0.0;
