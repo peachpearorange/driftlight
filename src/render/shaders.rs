@@ -39,6 +39,9 @@ attribute vec4 in_frame;
 attribute vec4 in_layer;
 attribute vec4 in_mask;
 attribute vec4 in_band;
+attribute vec4 in_edge;
+attribute vec4 in_cells;
+attribute vec4 in_tan;
 uniform mat4 view_proj;
 uniform mat4 bones[16];
 uniform mat4 shadow_mat;
@@ -46,38 +49,34 @@ uniform vec4 params;
 uniform vec4 params2;
 varying highp vec3 v_pos;
 varying vec3 v_normal;
-varying vec3 v_t;
-varying vec3 v_b;
-varying highp vec2 v_uv;
+varying vec4 v_t;
+varying highp vec4 v_uv;
 varying vec4 v_tint;
 varying vec4 v_tint2;
 varying vec4 v_misc;
-varying float v_lod;
 varying vec4 v_shadow;
 varying vec4 v_layer;
 varying highp vec4 v_mask;
 varying vec4 v_band;
 varying vec4 v_atmo;
+varying highp vec4 v_edge;
+varying vec4 v_cells;
 void main() {
     mat4 b = bones[int(in_misc.w + 0.5)];
     vec4 wp = b * vec4(in_pos, 1.0);
     mat3 m = mat3(b[0].xyz, b[1].xyz, b[2].xyz);
     float sc = max(length(b[0].xyz), 1e-6);
-    // Tangent frame of the planar projection (see mesh::project).
-    vec3 ta = vec3(1.0, 0.0, 0.0);
-    vec3 ba = vec3(0.0, -1.0, 0.0);
-    if (in_frame.x < 0.5) { ta = vec3(0.0, 0.0, 1.0); }
-    else if (in_frame.x < 1.5) { ba = vec3(0.0, 0.0, 1.0); }
-    v_t = m * ta / sc;
-    v_b = m * ba / sc;
+    // Texture tangent; the bitangent is N x T with the stored sign.
+    v_t = vec4(m * in_tan.xyz / sc, in_tan.w);
     v_pos = wp.xyz;
     v_normal = m * in_normal / sc;
     // Mip level from the texel footprint on screen, widened at grazing angles.
     float dist = length(wp.xyz);
     float ndv = abs(dot(normalize(v_normal), wp.xyz / max(dist, 1e-4)));
     float pix = dist * params.w / sqrt(max(ndv, 0.08));
-    v_lod = log2(max(in_frame.y / sc * pix, 1e-4));
-    v_uv = in_uv;
+    v_uv = vec4(in_uv, log2(max(in_frame.y / sc * pix, 1e-4)), 0.0);
+    v_edge = in_edge;
+    v_cells = in_cells;
     v_tint = in_tint;
     v_tint2 = in_tint2;
     v_misc = vec4(in_misc.xyz, in_mask.w);
@@ -100,18 +99,18 @@ const MESH_FS_HEAD: &str = r#"#version 100
 precision highp float;
 varying highp vec3 v_pos;
 varying vec3 v_normal;
-varying vec3 v_t;
-varying vec3 v_b;
-varying highp vec2 v_uv;
+varying vec4 v_t;
+varying highp vec4 v_uv;
 varying vec4 v_tint;
 varying vec4 v_tint2;
 varying vec4 v_misc;
-varying float v_lod;
 varying vec4 v_shadow;
 varying vec4 v_layer;
 varying highp vec4 v_mask;
 varying vec4 v_band;
 varying vec4 v_atmo;
+varying highp vec4 v_edge;
+varying vec4 v_cells;
 uniform sampler2D albedo_tex;
 uniform sampler2D surface_tex;
 uniform sampler2D sky_tex;
@@ -193,11 +192,19 @@ vec3 env_brdf(vec3 F0, float rough, float NdV) {
     return F0 * AB.x + AB.y;
 }
 
+// A line of half-width `w` at distance `d`, antialiased over one pixel
+// `px` and faded as it gets thinner than a pixel.
+float line(float d, float w, float px) {
+    return (1.0 - smoothstep(w, w + px, d)) * clamp(w / px * 1.5 + 0.15, 0.0, 1.0);
+}
+
 void main() {
-    highp vec2 tile = floor(v_uv / 128.0);
+    highp vec2 uv = v_uv.xy;
+    float v_lod = v_uv.z;
+    highp vec2 tile = floor(uv / 128.0);
     vec3 th = hash33(vec3(tile, v_misc.x * 0.013 + 3.0));
     g_flip = step(0.5, th.xy) * 2.0 - 1.0;
-    highp vec2 local = v_uv - tile * 128.0;
+    highp vec2 local = uv - tile * 128.0;
     g_uv = tile * 128.0 + mix(128.0 - local, local, step(0.0, g_flip));
     float lod = clamp(v_lod, 0.0, 5.0);
     float L0 = floor(lod);
@@ -207,13 +214,14 @@ void main() {
     vec4 A = base.a;
     vec4 S = base.s;
     float emis = v_misc.z;
+    bool livery = v_tint2.a > 0.5;
+    bool fitted = v_cells.x > 0.5;
 
     // Bump from the relief channel: central differences at level L0, in a
-    // tangent frame squared up to the surface (the projection axes are not
-    // tangent to slanted faces).
+    // tangent frame squared up to the surface.
     vec3 Ng0 = normalize(v_normal);
-    vec3 T = v_t - Ng0 * dot(v_t, Ng0);
-    vec3 B = v_b - Ng0 * dot(v_b, Ng0);
+    vec3 T = normalize(v_t.xyz - Ng0 * dot(v_t.xyz, Ng0));
+    vec3 B = cross(Ng0, T) * v_t.w;
     float step0 = exp2(L0);
     float hx1 = texture2D(surface_tex, level_px(v_misc.xy, g_uv + vec2(step0, 0.0), L0) / params.xy).a;
     float hx0 = texture2D(surface_tex, level_px(v_misc.xy, g_uv - vec2(step0, 0.0), L0) / params.xy).a;
@@ -221,13 +229,98 @@ void main() {
     float hy0 = texture2D(surface_tex, level_px(v_misc.xy, g_uv - vec2(0.0, step0), L0) / params.xy).a;
     float bs = 0.8 / (1.0 + L0 + f);
     vec3 bump = (T * g_flip.x * (hx1 - hx0) + B * g_flip.y * (hy1 - hy0)) * bs;
-    // Each tile also takes its own small shift of tone and finish.
+    // Each tile also takes its own small shift of tone and finish, except
+    // on fitted livery, whose plates carry their own.
     float tone = 0.95 + 0.1 * th.z;
-    if (v_tint2.a > 0.5) { A.r *= tone; } else { A.rgb *= tone; }
-    S.r = clamp(S.r + (th.z - 0.5) * 0.1, 0.04, 1.0);
+    if (!(livery && fitted)) {
+        if (livery) { A.r *= tone; } else { A.rgb *= tone; }
+        S.r = clamp(S.r + (th.z - 0.5) * 0.1, 0.04, 1.0);
+    }
     vec3 tint = v_tint.rgb;
     float wet = v_tint.a;
-    if (v_tint2.a > 0.5) {
+    float px = v_mask.w;
+    // Plates fitted to this face (see gfx::facet): an integer grid that
+    // fills it edge to edge, seams parallel to its edges, a border that
+    // follows its outline, worn rims. Hull materials only.
+    float pshade = 1.0;
+    float ptrim = 0.0;
+    float pbare = 0.0;
+    if (fitted) {
+        vec4 E = v_edge;
+        vec2 n = v_cells.xy;
+        vec2 span = max(vec2(E.x + E.z, E.y + E.w), 1e-4);
+        vec2 st = clamp(vec2(E.x, E.y) / span, 0.0, 1.0);
+        vec2 cs = span / n;
+        float m = min(cs.x, cs.y);
+        // Distance in from the flat's rim (negative on the bevels).
+        float rim = min(min(E.x, E.y), min(E.z, E.w)) - v_cells.w;
+        vec2 g = st * n;
+        vec2 id = min(floor(g), n - 1.0);
+        vec2 fg = g - id;
+        // Plates mirror about the face's centre line, so mirrored parts
+        // and symmetric faces read as designed.
+        vec2 sid = vec2(min(id.x, n.x - 1.0 - id.x), id.y);
+        float h = hash13(vec3(sid, v_cells.z * 97.0));
+        float h2 = hash13(vec3(sid + 11.0, v_cells.z * 57.0));
+        float sx = min(id.x > 0.5 ? fg.x : 9.0, id.x < n.x - 1.5 ? 1.0 - fg.x : 9.0) * cs.x;
+        float sy = min(id.y > 0.5 ? fg.y : 9.0, id.y < n.y - 1.5 ? 1.0 - fg.y : 9.0) * cs.y;
+        float ws = m * 0.014;
+        float seam = line(min(sx, sy), ws, px);
+        // Long plates split along their length into two or three.
+        float k = cs.y > cs.x * 1.2 ? 1.0 + floor(h2 * 2.99) : 1.0;
+        float fy = fract(fg.y * k);
+        float sub = k > 1.5 ? line(min(fy, 1.0 - fy) * cs.y / k, ws * 0.6, px) : 0.0;
+        // Border band and its line, following the face outline.
+        float bw = m * 0.11;
+        float border = 1.0 - smoothstep(bw - px, bw + px, rim);
+        float bline = line(abs(rim - bw), ws * 0.8, px);
+        // Accented faces rim themselves in the secondary colour.
+        ptrim = (1.0 - smoothstep(bw * 0.5 - px, bw * 0.5 + px, rim)) * step(1.0, v_cells.z) * step(0.0, rim + v_cells.w);
+        // An inset hatch on a few plates.
+        vec2 q = abs(fg - 0.5) * cs;
+        vec2 hh = cs * 0.5 - m * 0.18;
+        float hd = max(q.x - hh.x, q.y - hh.y);
+        float hatch = h > 0.78 ? line(abs(hd), ws * 0.7, px) : 0.0;
+        float inhatch = h > 0.78 ? step(hd, 0.0) : 0.0;
+        // A stencilled serial on the odd plate: a row of glyph blocks
+        // squared to the plate, just inside its corner.
+        vec2 pl = fg * cs;
+        float gw = m * 0.06;
+        vec2 gq = (pl - vec2(m * 0.2, m * 0.2)) / vec2(gw, gw * 1.6);
+        if (livery && h2 > 0.9 && gq.x > 0.0 && gq.x < 6.0 && gq.y > 0.0 && gq.y < 1.0 && gw > px * 0.7) {
+            vec2 gc = floor(gq * vec2(1.0, 3.0));
+            vec2 gf = fract(gq * vec2(1.0, 3.0));
+            float on = step(0.35, hash13(vec3(gc + sid * 7.0, v_cells.z)));
+            ptrim = max(ptrim, on * step(0.18, gf.x) * step(gf.x, 0.82) * step(0.12, gf.y) * step(gf.y, 0.88));
+        }
+        // Painted rims chip back to metal in patches; a rare bare plate.
+        if (livery) {
+            float nz = noise3(vec3(uv * 0.09, v_cells.z * 13.0));
+            float patchy = smoothstep(0.4, 0.7, noise3(vec3(uv * 0.02, v_cells.z * 7.0 + 3.0)));
+            float wear = (1.0 - smoothstep(0.0, 0.05 + v_cells.w * 0.6, rim + (nz - 0.5) * 0.08)) * patchy;
+            pbare = max(step(0.975, h), wear * 0.85);
+        }
+        // Plate finish: tone and roughness in steps.
+        float groove = max(max(seam, bline), max(sub * 0.7, hatch * 0.8));
+        pshade = (0.94 + 0.08 * h - 0.06 * border - 0.04 * inhatch) * (1.0 - 0.5 * groove);
+        S.r = clamp(S.r + (floor(h2 * 3.0) - 1.0) * 0.07 + 0.06 * border + 0.25 * groove, 0.05, 0.95);
+        S.b *= 1.0 - 0.45 * groove;
+        // Close up, each plate breaks into a fine staggered grid.
+        float close = 1.0 - smoothstep(-2.2, -0.4, v_lod);
+        if (close > 0.0) {
+            vec2 mc = max(floor(cs / (m * vec2(0.5, 0.34)) + 0.5), 1.0);
+            vec2 r = fg * mc;
+            r.x += 0.5 * step(1.0, mod(floor(r.y), 2.0));
+            vec2 fr = fract(r);
+            vec2 rc = cs / mc;
+            float e = min(min(fr.x, 1.0 - fr.x) * rc.x, min(fr.y, 1.0 - fr.y) * rc.y);
+            float hair = line(e, ws * 0.3, px) * step(bw, rim);
+            float rid = hash13(vec3(floor(r), v_cells.z * 37.0 + h));
+            pshade *= mix(1.0, (0.98 + 0.04 * rid) * (1.0 - 0.2 * hair), close);
+            S.r = clamp(S.r + close * ((rid - 0.5) * 0.06 + 0.12 * hair), 0.05, 0.95);
+        }
+    }
+    if (livery) {
         // Livery masks: shade, trim, bare metal -> this part's paint. A
         // paint layer swaps in the trim colour inside its band(s).
         float band = 0.0;
@@ -237,29 +330,33 @@ void main() {
             float k = (t - v_band.x) / max(v_band.y - v_band.x, 1e-4);
             band = step(0.0, k) * step(k, 1.0) * (rows > 1.5 ? step(fract(k * rows - 0.0001), 0.55) : 1.0);
         }
-        vec3 paint = mix(v_tint.rgb, v_tint2.rgb, max(A.g, band));
+        float trim = max(max(A.g, band), ptrim);
+        float bare = max(A.b, pbare);
+        float shade = A.r * pshade;
+        if (!fitted) {
+            float close = 1.0 - smoothstep(-2.2, -0.4, v_lod);
+            if (close > 0.0) {
+                vec2 q = uv / vec2(16.0, 8.0);
+                q.x += 0.5 * step(1.0, mod(floor(q.y), 2.0));
+                vec2 cell = floor(q);
+                vec2 fq = fract(q);
+                float e = min(min(fq.x, 1.0 - fq.x) * 16.0, min(fq.y, 1.0 - fq.y) * 8.0);
+                float seam = 1.0 - smoothstep(0.04, 0.04 + exp2(v_lod) * 1.2, e);
+                float id = hash13(vec3(cell, v_misc.x * 0.37));
+                shade *= mix(1.0, (0.96 + 0.08 * id) * (1.0 - 0.45 * seam), close);
+                S.r = clamp(S.r + close * ((id - 0.5) * 0.14 + 0.3 * seam), 0.05, 0.95);
+                S.b *= 1.0 - 0.4 * seam * close;
+            }
+        }
+        vec3 paint = mix(v_tint.rgb, v_tint2.rgb, trim);
         // Paint reads as painted metal: a touch desaturated.
         paint = mix(paint, vec3(dot(paint, vec3(0.3, 0.55, 0.15))), 0.12);
-        A.rgb = mix(paint, vec3(0.6, 0.62, 0.66), A.b) * A.r;
+        S.g = mix(S.g, 0.85, pbare * (1.0 - A.b));
+        A.rgb = mix(paint, vec3(0.6, 0.62, 0.66), bare) * shade;
         tint = vec3(1.0);
         wet = 0.0;
-        // Close up the baked tile runs out of texels. Below that scale, add
-        // analytic detail: staggered small plates, each with its own finish,
-        // parted by hairline seams kept one pixel wide.
-        float close = 1.0 - smoothstep(-2.2, -0.4, v_lod);
-        if (close > 0.0) {
-            vec2 q = v_uv / vec2(16.0, 8.0);
-            q.x += 0.5 * step(1.0, mod(floor(q.y), 2.0));
-            vec2 cell = floor(q);
-            vec2 fq = fract(q);
-            float e = min(min(fq.x, 1.0 - fq.x) * 16.0, min(fq.y, 1.0 - fq.y) * 8.0);
-            float px = exp2(v_lod);
-            float seam = 1.0 - smoothstep(0.04, 0.04 + px * 1.2, e);
-            float id = hash13(vec3(cell, v_misc.x * 0.37));
-            A.rgb *= mix(1.0, (0.96 + 0.08 * id) * (1.0 - 0.45 * seam), close);
-            S.r = clamp(S.r + close * ((id - 0.5) * 0.14 + 0.3 * seam), 0.05, 0.95);
-            S.b *= 1.0 - 0.4 * seam * close;
-        }
+    } else {
+        A.rgb *= pshade;
     }
     vec3 glass = vec3(0.0);
 

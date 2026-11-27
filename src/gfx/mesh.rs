@@ -2,6 +2,7 @@
 //! flat hulls shade as crisp planes, rounded hulls carry smooth bevel normals.
 
 use super::atlas::MatInfo;
+use super::facet::{facets, owner};
 use super::materials::Mat;
 use super::model::{Layer, LayerKind, Model, Wrap};
 use super::texel::{RES, TILE};
@@ -34,6 +35,14 @@ pub struct Vertex {
     pub mask: [f32; 4],
     /// Layer band: (lo, hi) in model units along the axis, rows, pitch.
     pub band: [f32; 4],
+    /// Distances to the four bounding edges of the face (see gfx::facet):
+    /// +c, +a, -c, -a, in model units.
+    pub edge: [f32; 4],
+    /// Plates across and along the face, its seed, the part's bevel radius;
+    /// x = 0 where the surface has no fitted frame.
+    pub cells: [f32; 4],
+    /// Texture tangent (+u) and the sign of the bitangent against N × T.
+    pub tan: [f32; 4],
 }
 
 pub struct MeshData {
@@ -211,6 +220,10 @@ pub fn bake_mesh(model: &Model, info: &HashMap<Mat, MatInfo>) -> MeshData {
             (b(c.x) * 65536.0 + b(c.y) * 256.0 + b(c.z), k)
         });
         let frame = part.layer.map(|l| LayerFrame::new(l, &part.shape.points, c, info[&l.mat]));
+        // Flat faces with fitted frames; spheres keep the world projection.
+        let faces = if part.smooth { vec![] } else { facets(&part.shape.points, Vec2::new(40.0, 64.0) / tpu) };
+        let bevel = part.round.max(0.0);
+        let plated = matches!(part.mat, Mat::Livery(_) | Mat::Trim(_) | Mat::Brushed | Mat::Titanium | Mat::Chrome);
         for ((ps, ns), &n) in surf.tris.iter().zip(&surf.normals).zip(&surf.face) {
             let centre = (ps[0] + ps[1] + ps[2]) / 3.0;
             // Smooth parts (planets) blend their colour field across faces.
@@ -221,6 +234,18 @@ pub fn bake_mesh(model: &Model, info: &HashMap<Mat, MatInfo>) -> MeshData {
                 None => (tints, [0.0; 4]),
             };
             let axis = project(centre, n).0;
+            let face = owner(&faces, n, centre, bevel * 1.6 + 1e-3);
+            let tan = match face {
+                Some(f) => f.c.extend(1.0),
+                None => {
+                    let (ta, ba) = match axis {
+                        0 => (Vec3::Z, -Vec3::Y),
+                        1 => (Vec3::X, Vec3::Z),
+                        _ => (Vec3::X, -Vec3::Y),
+                    };
+                    ta.extend(if ta.cross(n).dot(ba) < 0.0 { -1.0 } else { 1.0 })
+                }
+            };
             let lay = frame.as_ref().filter(|f| f.accepts(n, centre));
             let along = lay.map_or([0.0; 3], |f| f.along(ps, n));
             verts.extend(ps.iter().zip(ns).zip(along).zip(tints).map(|(((&p, &sn), s), tint)| {
@@ -240,10 +265,18 @@ pub fn bake_mesh(model: &Model, info: &HashMap<Mat, MatInfo>) -> MeshData {
                 if let Some(o) = &occ {
                     mask[3] = o.ao(p, sn.normalize_or_zero(), skip, reach);
                 }
+                let (uv, edge, cells) = match face {
+                    Some(f) => {
+                        // Plates only on hull materials; machinery keeps its own tile.
+                        let cells = if plated { [f.cells[0], f.cells[1], f.seed + (part.accent && f.n.y > 0.3) as u8 as f32, bevel] } else { [0.0; 4] };
+                        ((f.local(p) - f.lo).to_array().map(|c| c * tpu), f.dist(p), cells)
+                    }
+                    None => (project(p, n).1.map(|c| c * tpu), [0.0; 4], [0.0; 4]),
+                };
                 Vertex {
                     pos: p.to_array(),
                     normal: sn.to_array(),
-                    uv: project(p, n).1.map(|c| c * tpu),
+                    uv,
                     tint: tint.to_array(),
                     tint2,
                     misc: [mi.tile.0 as f32, mi.tile.1 as f32, mi.emissive, part.bone as f32],
@@ -251,6 +284,9 @@ pub fn bake_mesh(model: &Model, info: &HashMap<Mat, MatInfo>) -> MeshData {
                     layer,
                     mask,
                     band,
+                    edge,
+                    cells,
+                    tan: tan.to_array(),
                 }
             }));
         }

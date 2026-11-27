@@ -222,9 +222,9 @@ fn f4(name: &str) -> UniformDesc {
 }
 
 fn mesh_attributes() -> Vec<VertexAttribute> {
-    ["in_pos", "in_normal", "in_uv", "in_tint", "in_tint2", "in_misc", "in_frame", "in_layer", "in_mask", "in_band"]
+    ["in_pos", "in_normal", "in_uv", "in_tint", "in_tint2", "in_misc", "in_frame", "in_layer", "in_mask", "in_band", "in_edge", "in_cells", "in_tan"]
         .iter()
-        .zip([VertexFormat::Float3, VertexFormat::Float3, VertexFormat::Float2, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4])
+        .zip([VertexFormat::Float3, VertexFormat::Float3, VertexFormat::Float2, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4, VertexFormat::Float4])
         .map(|(n, f)| VertexAttribute::new(n, f))
         .collect()
 }

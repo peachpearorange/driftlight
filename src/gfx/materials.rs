@@ -459,54 +459,25 @@ pub fn livery(k: u8) -> Livery {
 /// to metal; grime streaks run down the hull; the odd panel carries a
 /// stencilled marking or a vent. No rivets: at hull scale they are a toy's.
 pub fn livery_texel(p: Vec2, l: &Livery) -> Texel {
+    // Panels, borders and seams are laid out per face in the shader, fitted
+    // to the hull (see gfx::facet); the tile only carries what has no
+    // edges of its own: mottle, grime streaking along the part, and wear.
     let mask = |shade: f32, trim: f32, bare: f32| Vec3::new(shade.clamp(0.0, 1.0), trim, bare);
-    let pl = panels(p, l.cols, l.rows, l.seed);
-    let sub = panels(p, l.cols * 2, l.rows * 2, l.seed + 13);
     let grime = fbm(p, 3, 4, l.seed + 1);
     let streak = ramp(vnoise(Vec2::new(p.x * 2.0, p.y * 0.12), 8, l.seed + 21), 0.55, 0.95);
     let dirt = l.grime * (0.6 * ramp(grime, 0.35, 0.8) + 0.5 * streak);
+    let mottle = fbm(p, 6, 3, l.seed + 5);
+    let shade = (0.97 + 0.05 * mottle) * (1.0 - 0.35 * dirt);
+    let sheen = lerp(0.34, 0.46, mottle) + 0.2 * dirt + (1.0 - l.gloss) * 0.1;
+    let paint = Texel::new(mask(shade, 0.0, 0.0), sheen, 0.12).with_height(0.5 + 0.06 * mottle);
 
-    let tone = 0.9 + 0.06 * pl.id + 0.04 * sub.id;
-    let shade = tone * (1.0 - 0.35 * dirt);
-    let bevel = ramp(pl.edge, 0.3, 1.4) * ramp(sub.edge, 0.12, 0.6);
-    // The finish varies plate by plate in four steps, satin to matte.
-    let finish = steps(pl.id, 4.0) * 0.6 + steps(sub.id, 3.0) * 0.4;
-    let sheen = lerp(0.3, 0.5, finish) + 0.2 * dirt + (1.0 - l.gloss) * 0.1;
-    let paint = Texel::new(mask(shade, 0.0, 0.0), sheen, 0.12).with_height(0.55 + 0.4 * bevel).with_ao(0.8 + 0.2 * bevel);
-
-    // Unpainted plates: bright bare metal, and dark gunmetal on grimy hulls.
-    let bright = (0.72..0.8).contains(&pl.id);
-    let bare_panel = bright || pl.id < 0.02 + 0.1 * l.grime;
-    let gunmetal = if bright {
-        Texel::new(mask(0.95 * tone, 0.0, 1.0), 0.24 + 0.1 * dirt, 0.85)
-    } else {
-        Texel::new(mask(0.5 * tone * (1.0 - 0.3 * dirt), 0.0, 1.0), 0.45 + 0.2 * dirt, 0.75)
-    };
-    let gunmetal = gunmetal.with_height(0.5 + 0.4 * bevel).with_ao(0.75 + 0.25 * bevel);
-    let surface = if bare_panel { gunmetal } else { paint };
-
-    // Wear: chips along panel edges and long scratches.
-    let chipped = l.chip > 0.0 && fbm(p, 8, 3, l.seed + 3) > 1.0 - (0.08 + l.chip) * 0.45 && pl.edge < 2.0 + 4.0 * l.chip;
+    let chipped = l.chip > 0.0 && fbm(p, 8, 3, l.seed + 3) > 1.0 - (0.08 + l.chip) * 0.3;
     let scratch = {
         let v = p.x * 0.8 + p.y * 0.25 + fbm(p, 4, 2, l.seed + 7) * 6.0;
-        (v.rem_euclid(7.3) - 0.15).abs() < 0.06 && vnoise(p, 4, l.seed + 8) > 0.86 - l.chip * 0.2
+        (v.rem_euclid(7.3) - 0.15).abs() < 0.06 && vnoise(p, 4, l.seed + 8) > 0.88 - l.chip * 0.2
     };
-    let worn = Texel::metal(mask(1.0, 0.0, 1.0), 0.28).with_height(0.45);
-
-    // A stencilled block in the trim colour in the corner of the odd panel.
-    let marked = (0.45..0.53).contains(&pl.id) && !bare_panel;
-    let mark_box = marked && pl.local.x > 1.2 && pl.local.x < 1.2 + pl.size.x * 0.4 && pl.local.y > 1.2 && pl.local.y < 2.6;
-    let mark_ticks = mark_box && (pl.local.x * 1.5).rem_euclid(1.0) < 0.55;
-
-    // A vent plate on a few sub-panels.
-    let vent = l.grime > 0.05 && sub.id > 0.94 && sub.edge > 0.8 && sub.local.y.rem_euclid(0.8) < 0.4;
-
-    surface
-        .pick(worn, chipped || scratch)
-        .pick(Texel::new(mask(1.0, 1.0, 0.0), 0.5, 0.2).with_height(0.56), mark_ticks)
-        .pick(Texel::dielectric(mask(0.1, 0.0, 1.0), 0.8).with_ao(0.35).with_height(0.2), vent)
-        .pick(Texel::new(mask(shade * 0.55, 0.0, 0.0), 0.6, 0.3).with_ao(0.7).with_height(0.44), sub.edge < 0.12 && !bare_panel)
-        .pick(Texel::dielectric(mask(shade * 0.3, 0.0, 0.0), 0.85).with_ao(0.45).with_height(0.0), pl.edge < 0.25)
+    let worn = Texel::metal(mask(1.0, 0.0, 1.0), 0.28).with_height(0.47);
+    paint.pick(worn, chipped || scratch)
 }
 
 /// Regolith: layered noise, soft craters with raised rims, fine grit.

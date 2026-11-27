@@ -302,15 +302,25 @@ haulers grow pods, fighters blades, capitals depth.
    bulge and tail genes. Each section is a superellipse with the genome's facet count
    and squareness, so the same code makes diamonds, octagons, ellipses and boxes. Top
    and bottom differ, as on a real hull: the crown narrows into a deck and the belly
-   into a keel. Big bodies are a **dark chassis wrapped in armour plates**, split at
-   the bulkheads, along the waist and (on wide hulls) down the spine, so machinery
-   shows through the trenches. Square-sectioned genomes step their plates at the
-   bulkheads instead of lofting smoothly, and a high detail gene strips one aft
-   segment back to bare chassis.
+   into a keel. Unless the hull is round, the section also changes along it, from a
+   knife-edged prow to a boxier stern, and the profile swells ahead of or behind the
+   plan view. Long spines arch or sag, with each section tilted square to the curve.
+   Big bodies are a **dark chassis under a few long armour shells**, each running
+   unbroken over several stations. They meet at the neck and, on detailed hulls, once
+   more. Square genomes shingle them, so the forward shell's skirt flares over the
+   next; others part them over a trench where the chassis shows. Each shell splits
+   along the waist (and on wide hulls down the spine), and on some genomes the lower
+   shells take a darker shade of the paint. Very spread hulls fork at the bow deep
+   enough to leave daylight through the slot, and a high detail gene opens one aft
+   segment into a **truss bay** of X-braced longerons round its tanks.
 2. **Grow.** Pick sites on the body's surface by casting rays against the hull just
    built, so nothing floats. At each site, attach a child: a smaller *pod* running
    alongside on a tapered pylon if the spread gene stands it off, or a *blade*
-   reaching out and sweeping back from a root fairing. Mirror it, or repeat it round the axis if the symmetry gene runs radial.
+   reaching out from a root fairing. Blades sweep back, or forward like pincers on
+   low-sweep genomes. Blade-heavy genomes crank them at an elbow into a gull or an
+   anhedral, with a knuckle at the joint. Low-sweep cores push their forward pods out
+   past the bow like mandibles. Mirror it, or repeat it round the axis if the symmetry
+   gene runs radial. Dorsal and ventral fins stay short and grow nothing.
 3. **Recurse** on each child, smaller at each level, while depth and a part budget
    last. Blade tips grow pods, and pods can grow blades.
 4. **Dress** by function, not by type. Aft-facing bodies get engines, their glow set
@@ -340,11 +350,18 @@ special cases:
 * two scales of greebles in the structural material, clustered where the machinery is
   (bare chassis, the aft half and top of the plates) while forward armour stays clean,
   so big smooth plate reads against busy machinery;
-* the livery's panel lines, chips and grime, with the finish varying plate to plate
-  (satin, matte, the odd bright bare-metal plate) rather than the colour;
-* below the texture's resolution, the shader adds analytic micro-plating with
-  one-pixel hairline seams, and mirrors each texture tile at random so panel rows
-  never line up into stripes;
+* **livery drawn around the shape.** Every flat face of a part gets its own texture
+  frame, running along the part's long axis (`gfx/facet.rs`). Each vertex stores its
+  distance to the face's four bounding edges, which interpolates exactly, so the
+  shader can lay an integer grid of plates that fills the face edge to edge, with
+  seams parallel to its edges even on trapezoids. It frames every face with a border
+  band that follows its outline, chips its rims back to bare metal in patches, insets
+  a hatch on the odd plate, and stencils a serial on a few, squared to the plate.
+  Plates mirror about the face's centre line, so symmetric faces read as designed.
+  Angular genomes rim their decks in the trim colour. The baked tile keeps only what
+  has no edges of its own: mottle, grime streaking aft along the part, scratches;
+* close up, each plate breaks into a fine staggered grid with one-pixel hairline
+  seams;
 * contact shading baked per vertex: a short probe off each vertex into neighbouring
   parts darkens joints, sockets and greeble feet;
 * a rim of sky light on the shadow side keeps dark hulls from vanishing into space.

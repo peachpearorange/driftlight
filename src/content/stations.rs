@@ -41,17 +41,6 @@ impl Site {
     }
 }
 
-/// A flat ring of `n` segments in the XZ plane.
-fn ring_xz(n: usize, r_in: f32, r_out: f32, thick: f32, y: f32, mat: Mat) -> Vec<Part> {
-    (0..n)
-        .map(|i| {
-            let a0 = i as f32 / n as f32 * TAU;
-            let a1 = (i as f32 + 0.94) / n as f32 * TAU;
-            part(Shape::ring_segment(r_in, r_out, thick, a0, a1).rot_x(FRAC_PI_2).at_xyz(0.0, y, 0.0), mat)
-        })
-        .collect()
-}
-
 fn around(n: usize, r: f32, y: f32, phase: f32) -> impl Iterator<Item = (f32, Vec3)> {
     (0..n).map(move |i| {
         let a = i as f32 / n as f32 * TAU + phase;
@@ -65,10 +54,22 @@ fn blinkers(m: Model, n: usize, r: f32, y: f32, color: Vec3) -> Model {
 
 // ---- the superstructure ---------------------------------------------------------------
 
-/// A habitat ring that turns (bone 1), sized to the superstructure.
+/// A habitat ring that turns (bone 1), sized to the superstructure: one
+/// continuous crisp-edged hull, its sections butted end to end, girdled by
+/// structural frames every few sections.
 fn habitat(s: &Site, r: f32, y: f32) -> Vec<Part> {
     let n = 24;
-    let mut v: Vec<Part> = ring_xz(n, r - 14.0, r, 11.0, y, s.paint).into_iter().enumerate().map(|(i, p)| if i % 6 == 0 { p.layer(s.strip(0.4, 0.6)) } else { p.layer(s.windows(4, 0.15, 0.85, 10.0 + i as f32)) }).collect();
+    let mut v: Vec<Part> = (0..n)
+        .map(|i| {
+            let (a0, a1) = (i as f32 / n as f32 * TAU, (i as f32 + 1.0) / n as f32 * TAU);
+            let p = part(Shape::ring_segment(r - 14.0, r, 11.0, a0, a1).rot_x(FRAC_PI_2).at_xyz(0.0, y, 0.0), s.paint).sharp();
+            if i % 6 == 0 { p.layer(s.strip(0.4, 0.6)) } else { p.layer(s.windows(4, 0.15, 0.85, 10.0 + i as f32)) }
+        })
+        .collect();
+    v.extend((0..n / 3).map(|i| {
+        let a = (i * 3) as f32 / n as f32 * TAU;
+        part(Shape::ring_segment(r - 15.0, r + 1.2, 13.0, a - 0.012, a + 0.012).rot_x(FRAC_PI_2).at_xyz(0.0, y, 0.0), s.second).sharp()
+    }));
     v.extend(around(4, 0.0, 0.0, 0.3).map(|(a, _)| {
         let d = vec3(a.cos(), 0.0, a.sin());
         part(beam(d * 18.0 + Vec3::Y * y, d * (r - 13.0) + Vec3::Y * y, 2.0), s.second)

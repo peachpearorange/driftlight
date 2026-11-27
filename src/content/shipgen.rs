@@ -10,7 +10,10 @@
 //! 1. **Body.** Loft a body along its axis through six sections whose widths
 //!    follow the nose, bulge and tail genes; each section is a superellipse
 //!    with the genome's facet count and squareness, narrower at the crown
-//!    and keel. Big bodies are a dark chassis under split armour plates.
+//!    and keel, knife-edged at the prow and boxier aft unless the hull is
+//!    round. Long spines arch, the sections tilted square to the curve. Big
+//!    bodies are a dark chassis under a few long armour shells that shingle
+//!    or part over trenches; the detail gene opens a truss bay.
 //! 2. **Grow.** Pick sites on the body's surface (rays cast against the hull
 //!    just built, so nothing floats). At each, attach a child — a smaller
 //!    *pod* running alongside, or a *blade* reaching out and sweeping back —
@@ -162,21 +165,27 @@ pub(super) fn beam(a: Vec3, b: Vec3, r: f32) -> Shape {
     Shape::from_points([a, b].into_iter().flat_map(|p| [p + u + v, p + u - v, p - u + v, p - u - v]))
 }
 
-/// The cross-section the genome draws: a superellipse sampled at `n` points.
-/// Squareness runs from diamond through ellipse to box; few points facet it.
-/// Top and bottom differ, as on a real hull: the crown narrows into a deck
-/// (more on rounder sections), the belly into a keel (more on flatter ones).
-fn section_outline(gn: &Genome, w: f32, h: f32) -> Vec<Vec2> {
+/// The cross-section the genome draws at `t` along a body (0 = bow): a
+/// superellipse sampled at `n` points. Squareness runs from diamond through
+/// ellipse to box; few points facet it. Top and bottom differ, as on a real
+/// hull: the crown narrows into a deck (more on rounder sections), the belly
+/// into a keel (more on flatter ones). Unless the hull is round, the section
+/// changes along it: a knife-edged prow opening into a boxier stern.
+fn section_outline(gn: &Genome, w: f32, h: f32, t: f32) -> Vec<Vec2> {
     let n = 4 + 2 * (gn.get(FACETS) * 6.0).round() as usize;
-    let e = lerp(1.1, 7.0, gn.get(SQUARE).powf(1.4));
-    let crown = lerp(0.55, 0.95, gn.get(SQUARE));
-    let keel = lerp(0.45, 1.0, gn.get(FLAT));
+    let e0 = lerp(1.1, 7.0, gn.get(SQUARE).powf(1.4));
+    let ms = (1.0 - gn.get(ROUND)) * 0.85;
+    let bow = 1.0 - smoothstep(0.0, 0.5, t);
+    let stern = smoothstep(0.5, 1.0, t);
+    let e = (e0 * (1.0 - 0.55 * ms * bow) + (5.0 - e0).max(0.0) * 0.5 * ms * stern).max(1.05);
+    let crown = lerp(0.55, 0.95, gn.get(SQUARE)) * (1.0 - 0.25 * ms * bow);
+    let keel = lerp(0.45, 1.0, gn.get(FLAT)) * (1.0 - 0.35 * ms * bow);
     // Faceted hulls sit on a flat rather than a point.
     let phase = PI / n as f32;
     (0..n)
         .map(|i| {
-            let t = TAU * i as f32 / n as f32 + phase;
-            let (c, s) = (t.cos(), t.sin());
+            let a = TAU * i as f32 / n as f32 + phase;
+            let (c, s) = (a.cos(), a.sin());
             let k = 2.0 / e;
             let y = s.signum() * s.abs().powf(k);
             let narrow = lerp(1.0, if y > 0.0 { crown } else { keel }, y.abs());
@@ -246,27 +255,41 @@ fn taper(gn: &Genome, t: f32) -> f32 {
 const STATIONS: [f32; 7] = [0.0, 0.08, 0.24, 0.44, 0.64, 0.84, 1.0];
 
 /// A body's section at `t`: (local z, width, height).
+/// Height swells a little ahead of or behind width, so the profile and
+/// the plan view don't simply scale together.
 fn body_section(n: &Node, gn: &Genome, t: f32) -> (f32, f32, f32) {
     let k = taper(gn, t);
-    (-n.len * 0.5 + t * n.len, n.wid * k, n.hgt * k.powf(0.8))
+    let shift = (gn.get(FLAT) - 0.5) * 0.24 * (1.0 - 0.6 * gn.get(ROUND));
+    let kh = taper(gn, (t + shift).clamp(0.0, 1.0));
+    (-n.len * 0.5 + t * n.len, n.wid * k, n.hgt * kh.powf(0.8))
 }
 
 /// The sheer of a ship's core: how far its centreline rises or droops at
-/// `t`. Blunt bows ride up like a ship's; fine ones droop like a beak.
+/// `t`. Blunt bows ride up like a ship's; fine ones droop like a beak. Long
+/// hulls also arch along their whole length, humped or swaybacked.
 fn sheer(c: &Ctx, n: &Node, t: f32) -> f32 {
     if n.depth > 0 || c.station || c.x(SYM) > 0.62 {
         return 0.0;
     }
     let s = lerp(-0.3, 0.26, c.x(NOSE)) * (1.0 - 0.6 * c.x(ROUND));
-    n.hgt * s * ((1.0 - t).powi(2) - 0.2)
+    let arch = smoothstep(0.45, 0.9, c.x(ELONG)) * lerp(-1.0, 1.0, c.x(BULGE)) * n.len * 0.06 * (1.0 - 0.5 * c.x(ROUND));
+    n.hgt * s * ((1.0 - t).powi(2) - 0.2) + arch * (4.0 * t * (1.0 - t) - 0.5)
+}
+
+/// The spine's slope at `t` (rise per unit run aft).
+fn sheer_slope(c: &Ctx, n: &Node, t: f32) -> f32 {
+    let (a, b) = ((t - 0.02).max(0.0), (t + 0.02).min(1.0));
+    ((sheer(c, n, b) - sheer(c, n, a)) / (n.len * (b - a)).max(1e-4)).clamp(-0.5, 0.5)
 }
 
 /// A point of a body's section outline at `t`, in model space: carried by
-/// the sheer, and raked at the bow (the top runs forward or back).
+/// the sheer, square to the curving spine, and raked at the bow (the top
+/// runs forward or back).
 fn on_body(c: &Ctx, n: &Node, t: f32, p: Vec2, z: f32) -> Vec3 {
     let rake = if t == 0.0 && n.depth == 0 && !c.station { lerp(-0.4, 0.5, c.x(SWEEP)) * (1.0 - 0.65 * c.x(ROUND)) } else { 0.0 };
     let room = n.len * (STATIONS[1] - STATIONS[0]) * 0.7;
-    n.at(vec3(p.x, p.y + sheer(c, n, t), z + (p.y * rake).clamp(-room, room)))
+    let tilt = -p.y * sheer_slope(c, n, t);
+    n.at(vec3(p.x, p.y + sheer(c, n, t), z + tilt + (p.y * rake).clamp(-room, room)))
 }
 
 // ---- the context ---------------------------------------------------------------------
@@ -347,25 +370,30 @@ fn rotate_part(p: Part, q: Quat, pivot: Vec3) -> Part {
 // ---- growing -------------------------------------------------------------------------
 
 /// Loft a body. Small ones are one skin; big ones are a dark chassis
-/// wrapped in armour plates: split at the bulkheads, split along the waist
-/// (and down the spine on wide hulls), so the machinery shows through the
-/// trenches, which are braced by ribs. Square-sectioned genomes step their
-/// plates at the bulkheads instead of lofting smoothly, and the detail gene
-/// strips one aft segment back to bare chassis. A wide, spread core may
-/// fork at the bow into two prongs; a deep one grows a keel.
+/// wrapped in armour. The armour is a few long shells, not a slice per
+/// station: each runs unbroken over several stations, and they meet at the
+/// neck and (on detailed hulls) once more. Square genomes shingle them, the
+/// forward shell's skirt flaring over the next; others part them over a
+/// trench where the chassis shows. Each shell is split along the waist (and
+/// down the spine on wide hulls), the trenches braced by ribs. The detail
+/// gene opens one aft segment into a truss bay round its tanks. A wide,
+/// spread core may fork at the bow into two prongs, deep enough on very
+/// spread ones to leave daylight through the slot; a deep core grows a keel.
 fn body(c: &Ctx, n: &Node, core: bool) -> (Vec<Part>, Vec<Solid>) {
     let smooth = c.x(FACETS) > 0.6 && c.x(ROUND) > 0.45 && !matches!(c.pal.hull, Brushed | Titanium);
     let big = core || n.len > c.scale * 0.35;
     let plated = big || (c.x(DETAIL) > 0.55 && n.len > c.scale * 0.2);
     let stripe = c.x(ROUND) > 0.5;
-    let step = smoothstep(0.3, 0.85, c.x(SQUARE)) * 0.55;
     let gap = if plated { n.len * lerp(0.006, 0.016, c.x(DETAIL)) } else { 0.0 };
     let waist = lerp(0.05, 0.11, c.x(DETAIL));
     let spine = plated && core && n.wid > n.hgt * 1.3;
     let bare = (plated && big && c.x(DETAIL) > 0.6 && c.x(ASYM) > 0.35).then_some(4);
     let ship_core = core && !c.station && c.x(SYM) <= 0.62;
     let fork = ship_core && c.x(FLAT) < 0.55 && c.x(SPREAD) > 0.5 && !c.small();
-    let prongs = 2;
+    let prongs = if c.x(SPREAD) > 0.75 { 3 } else { 2 };
+    let shingle = plated && c.x(SQUARE) > 0.45;
+    let lip = lerp(1.03, 1.08, c.x(SQUARE));
+    let over = n.len * 0.045;
     let inner = 0.86;
     let section = |t: f32| {
         let (z, w, h) = body_section(n, &c.gn, t);
@@ -373,6 +401,7 @@ fn body(c: &Ctx, n: &Node, core: bool) -> (Vec<Part>, Vec<Solid>) {
         if fork && t < STATIONS[prongs] { (z, body_section(n, &c.gn, STATIONS[prongs]).1, h) } else { (z, w, h) }
     };
     let fork_gap = |w: f32| w * lerp(0.14, 0.28, c.x(SPREAD));
+    let belly = lerp(1.0, 0.58, smoothstep(0.35, 0.8, c.x(DECAY)));
     let mut parts = vec![];
     let mut solids = vec![];
     let mut push = |p: Part, solid: bool, parts: &mut Vec<Part>| {
@@ -381,98 +410,149 @@ fn body(c: &Ctx, n: &Node, core: bool) -> (Vec<Part>, Vec<Solid>) {
         }
         parts.push(p);
     };
-    let loft = |ra: &[Vec2], ta: f32, za: f32, rb: &[Vec2], tb: f32, zb: f32| -> Shape {
-        Shape::from_points(ra.iter().map(|p| on_body(c, n, ta, *p, za)).chain(rb.iter().map(|p| on_body(c, n, tb, *p, zb))).collect::<Vec<_>>())
-    };
-    let outline = |w: f32, h: f32| section_outline(&c.gn, w.max(0.02), h.max(0.02));
-    for i in 0..STATIONS.len() - 1 {
+    let t_of = |z: f32| ((z + n.len * 0.5) / n.len).clamp(0.0, 1.0);
+    let loft = |rings: &[(Vec<Vec2>, f32)]| -> Shape { Shape::from_points(rings.iter().flat_map(|(r, z)| r.iter().map(move |p| on_body(c, n, t_of(*z), *p, *z))).collect::<Vec<_>>()) };
+    let outline = |t: f32, w: f32, h: f32| section_outline(&c.gn, w.max(0.02), h.max(0.02), t);
+    let last_seg = STATIONS.len() - 2;
+
+    // The chassis, segment by segment: one continuous dark core under the
+    // plates (between the prongs of a fork, a thin cross-deck with daylight
+    // above and below it), or, in the bare segment, a truss bay.
+    for i in 0..=last_seg {
         let (t0, t1) = (STATIONS[i], STATIONS[i + 1]);
         let ((z0, w0, h0), (z1, w1, h1)) = (section(t0), section(t1));
-        let last = i == STATIONS.len() - 2;
         let pronged = fork && i < prongs;
-        if plated && !(pronged && i == 0) {
-            // The chassis: one continuous dark core under the plates (between
-            // the prongs of a fork, a narrower cross-deck).
-            let k = if pronged { (fork_gap(w0) * 2.4 / w0).min(inner) } else { inner };
-            let (ca, cb) = (outline(w0 * k, h0 * inner), outline(w1 * k, h1 * inner));
-            // Bare chassis is shaded soft: that also marks it for detail.
-            let chassis = part(loft(&ca, t0, z0, &cb, t1, z1), c.pal.second);
-            push(if bare == Some(i) { chassis.soft() } else { chassis.sharp() }, bare == Some(i), &mut parts);
-            if bare == Some(i) {
-                continue;
-            }
+        if !plated || (pronged && i == 0) {
+            continue;
         }
-        // Stepped plates hold their front section most of the way back.
-        let (w1s, h1s) = (lerp(w1, w0, step), lerp(h1, h0, step));
-        let za = if i == 0 { z0 } else { z0 + gap };
-        let zb = if last { z1 } else { z1 - gap };
-        let a = outline(w0, h0);
-        let b = outline(w1s, h1s);
-        // The armour shells: whole, or split along the waist and the spine,
-        // and down the middle where the bow forks.
-        let mut shells: Vec<(Vec<Vec2>, Vec<Vec2>, bool)> = vec![];
-        let halves: Vec<(Vec<Vec2>, Vec<Vec2>)> = if pronged {
-            [1.0, -1.0].iter().map(|&x| (clip(&a, vec2(x, 0.0), fork_gap(w0)), clip(&b, vec2(x, 0.0), fork_gap(w1s)))).collect()
-        } else {
-            vec![(a, b)]
-        };
-        for (a, b) in halves {
-            if plated {
-                for up in [1.0, -1.0] {
-                    let side = |o: &[Vec2], h: f32| clip(o, vec2(0.0, up), h * waist * 0.5);
-                    let (sa, sb) = (side(&a, h0), side(&b, h1s));
-                    if spine && up > 0.0 && !pronged {
-                        for x in [1.0, -1.0] {
-                            let d = |w: f32| w * waist * 0.4;
-                            shells.push((clip(&sa, vec2(x, 0.0), d(w0)), clip(&sb, vec2(x, 0.0), d(w1s)), true));
-                        }
-                    } else {
-                        shells.push((sa, sb, up > 0.0));
-                    }
-                }
-            } else {
-                shells.push((a, b, true));
-            }
+        if bare == Some(i) {
+            parts.extend(truss_bay(c, n, (t0, z0, w0, h0), (t1, z1, w1, h1)));
+            continue;
         }
-        for (ra, rb, top) in shells {
-            if ra.len() < 3 || rb.len() < 3 {
-                continue;
-            }
-            let p = part(loft(&ra, t0, za, &rb, t1, zb), c.pal.hull);
-            let p = if smooth { p.soft() } else { p };
-            let p = match i {
-                // A nose cap in the trim colour...
-                0 if !stripe => p.layer(Layer::paint(n.f).band(0.0, 0.5)),
-                // ...a deck of small windows just above the waist...
-                2..=4 if top && big && c.crewed => p.layer(Layer::windows(n.u).facing(Facing::Side).band(0.12, 0.3).rows(1 + (n.hgt > c.scale * 0.25) as u32).pitch(c.window_pitch()).glow(1.1).seed(n.o.length() + i as f32)),
-                // ...or a racing stripe along the upper flank of rounder hulls.
-                1..=4 if stripe && top => p.layer(Layer::paint(n.u).facing(Facing::Side).band(0.55, 0.68)),
-                _ => p,
-            };
-            push(p, true, &mut parts);
-        }
+        let (kw, kh) = if pronged { ((fork_gap(w0) * 2.4 / w0).min(inner), 0.32) } else { (inner, inner) };
+        let chassis = part(loft(&[(outline(t0, w0 * kw, h0 * kh), z0), (outline(t1, w1 * kw, h1 * kh), z1)]), c.pal.second).sharp();
+        push(chassis, false, &mut parts);
         // Ribs bracing the waist trench (and the spine's), in bare metal.
-        if plated && !pronged && i > 0 && !last {
+        if !pronged && i > 0 && i < last_seg {
             let ribs = 1 + (c.x(DETAIL) > 0.5) as usize;
             for r in 0..ribs {
                 let f = (r as f32 + 1.0) / (ribs as f32 + 1.0);
-                let (t, z) = (lerp(t0, t1, f), lerp(za, zb, f));
-                let (w, h) = (lerp(w0, w1s, f) * 0.985, lerp(h0, h1s, f) * 0.985);
-                let o = outline(w, h);
+                let (t, z) = (lerp(t0, t1, f), lerp(z0, z1, f));
+                let (w, h) = (lerp(w0, w1, f) * 0.985, lerp(h0, h1, f) * 0.985);
+                let o = outline(t, w, h);
                 let d = h * waist * 0.5;
                 let band = clip(&clip(&o, vec2(0.0, 1.0), -d), vec2(0.0, -1.0), -d);
                 let th = n.len * 0.006;
                 if band.len() >= 3 {
-                    parts.push(part(loft(&band, t, z - th, &band, t, z + th), c.pal.metal).sharp());
+                    parts.push(part(loft(&[(band.clone(), z - th), (band, z + th)]), c.pal.metal).sharp());
                 }
                 if spine {
                     let dx = w * waist * 0.4;
                     let ridge = clip(&clip(&clip(&o, vec2(1.0, 0.0), -dx), vec2(-1.0, 0.0), -dx), vec2(0.0, 1.0), 0.0);
                     if ridge.len() >= 3 {
-                        parts.push(part(loft(&ridge, t, z - th, &ridge, t, z + th), c.pal.metal).sharp());
+                        parts.push(part(loft(&[(ridge.clone(), z - th), (ridge, z + th)]), c.pal.metal).sharp());
                     }
                 }
             }
+        }
+    }
+
+    // Where the long shells meet: at the neck, once more on detailed hulls,
+    // where the prongs end, and either side of the truss bay.
+    let neck = lerp(0.62, 0.32, c.x(BULGE));
+    let near = |x: f32| (2..=4).min_by(|&a, &b| (STATIONS[a] - x).abs().total_cmp(&(STATIONS[b] - x).abs())).unwrap();
+    let mut breaks: Vec<usize> = vec![near(neck)];
+    if plated && c.x(DETAIL) > 0.5 {
+        breaks.push(if near(neck) <= 3 { 5 } else { 2 });
+    }
+    if fork {
+        breaks.push(prongs);
+    }
+    if let Some(b) = bare {
+        breaks.extend([b, b + 1]);
+    }
+    breaks.sort_unstable();
+    breaks.dedup();
+    let mut bounds = vec![0];
+    bounds.extend(breaks.iter().copied().filter(|&b| b > 0 && b <= last_seg));
+    bounds.push(last_seg + 1);
+
+    for g in 0..bounds.len() - 1 {
+        let (i0, i1) = (bounds[g], bounds[g + 1]);
+        if bare == Some(i0) {
+            continue;
+        }
+        let first = i0 == 0;
+        let last = i1 == last_seg + 1;
+        let pronged = fork && i1 <= prongs;
+        // Ring by ring: (t, z, scale). Shingled shells end in a flared skirt
+        // over the next; parted ones stop short of a trench.
+        let mut rings: Vec<(f32, f32, f32)> = (i0..=i1).map(|k| (STATIONS[k], section(STATIONS[k]).0, 1.0)).collect();
+        let skirt = shingle && !last && bare != Some(i1);
+        if !first && !(shingle && bare != Some(i0 - 1)) {
+            rings[0].1 += gap;
+        }
+        if skirt {
+            let (t, z) = (STATIONS[i1], section(STATIONS[i1]).0);
+            let z2 = z + over;
+            let w2 = section(t_of(z2)).1.max(section(t).1);
+            let k2 = w2 / section(t).1.max(1e-4);
+            rings.last_mut().unwrap().2 = lip;
+            rings.push((t_of(z2), z2, lip * k2));
+        } else if !last {
+            rings.last_mut().unwrap().1 -= gap;
+        }
+        // Split each ring the same way so the pieces line up.
+        let pieces = |t: f32, k: f32| -> Vec<(Vec<Vec2>, bool)> {
+            let (_, w, h) = section(t);
+            let (w, h) = (w * k, h * k);
+            let o = outline(t, w, h);
+            let halves: Vec<Vec<Vec2>> = if pronged { [1.0, -1.0].iter().map(|&x| clip(&o, vec2(x, 0.0), fork_gap(w / k))).collect() } else { vec![o] };
+            let mut out = vec![];
+            for o in halves {
+                if !plated {
+                    out.push((o, true));
+                    continue;
+                }
+                for up in [1.0, -1.0] {
+                    let side = clip(&o, vec2(0.0, up), h * waist * 0.5);
+                    if spine && up > 0.0 && !pronged {
+                        for x in [1.0, -1.0] {
+                            out.push((clip(&side, vec2(x, 0.0), w * waist * 0.4), true));
+                        }
+                    } else {
+                        out.push((side, up > 0.0));
+                    }
+                }
+            }
+            out
+        };
+        let split: Vec<Vec<(Vec<Vec2>, bool)>> = rings.iter().map(|&(t, _, k)| pieces(t, k)).collect();
+        let windows = big && c.crewed && (i0..i1).any(|k| (2..=4).contains(&k));
+        for j in 0..split[0].len() {
+            let ring_j: Vec<(Vec<Vec2>, f32)> = split.iter().zip(&rings).filter(|(sp, _)| sp[j].0.len() >= 3).map(|(sp, r)| (sp[j].0.clone(), r.1)).collect();
+            if ring_j.len() < 2 {
+                continue;
+            }
+            let top = split[0][j].1;
+            // Colour blocking by shell: on some genomes the lower shells take
+            // a darker shade of the paint, and angular ones rim their decks.
+            let p = part(loft(&ring_j), c.pal.hull).tone(if top || !plated { 1.0 } else { belly });
+            let p = if plated && c.x(FACETS) < 0.45 { p.accent() } else { p };
+            let p = if smooth { p.soft() } else { p };
+            let p = if first && !stripe {
+                // A collar in the trim colour just behind the bow...
+                p.layer(Layer::paint(n.f).band(0.8, 0.9))
+            } else if windows && top {
+                // ...a deck of small windows just above the waist...
+                p.layer(Layer::windows(n.u).facing(Facing::Side).band(0.12, 0.3).rows(1 + (n.hgt > c.scale * 0.25) as u32).pitch(c.window_pitch()).glow(1.1).seed(n.o.length() + g as f32))
+            } else if stripe && top && !first {
+                // ...or a racing stripe along the upper flank of rounder hulls.
+                p.layer(Layer::paint(n.u).facing(Facing::Side).band(0.55, 0.68))
+            } else {
+                p
+            };
+            push(p, true, &mut parts);
         }
     }
     // A keel under deep cores: a stepped armoured fin along the belly.
@@ -492,29 +572,92 @@ fn body(c: &Ctx, n: &Node, core: bool) -> (Vec<Part>, Vec<Solid>) {
     (parts, solids)
 }
 
+/// An open bay between two sections (t, z, w, h): four longerons, X-braced
+/// on every side, round one or two long tanks (side by side on wide hulls).
+/// The tanks are soft-shaded machinery, so detail clusters on them.
+fn truss_bay(c: &Ctx, n: &Node, a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> Vec<Part> {
+    let k = 0.36;
+    let corner = |s: (f32, f32, f32, f32), x: f32, y: f32| on_body(c, n, s.0, vec2(x * s.2 * k, y * s.3 * k), s.1);
+    let r = (a.2.min(a.3) * 0.03).max(c.scale * 0.003);
+    let mut out = vec![];
+    let cs = [(1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0)];
+    for (x, y) in cs {
+        out.push(part(beam(corner(a, x, y), corner(b, x, y), r), c.pal.second).sharp());
+    }
+    for i in 0..4 {
+        let ((x0, y0), (x1, y1)) = (cs[i], cs[(i + 1) % 4]);
+        out.push(part(beam(corner(a, x0, y0), corner(b, x1, y1), r * 0.7), c.pal.metal).sharp());
+        out.push(part(beam(corner(a, x1, y1), corner(b, x0, y0), r * 0.7), c.pal.metal).sharp());
+    }
+    let wide = a.2 > a.3 * 1.4;
+    let tanks: &[f32] = if wide { &[-0.5, 0.5] } else { &[0.0] };
+    let rad = if wide { (a.2 * k * 0.5).min(a.3 * k) } else { a.2.min(a.3) * k } * 0.85;
+    let len = (b.1 - a.1).abs() * 0.9;
+    for &x in tanks {
+        let mid = on_body(c, n, (a.0 + b.0) * 0.5, vec2(x * a.2 * k, 0.0), (a.1 + b.1) * 0.5);
+        let q = Quat::from_rotation_arc(Vec3::Z, n.f);
+        out.push(part(Shape::cylinder(12, rad, len).rotate(q).at(mid), c.pal.second).soft());
+        for e in [-0.5, 0.5] {
+            out.push(part(Shape::cylinder(12, rad * 1.08, len * 0.05).rotate(q).at(mid + n.f * len * e * 0.92), c.pal.metal).sharp());
+        }
+    }
+    out
+}
+
 /// A blade from its root out to the tip, chord running aft, tip in trim,
-/// seated in a fairing of the structural material.
+/// seated in a fairing of the structural material. Low sweep genes sweep it
+/// forward like a pincer; on blade-heavy genomes a side blade cranks at an
+/// elbow partway out (up into a gull or down), the joint in a knuckle.
 fn blade_part(c: &Ctx, n: &Node) -> (Vec<Part>, Vec3) {
     // The chord runs aft along the ship (down, on a station), square to the span.
     let back = if c.station { Vec3::NEG_Y } else { Vec3::Z };
     let aft = (back - n.f * back.dot(n.f)).normalize_or_zero();
     let aft = if aft == Vec3::ZERO { n.right() } else { aft };
     let root = n.o - n.f * n.len * 0.5;
-    let sweep = n.len * lerp(0.05, 0.9, c.x(SWEEP));
+    let sweep = n.len * lerp(-0.35, 0.9, c.x(SWEEP));
     let tip_chord = lerp(0.25, 0.8, c.x(TAIL));
     let a = root - aft * n.wid * 0.5;
     let b = root + aft * n.wid * 0.5;
     let ta = root + n.f * n.len + aft * (sweep - n.wid * tip_chord * 0.5);
     let tb = ta + aft * n.wid * tip_chord;
-    let p = part(blade(a, b, ta, tb, n.hgt * 0.5), c.pal.hull).layer(Layer::paint(n.f).band(0.84, 1.0));
-    let p = if c.x(ROUND) > 0.6 { p.soft() } else { p };
+    let side = !c.station && n.f.y.abs() < 0.6;
+    let crank = if side { smoothstep(0.5, 0.85, c.x(SPLAY)) } else { 0.0 };
+    let wing = |a: Vec3, b: Vec3, ta: Vec3, tb: Vec3, th: f32, band: Option<(f32, f32)>| {
+        let p = part(blade(a, b, ta, tb, th), c.pal.hull);
+        let p = if c.x(FACETS) < 0.45 { p.accent() } else { p };
+        let p = match band {
+            Some((lo, hi)) => p.layer(Layer::paint(n.f).band(lo, hi)),
+            None => p,
+        };
+        if c.x(ROUND) > 0.6 { p.soft() } else { p }
+    };
+    let mut out = vec![];
+    let tip = if crank > 0.0 {
+        // Bend the outer panel about the chord line at the elbow.
+        let k = 0.48;
+        let (ea, eb) = (a.lerp(ta, k), b.lerp(tb, k));
+        let angle = crank * 0.55 * if c.x(FLAT) > 0.5 { 1.0 } else { -1.0 } * n.f.x.signum();
+        let q = Quat::from_axis_angle((eb - ea).normalize_or_zero(), angle);
+        let bend = |p: Vec3| ea + q * (p - ea);
+        let (ta2, tb2) = (bend(ta), bend(tb));
+        out.push(wing(a, b, ea, eb, n.hgt * 0.5, None));
+        out.push(wing(ea, eb, ta2, tb2, n.hgt * 0.5 * 0.6, Some((0.7, 1.0))));
+        // The knuckle: a short, thick fairing over the joint.
+        let (ka, kb) = (ea - aft * n.wid * 0.04, eb + aft * n.wid * 0.02);
+        let span = (ta - a).normalize_or_zero() * n.len * 0.05;
+        out.push(part(blade(ka - span, kb - span, ka + span, kb + span, n.hgt * 0.9), c.pal.second).sharp());
+        (ta2 + tb2) * 0.5 + n.f * n.hgt
+    } else {
+        out.push(wing(a, b, ta, tb, n.hgt * 0.5, Some((0.84, 1.0))));
+        (ta + tb) * 0.5 + n.f * n.hgt
+    };
     // The fairing: a short, thick collar round the root.
     let reach = 0.14;
     let fa = a - aft * n.wid * 0.06 - n.f * n.len * 0.04;
     let fb = b + aft * n.wid * 0.04 - n.f * n.len * 0.04;
     let (fta, ftb) = (a.lerp(ta, reach), b.lerp(tb, reach));
-    let fairing = part(blade(fa, fb, fta - aft * n.wid * 0.03, ftb, n.hgt * 1.6), c.pal.second).sharp();
-    (vec![p, fairing], (ta + tb) * 0.5 + n.f * n.hgt)
+    out.push(part(blade(fa, fb, fta - aft * n.wid * 0.03, ftb, n.hgt * 1.6), c.pal.second).sharp());
+    (out, tip)
 }
 
 /// Engines on the aft cap of a body: bells set into a block of structure,
@@ -527,7 +670,7 @@ fn engines(c: &Ctx, n: &Node, count: usize) -> Piece {
     let y = sheer(c, n, 1.0);
     let at_ = |p: Vec3| n.at(p + vec3(0.0, y, 0.0));
     let mut pc = Piece::default();
-    let block = Shape::from_points(section_outline(&c.gn, w * 0.92, h * 0.92).into_iter().flat_map(|p| [at_(vec3(p.x, p.y, z - n.len * 0.02)), at_(vec3(p.x * 0.9, p.y * 0.9, z + n.len * 0.05))]).collect::<Vec<_>>());
+    let block = Shape::from_points(section_outline(&c.gn, w * 0.92, h * 0.92, 1.0).into_iter().flat_map(|p| [at_(vec3(p.x, p.y, z - n.len * 0.02)), at_(vec3(p.x * 0.9, p.y * 0.9, z + n.len * 0.05))]).collect::<Vec<_>>());
     pc.parts.push(part(block, c.pal.second));
     let wide = w > h * 1.4;
     let r = if wide { (w / (count as f32 * 2.3)).min(h * 0.38) } else { (h / (count as f32 * 2.3)).min(w * 0.38) };
@@ -608,7 +751,9 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
         }
     };
     let max_depth = 1 + (c.x(DEPTH) * 2.4) as u8 + c.station as u8;
-    if n.depth >= max_depth || *budget == 0 {
+    // Dorsal and ventral fins end clean: nothing perches on their tips.
+    let fin = n.kind == Kind::Blade && !c.station && n.f.y.abs() > 0.7;
+    if n.depth >= max_depth || *budget == 0 || fin {
         return pc;
     }
     // How many sites: the branch gene, thinning with depth.
@@ -642,7 +787,7 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
         let child = if is_blade {
             // Blades stay slender: a modest chord, a span scaled to the body.
             // Dorsal and ventral blades scale with the body's height, side ones with its width.
-            let reach = if out.dot(n.u).abs() > 0.7 { n.hgt * 1.2 } else { n.wid.max(n.hgt) };
+            let reach = if out.dot(n.u).abs() > 0.7 { n.hgt.min(n.wid) * 0.9 } else { n.wid.max(n.hgt) };
             let span = reach * lerp(0.6, 1.4, c.x(DECAY)) * g.range(0.85, 1.15) * if c.small() { 1.5 } else { 1.0 };
             let chord = (n.len * decay * lerp(0.45, 0.7, 1.0 - c.x(SWEEP) * 0.5)).min(span * 1.3);
             let thick = chord * lerp(0.04, 0.09, c.x(SQUARE));
@@ -658,8 +803,13 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
             let hgt = wid * lerp(0.7, 1.0, c.x(FLAT));
             let stand = if c.x(SPREAD) > 0.45 { c.x(SPREAD) * n.wid.max(n.hgt) * 0.9 } else { 0.0 };
             let r = if out.dot(n.u).abs() > 0.7 { hgt } else { wid } * 0.5;
-            let aft = -ship_f * n.len * c.x(SWEEP) * 0.15;
-            Node { o: centre + out * (r * 0.55 + stand) + aft, f: ship_f, u: if c.station { Vec3::Z } else { Vec3::Y }, len, wid, hgt, kind: Kind::Body, depth: n.depth + 1 }
+            // Low-sweep cores thrust their forward pods out past the bow
+            // like mandibles, toed in a touch.
+            let mandible = core && !c.station && n.kind == Kind::Body && c.x(SWEEP) < 0.35 && t < 0.55 && out.y.abs() < 0.7;
+            let (len, shift) = if mandible { (len * 1.2, ship_f * n.len * (0.35 - c.x(SWEEP)) * 1.1) } else { (len, -ship_f * n.len * c.x(SWEEP) * 0.15) };
+            let up = if c.station { Vec3::Z } else { Vec3::Y };
+            let f = if mandible { Quat::from_axis_angle(up, 0.06 * out.x.signum()) * ship_f } else { ship_f };
+            Node { o: centre + out * (r * 0.55 + stand) + shift, f, u: up, len, wid, hgt, kind: Kind::Body, depth: n.depth + 1 }
         };
         *budget = budget.saturating_sub(if radial { fold } else if on_plane { 1 } else { 2 });
         let mut sub = grow(c, g, child, budget);
@@ -722,7 +872,7 @@ fn turret(c: &Ctx, style: Gun, at: Vec3, up: f32, r: f32) -> Vec<Part> {
 /// A short glazed loft in the hull's own section: a canopy or a bridge
 /// citadel, sitting on `at` and running aft `len`.
 fn canopy(c: &Ctx, core: &Node, at: Vec3, w: f32, h: f32, len: f32, mat: Mat) -> Part {
-    let o = section_outline(&c.gn, w, h);
+    let o = section_outline(&c.gn, w, h, 0.5);
     let rings = [(0.0, 0.25, 0.3), (0.4, 1.0, 1.0), (1.0, 0.75, 0.7)];
     let pts: Vec<Vec3> = rings.iter().flat_map(|&(t, sw, sh)| o.iter().map(move |p| (t, sw, sh, *p))).map(|(t, sw, sh, p)| at + core.right() * p.x * sw + core.u * (p.y * sh + h * 0.12) - core.f * (t - 0.4) * len).collect();
     part(Shape::from_points(pts), mat)
@@ -850,7 +1000,8 @@ fn hull(c: &Ctx) -> Model {
     let elong = lerp(1.4, 5.5, c.x(ELONG).powf(1.2)) * if c.station { 0.6 } else { 1.0 };
     let wid = l / elong;
     let (f, u) = if c.station { (Vec3::Y, Vec3::Z) } else { (Vec3::NEG_Z, Vec3::Y) };
-    let core = Node { o: Vec3::ZERO, f, u, len: l, wid, hgt: wid * lerp(0.28, 1.0, c.x(FLAT)), kind: Kind::Body, depth: 0 };
+    // Flat genomes lie low; deep ones stand taller than they are wide.
+    let core = Node { o: Vec3::ZERO, f, u, len: l, wid, hgt: wid * lerp(0.28, 1.6, c.x(FLAT).powf(1.5)), kind: Kind::Body, depth: 0 };
     let mut g = Gen::seeded(c.rng.fork(1).next_u64().0);
     let mut budget = if c.station { 40 } else { 26 };
     let mut pc = grow(c, &mut g, core, &mut budget);

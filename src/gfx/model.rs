@@ -38,10 +38,16 @@ pub struct Part {
     pub atmosphere: Option<(Vec3, f32)>,
     /// Paint colours (sRGB) for livery materials: (main, secondary).
     pub paint: Option<(Vec3, Vec3)>,
+    /// Shade of the main paint on this part (colour blocking: a darker
+    /// belly, a lighter deck).
+    pub tone: f32,
+    /// Rim this part's upward faces with a band of the secondary colour
+    /// that follows each face's outline.
+    pub accent: bool,
 }
 
 pub fn part(shape: Shape, mat: Mat) -> Part {
-    Part { shape, mat, bone: 0, field: None, uv_scale: 1.0, round: 0.0, smooth: false, soft: false, layer: None, atmosphere: None, paint: None }
+    Part { shape, mat, bone: 0, field: None, uv_scale: 1.0, round: 0.0, smooth: false, soft: false, layer: None, atmosphere: None, paint: None, tone: 1.0, accent: false }
 }
 
 // ---- layered materials ------------------------------------------------------------
@@ -208,6 +214,12 @@ impl Part {
     pub fn paint(self, main: Vec3, second: Vec3) -> Part {
         Part { paint: Some((main, second)), ..self }
     }
+    pub fn tone(self, tone: f32) -> Part {
+        Part { tone, ..self }
+    }
+    pub fn accent(self) -> Part {
+        Part { accent: true, ..self }
+    }
     pub fn layer(self, l: Layer) -> Part {
         Part { layer: Some(l), ..self }
     }
@@ -317,7 +329,7 @@ impl Model {
             .parts
             .into_iter()
             .map(|p| match (p.mat, p.paint) {
-                (Mat::Livery(_), None) => Part { paint: Some((paint, trim)), ..p },
+                (Mat::Livery(_), None) => Part { paint: Some((paint * p.tone, trim)), ..p },
                 (Mat::Trim(_), None) => Part { paint: Some((trim, paint)), ..p },
                 _ => p,
             })
