@@ -105,7 +105,7 @@ impl Mat {
                     let streak = vnoise(Vec2::new(p.x * 0.08, p.y * 6.0), 4, 61) * 0.6 + vnoise(Vec2::new(p.x * 0.3, p.y * 16.0), 8, 62) * 0.4;
                     let pl = panels(p, 2, 1, 63);
                     let tone = 0.9 + 0.12 * pl.id;
-                    Texel::metal(hex(0xb8bcc2) * tone * (0.92 + 0.12 * streak), 0.22 + 0.12 * streak)
+                    Texel::metal(hex(0xb8bcc2) * tone * (0.92 + 0.12 * streak), 0.34 + 0.1 * streak)
                         .with_height(0.5 + 0.3 * ramp(pl.edge, 0.3, 1.2))
                         .pick(Texel::metal(hex(0x5a5e64), 0.5).with_ao(0.5).with_height(0.1), pl.edge < 0.3)
                 }),
@@ -118,7 +118,7 @@ impl Mat {
                     let t = fbm(Vec2::new(p.x * 0.5, p.y), 2, 3, 64) * 0.7 + p.y / 32.0 * 0.3;
                     let c = if t < 0.38 { hex(0x9ea3a8) } else if t < 0.5 { hex(0xc9b27a) } else if t < 0.6 { hex(0x8a5a9a) } else { hex(0x4a6ab0) };
                     let pl = panels(p, 1, 2, 65);
-                    Texel::metal(c * (0.9 + 0.12 * pl.id), 0.25).with_height(0.5 + 0.3 * ramp(pl.edge, 0.3, 1.2)).pick(Texel::metal(hex(0x3a3c40), 0.5).with_ao(0.5).with_height(0.1), pl.edge < 0.3)
+                    Texel::metal(c * (0.9 + 0.12 * pl.id), 0.36).with_height(0.5 + 0.3 * ramp(pl.edge, 0.3, 1.2)).pick(Texel::metal(hex(0x3a3c40), 0.5).with_ao(0.5).with_height(0.1), pl.edge < 0.3)
                 }),
                 0.0,
                 5.0,

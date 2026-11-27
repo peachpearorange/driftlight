@@ -335,11 +335,14 @@ void main() {
     float HdV = max(dot(H, V), 0.0);
 
     // Cook-Torrance: GGX distribution, Smith-Schlick geometry, Schlick Fresnel.
-    float a = rough * rough;
+    // The sun is not a point: a floor on the lobe's width keeps polished
+    // plates from flaring into blinding pinpoints through the bloom.
+    float rd = max(rough, 0.2);
+    float a = rd * rd;
     float a2 = a * a;
     float dd = NdH * NdH * (a2 - 1.0) + 1.0;
     float D = a2 / (PI * dd * dd);
-    float k = (rough + 1.0) * (rough + 1.0) / 8.0;
+    float k = (rd + 1.0) * (rd + 1.0) / 8.0;
     float G = (NdV / (NdV * (1.0 - k) + k)) * (NdL / (NdL * (1.0 - k) + k));
     vec3 F0 = mix(vec3(0.04), albedo, metal);
     vec3 F = F0 + (1.0 - F0) * pow(1.0 - HdV, 5.0);

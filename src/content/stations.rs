@@ -31,7 +31,7 @@ struct Site {
 
 impl Site {
     fn windows(&self, rows: u32, lo: f32, hi: f32, seed: f32) -> Layer {
-        Layer::windows(Vec3::Y).around(Vec3::ZERO).facing(Facing::Side).band(lo, hi).rows(rows).pitch(1.3).glow(2.2).seed(seed)
+        Layer::windows(Vec3::Y).around(Vec3::ZERO).facing(Facing::Side).band(lo, hi).rows(rows).pitch(1.1).glow(1.3).seed(seed)
     }
     fn strip(&self, lo: f32, hi: f32) -> Layer {
         Layer::strip(self.lamp, Vec3::Y).around(Vec3::ZERO).facing(Facing::Side).band(lo, hi).pitch(5.0)

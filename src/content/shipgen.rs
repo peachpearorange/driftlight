@@ -225,25 +225,48 @@ impl Node {
     }
 }
 
-/// Width factor along a body, nose (t = 0) to tail (t = 1).
+/// Width factor along a body, nose (t = 0) to tail (t = 1). Long hulls
+/// pinch in at a neck between a prow and a broad stern, more the further
+/// the bulge gene sits from the middle.
 fn taper(gn: &Genome, t: f32) -> f32 {
     let nose = lerp(0.04, 0.85, gn.get(NOSE).powf(1.3));
     let tail = lerp(0.45, 1.0, gn.get(TAIL));
     let bulge = lerp(0.3, 0.7, gn.get(BULGE));
-    if t < bulge {
+    let k = if t < bulge {
         lerp(nose, 1.0, smoothstep(0.0, 1.0, (t / bulge).sqrt()))
     } else {
         lerp(1.0, tail, smoothstep(0.0, 1.0, (t - bulge) / (1.0 - bulge)))
-    }
+    };
+    let amp = smoothstep(0.4, 0.85, gn.get(ELONG)) * (gn.get(BULGE) - 0.5).abs() * 1.1;
+    let at = lerp(0.62, 0.32, gn.get(BULGE));
+    k * (1.0 - amp * (-((t - at) / 0.13).powi(2)).exp())
 }
 
 /// Where the lofted sections of a body sit.
-const STATIONS: [f32; 6] = [0.0, 0.1, 0.3, 0.55, 0.82, 1.0];
+const STATIONS: [f32; 7] = [0.0, 0.08, 0.24, 0.44, 0.64, 0.84, 1.0];
 
 /// A body's section at `t`: (local z, width, height).
 fn body_section(n: &Node, gn: &Genome, t: f32) -> (f32, f32, f32) {
     let k = taper(gn, t);
     (-n.len * 0.5 + t * n.len, n.wid * k, n.hgt * k.powf(0.8))
+}
+
+/// The sheer of a ship's core: how far its centreline rises or droops at
+/// `t`. Blunt bows ride up like a ship's; fine ones droop like a beak.
+fn sheer(c: &Ctx, n: &Node, t: f32) -> f32 {
+    if n.depth > 0 || c.station || c.x(SYM) > 0.62 {
+        return 0.0;
+    }
+    let s = lerp(-0.3, 0.26, c.x(NOSE)) * (1.0 - 0.6 * c.x(ROUND));
+    n.hgt * s * ((1.0 - t).powi(2) - 0.2)
+}
+
+/// A point of a body's section outline at `t`, in model space: carried by
+/// the sheer, and raked at the bow (the top runs forward or back).
+fn on_body(c: &Ctx, n: &Node, t: f32, p: Vec2, z: f32) -> Vec3 {
+    let rake = if t == 0.0 && n.depth == 0 && !c.station { lerp(-0.4, 0.5, c.x(SWEEP)) * (1.0 - 0.65 * c.x(ROUND)) } else { 0.0 };
+    let room = n.len * (STATIONS[1] - STATIONS[0]) * 0.7;
+    n.at(vec3(p.x, p.y + sheer(c, n, t), z + (p.y * rake).clamp(-room, room)))
 }
 
 // ---- the context ---------------------------------------------------------------------
@@ -326,11 +349,12 @@ fn rotate_part(p: Part, q: Quat, pivot: Vec3) -> Part {
 /// Loft a body. Small ones are one skin; big ones are a dark chassis
 /// wrapped in armour plates: split at the bulkheads, split along the waist
 /// (and down the spine on wide hulls), so the machinery shows through the
-/// trenches. Square-sectioned genomes step their plates at the bulkheads
-/// instead of lofting smoothly, and the detail gene strips one aft segment
-/// back to bare chassis.
+/// trenches, which are braced by ribs. Square-sectioned genomes step their
+/// plates at the bulkheads instead of lofting smoothly, and the detail gene
+/// strips one aft segment back to bare chassis. A wide, spread core may
+/// fork at the bow into two prongs; a deep one grows a keel.
 fn body(c: &Ctx, n: &Node, core: bool) -> (Vec<Part>, Vec<Solid>) {
-    let smooth = c.x(FACETS) > 0.6 && c.x(ROUND) > 0.45;
+    let smooth = c.x(FACETS) > 0.6 && c.x(ROUND) > 0.45 && !matches!(c.pal.hull, Brushed | Titanium);
     let big = core || n.len > c.scale * 0.35;
     let plated = big || (c.x(DETAIL) > 0.55 && n.len > c.scale * 0.2);
     let stripe = c.x(ROUND) > 0.5;
@@ -338,10 +362,17 @@ fn body(c: &Ctx, n: &Node, core: bool) -> (Vec<Part>, Vec<Solid>) {
     let gap = if plated { n.len * lerp(0.006, 0.016, c.x(DETAIL)) } else { 0.0 };
     let waist = lerp(0.05, 0.11, c.x(DETAIL));
     let spine = plated && core && n.wid > n.hgt * 1.3;
-    let bare = (plated && big && c.x(DETAIL) > 0.6 && c.x(ASYM) > 0.35).then_some(3);
+    let bare = (plated && big && c.x(DETAIL) > 0.6 && c.x(ASYM) > 0.35).then_some(4);
+    let ship_core = core && !c.station && c.x(SYM) <= 0.62;
+    let fork = ship_core && c.x(FLAT) < 0.55 && c.x(SPREAD) > 0.5 && !c.small();
+    let prongs = 2;
     let inner = 0.86;
-    let section = |t: f32| body_section(n, &c.gn, t);
-    let ring = |z: f32, w: f32, h: f32, k: f32| section_outline(&c.gn, (w * k).max(0.02), (h * k).max(0.02)).into_iter().map(move |p| (p, z));
+    let section = |t: f32| {
+        let (z, w, h) = body_section(n, &c.gn, t);
+        // Forked bows hold their width out to the tips; only the height tapers.
+        if fork && t < STATIONS[prongs] { (z, body_section(n, &c.gn, STATIONS[prongs]).1, h) } else { (z, w, h) }
+    };
+    let fork_gap = |w: f32| w * lerp(0.14, 0.28, c.x(SPREAD));
     let mut parts = vec![];
     let mut solids = vec![];
     let mut push = |p: Part, solid: bool, parts: &mut Vec<Part>| {
@@ -350,15 +381,22 @@ fn body(c: &Ctx, n: &Node, core: bool) -> (Vec<Part>, Vec<Solid>) {
         }
         parts.push(p);
     };
+    let loft = |ra: &[Vec2], ta: f32, za: f32, rb: &[Vec2], tb: f32, zb: f32| -> Shape {
+        Shape::from_points(ra.iter().map(|p| on_body(c, n, ta, *p, za)).chain(rb.iter().map(|p| on_body(c, n, tb, *p, zb))).collect::<Vec<_>>())
+    };
+    let outline = |w: f32, h: f32| section_outline(&c.gn, w.max(0.02), h.max(0.02));
     for i in 0..STATIONS.len() - 1 {
         let (t0, t1) = (STATIONS[i], STATIONS[i + 1]);
         let ((z0, w0, h0), (z1, w1, h1)) = (section(t0), section(t1));
         let last = i == STATIONS.len() - 2;
-        if plated {
-            // The chassis: one continuous dark core under the plates.
-            let core_pts: Vec<Vec3> = ring(z0, w0, h0, inner).chain(ring(z1, w1, h1, inner)).map(|(p, z)| n.at(vec3(p.x, p.y, z))).collect();
+        let pronged = fork && i < prongs;
+        if plated && !(pronged && i == 0) {
+            // The chassis: one continuous dark core under the plates (between
+            // the prongs of a fork, a narrower cross-deck).
+            let k = if pronged { (fork_gap(w0) * 2.4 / w0).min(inner) } else { inner };
+            let (ca, cb) = (outline(w0 * k, h0 * inner), outline(w1 * k, h1 * inner));
             // Bare chassis is shaded soft: that also marks it for detail.
-            let chassis = part(Shape::from_points(core_pts), c.pal.second);
+            let chassis = part(loft(&ca, t0, z0, &cb, t1, z1), c.pal.second);
             push(if bare == Some(i) { chassis.soft() } else { chassis.sharp() }, bare == Some(i), &mut parts);
             if bare == Some(i) {
                 continue;
@@ -368,51 +406,95 @@ fn body(c: &Ctx, n: &Node, core: bool) -> (Vec<Part>, Vec<Solid>) {
         let (w1s, h1s) = (lerp(w1, w0, step), lerp(h1, h0, step));
         let za = if i == 0 { z0 } else { z0 + gap };
         let zb = if last { z1 } else { z1 - gap };
-        let a = section_outline(&c.gn, w0.max(0.02), h0.max(0.02));
-        let b = section_outline(&c.gn, w1s.max(0.02), h1s.max(0.02));
-        // The armour shells: whole, or split along the waist and the spine.
-        let mut cuts: Vec<(Vec<Vec2>, Vec<Vec2>, bool)> = vec![];
-        if plated {
-            for up in [1.0, -1.0] {
-                let side = |o: &[Vec2], h: f32| clip(o, vec2(0.0, up), h * waist * 0.5);
-                let (sa, sb) = (side(&a, h0), side(&b, h1s));
-                if spine && up > 0.0 {
-                    for x in [1.0, -1.0] {
-                        let d = |w: f32| w * waist * 0.4;
-                        cuts.push((clip(&sa, vec2(x, 0.0), d(w0)), clip(&sb, vec2(x, 0.0), d(w1s)), true));
-                    }
-                } else {
-                    cuts.push((sa, sb, up > 0.0));
-                }
-            }
+        let a = outline(w0, h0);
+        let b = outline(w1s, h1s);
+        // The armour shells: whole, or split along the waist and the spine,
+        // and down the middle where the bow forks.
+        let mut shells: Vec<(Vec<Vec2>, Vec<Vec2>, bool)> = vec![];
+        let halves: Vec<(Vec<Vec2>, Vec<Vec2>)> = if pronged {
+            [1.0, -1.0].iter().map(|&x| (clip(&a, vec2(x, 0.0), fork_gap(w0)), clip(&b, vec2(x, 0.0), fork_gap(w1s)))).collect()
         } else {
-            cuts.push((a, b, true));
+            vec![(a, b)]
+        };
+        for (a, b) in halves {
+            if plated {
+                for up in [1.0, -1.0] {
+                    let side = |o: &[Vec2], h: f32| clip(o, vec2(0.0, up), h * waist * 0.5);
+                    let (sa, sb) = (side(&a, h0), side(&b, h1s));
+                    if spine && up > 0.0 && !pronged {
+                        for x in [1.0, -1.0] {
+                            let d = |w: f32| w * waist * 0.4;
+                            shells.push((clip(&sa, vec2(x, 0.0), d(w0)), clip(&sb, vec2(x, 0.0), d(w1s)), true));
+                        }
+                    } else {
+                        shells.push((sa, sb, up > 0.0));
+                    }
+                }
+            } else {
+                shells.push((a, b, true));
+            }
         }
-        for (ra, rb, top) in cuts {
-            if ra.len() < 2 || rb.len() < 2 {
+        for (ra, rb, top) in shells {
+            if ra.len() < 3 || rb.len() < 3 {
                 continue;
             }
-            let pts: Vec<Vec3> = ra.iter().map(|p| n.at(vec3(p.x, p.y, za))).chain(rb.iter().map(|p| n.at(vec3(p.x, p.y, zb)))).collect();
-            let p = part(Shape::from_points(pts), c.pal.hull);
+            let p = part(loft(&ra, t0, za, &rb, t1, zb), c.pal.hull);
             let p = if smooth { p.soft() } else { p };
             let p = match i {
                 // A nose cap in the trim colour...
                 0 if !stripe => p.layer(Layer::paint(n.f).band(0.0, 0.5)),
                 // ...a deck of small windows just above the waist...
-                2 | 3 if top && big && c.crewed => p.layer(Layer::windows(n.u).facing(Facing::Side).band(0.12, 0.3).rows(1 + (n.hgt > c.scale * 0.25) as u32).pitch(c.window_pitch()).glow(1.1).seed(n.o.length() + i as f32)),
+                2..=4 if top && big && c.crewed => p.layer(Layer::windows(n.u).facing(Facing::Side).band(0.12, 0.3).rows(1 + (n.hgt > c.scale * 0.25) as u32).pitch(c.window_pitch()).glow(1.1).seed(n.o.length() + i as f32)),
                 // ...or a racing stripe along the upper flank of rounder hulls.
-                1..=3 if stripe && top => p.layer(Layer::paint(n.u).facing(Facing::Side).band(0.55, 0.68)),
+                1..=4 if stripe && top => p.layer(Layer::paint(n.u).facing(Facing::Side).band(0.55, 0.68)),
                 _ => p,
             };
             push(p, true, &mut parts);
         }
+        // Ribs bracing the waist trench (and the spine's), in bare metal.
+        if plated && !pronged && i > 0 && !last {
+            let ribs = 1 + (c.x(DETAIL) > 0.5) as usize;
+            for r in 0..ribs {
+                let f = (r as f32 + 1.0) / (ribs as f32 + 1.0);
+                let (t, z) = (lerp(t0, t1, f), lerp(za, zb, f));
+                let (w, h) = (lerp(w0, w1s, f) * 0.985, lerp(h0, h1s, f) * 0.985);
+                let o = outline(w, h);
+                let d = h * waist * 0.5;
+                let band = clip(&clip(&o, vec2(0.0, 1.0), -d), vec2(0.0, -1.0), -d);
+                let th = n.len * 0.006;
+                if band.len() >= 3 {
+                    parts.push(part(loft(&band, t, z - th, &band, t, z + th), c.pal.metal).sharp());
+                }
+                if spine {
+                    let dx = w * waist * 0.4;
+                    let ridge = clip(&clip(&clip(&o, vec2(1.0, 0.0), -dx), vec2(-1.0, 0.0), -dx), vec2(0.0, 1.0), 0.0);
+                    if ridge.len() >= 3 {
+                        parts.push(part(loft(&ridge, t, z - th, &ridge, t, z + th), c.pal.metal).sharp());
+                    }
+                }
+            }
+        }
+    }
+    // A keel under deep cores: a stepped armoured fin along the belly.
+    if ship_core && c.x(FLAT) > 0.62 && !c.small() && !fork {
+        let solids_now: Vec<Solid> = parts.iter().filter(|p| p.mat == c.pal.hull).map(|p| Solid::of(&p.shape)).collect();
+        let belly = |t: f32| {
+            let (z, _, _) = body_section(n, &c.gn, t);
+            cast(&solids_now, n.at(vec3(0.0, sheer(c, n, t), z)), -n.u)
+        };
+        let (_, w, h) = body_section(n, &c.gn, 0.5);
+        let depth = h * lerp(0.28, 0.5, c.x(SQUARE));
+        let (a, b) = (belly(0.22) + n.u * h * 0.05, belly(0.86) + n.u * h * 0.05);
+        let (ta, tb) = (a.lerp(b, 0.25) - n.u * depth, b - n.u * depth * 0.8);
+        parts.push(part(blade(a, b, ta, tb, w * 0.1), c.pal.hull).layer(Layer::paint(-n.u).band(0.8, 1.0)));
+        parts.push(part(blade(a.lerp(b, 0.1), b, a.lerp(b, 0.3) - n.u * depth * 0.45, b - n.u * depth * 0.4, w * 0.14), c.pal.second).sharp());
     }
     (parts, solids)
 }
 
 /// A blade from its root out to the tip, chord running aft, tip in trim,
 /// seated in a fairing of the structural material.
-fn blade_part(c: &Ctx, n: &Node) -> Vec<Part> {
+fn blade_part(c: &Ctx, n: &Node) -> (Vec<Part>, Vec3) {
     // The chord runs aft along the ship (down, on a station), square to the span.
     let back = if c.station { Vec3::NEG_Y } else { Vec3::Z };
     let aft = (back - n.f * back.dot(n.f)).normalize_or_zero();
@@ -432,28 +514,59 @@ fn blade_part(c: &Ctx, n: &Node) -> Vec<Part> {
     let fb = b + aft * n.wid * 0.04 - n.f * n.len * 0.04;
     let (fta, ftb) = (a.lerp(ta, reach), b.lerp(tb, reach));
     let fairing = part(blade(fa, fb, fta - aft * n.wid * 0.03, ftb, n.hgt * 1.6), c.pal.second).sharp();
-    vec![p, fairing]
+    (vec![p, fairing], (ta + tb) * 0.5 + n.f * n.hgt)
 }
 
-/// Engines on the aft cap of a body.
+/// Engines on the aft cap of a body: bells set into a block of structure,
+/// hot cores recessed inside them, and on big bodies a pair of armoured
+/// cowls running aft past the nozzles so they sit in a shadowed bay. Square
+/// genomes get square ducts with vanes instead of round bells.
 fn engines(c: &Ctx, n: &Node, count: usize) -> Piece {
     let (z, w, h) = body_section(n, &c.gn, 1.0);
     let (w, h) = (w.max(n.wid * 0.35), h.max(n.hgt * 0.35));
+    let y = sheer(c, n, 1.0);
+    let at_ = |p: Vec3| n.at(p + vec3(0.0, y, 0.0));
     let mut pc = Piece::default();
-    let block = Shape::from_points(section_outline(&c.gn, w * 0.92, h * 0.92).into_iter().flat_map(|p| [n.at(vec3(p.x, p.y, z - n.len * 0.02)), n.at(vec3(p.x * 0.9, p.y * 0.9, z + n.len * 0.05))]).collect::<Vec<_>>());
+    let block = Shape::from_points(section_outline(&c.gn, w * 0.92, h * 0.92).into_iter().flat_map(|p| [at_(vec3(p.x, p.y, z - n.len * 0.02)), at_(vec3(p.x * 0.9, p.y * 0.9, z + n.len * 0.05))]).collect::<Vec<_>>());
     pc.parts.push(part(block, c.pal.second));
     let wide = w > h * 1.4;
     let r = if wide { (w / (count as f32 * 2.3)).min(h * 0.38) } else { (h / (count as f32 * 2.3)).min(w * 0.38) };
     let aft = -n.f;
-    let q = Quat::from_rotation_arc(Vec3::Z, aft);
+    let square = c.x(SQUARE) > 0.6;
+    let q = Quat::from_rotation_arc(Vec3::Z, aft) * if square { Quat::from_rotation_z(PI / 4.0) } else { Quat::IDENTITY };
     for i in 0..count {
         let off = (i as f32 - (count as f32 - 1.0) * 0.5) * r * 2.3;
-        let at = n.at(if wide { vec3(off, 0.0, z + n.len * 0.05) } else { vec3(0.0, off, z + n.len * 0.05) });
-        let sides = if r > 1.0 { 16 } else { 10 };
-        pc.parts.push(part(Shape::frustum(sides, r * 0.8, r, r * 1.1).rotate(q).at(at + aft * r * 0.5), c.pal.metal).round(r * 0.1));
+        let at = at_(if wide { vec3(off, 0.0, z + n.len * 0.05) } else { vec3(0.0, off, z + n.len * 0.05) });
+        let sides = if square { 4 } else if r > 1.0 { 16 } else { 10 };
+        let rr = if square { r * 1.3 } else { r };
+        pc.parts.push(part(Shape::frustum(sides, rr * 0.8, rr, r * 1.1).rotate(q).at(at + aft * r * 0.5), c.pal.metal).round(r * 0.1));
         // The hot core sits back inside the bell, framed by its dark lip.
-        pc.parts.push(part(Shape::cylinder(sides, r * 0.66, r * 0.08).rotate(q).at(at + aft * r * 0.62), c.pal.engine));
+        pc.parts.push(part(Shape::cylinder(sides, rr * 0.66, r * 0.08).rotate(q).at(at + aft * r * 0.62), c.pal.engine));
+        if square {
+            // Exhaust vanes across the duct.
+            for v in [-0.3, 0.3] {
+                let d = n.u * rr * 0.62 * v;
+                pc.parts.push(part(Shape::cuboid(rr * 1.0, r * 0.05, r * 0.5).rotate(Quat::from_rotation_arc(Vec3::Z, aft)).at(at + aft * r * 0.9 + d), c.pal.second).sharp());
+            }
+        }
         pc.glows.push(glow(Engine, at + aft * r * 1.15, c.pal.engine_color, r * 1.7));
+    }
+    // Cowls: top and bottom over a row of engines, port and starboard over a stack.
+    if n.len > c.scale * 0.3 && count > 1 {
+        let reach = r * 1.6;
+        for side in [-1.0, 1.0] {
+            let (p, th) = if wide { (vec3(0.0, side * (h * 0.46), 0.0), h * 0.08) } else { (vec3(side * (w * 0.46), 0.0, 0.0), w * 0.08) };
+            let span = if wide { vec3(w * 0.44, 0.0, 0.0) } else { vec3(0.0, h * 0.44, 0.0) };
+            let thick = if wide { vec3(0.0, th, 0.0) } else { vec3(th, 0.0, 0.0) };
+            let pts: Vec<Vec3> = [z - n.len * 0.08, z + reach]
+                .iter()
+                .flat_map(|&zz| {
+                    let k = if zz > z { 0.85 } else { 1.0 };
+                    [p + span * k + thick, p + span * k - thick, p - span * k + thick, p - span * k - thick].map(|q| at_(q + vec3(0.0, 0.0, zz)))
+                })
+                .collect();
+            pc.parts.push(part(Shape::from_points(pts), c.pal.hull).layer(Layer::paint(-n.f).band(0.85, 1.0)));
+        }
     }
     pc
 }
@@ -484,9 +597,11 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
             solids
         }
         Kind::Blade => {
-            let ps = blade_part(c, &n);
-            let tip = n.o + n.f * n.len * 0.5;
-            pc.glows.push(glow(Blink, tip, if tip.x < 0.0 { vec3(1.0, 0.2, 0.18) } else { vec3(0.2, 1.0, 0.4) }, 0.3 * (c.scale / 20.0).max(1.0).sqrt()));
+            let (ps, tip) = blade_part(c, &n);
+            // Nav lights on the main wingtips only, red to port, green to starboard.
+            if n.depth == 1 && n.len > c.scale * 0.12 && tip.x.abs() > c.scale * 0.05 {
+                pc.glows.push(glow(Blink, tip, if tip.x < 0.0 { vec3(1.0, 0.2, 0.18) } else { vec3(0.2, 1.0, 0.4) }, 0.3 * (c.scale / 20.0).max(1.0).sqrt()));
+            }
             let s = Solid::of(&ps[0].shape);
             pc.parts.extend(ps);
             vec![s]
@@ -517,7 +632,7 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
         let (centre, out) = match n.kind {
             Kind::Body => {
                 let (z, _, _) = body_section(&n, &c.gn, t);
-                let o = n.at(vec3(0.0, 0.0, z));
+                let o = n.at(vec3(0.0, sheer(c, &n, t), z));
                 let d = (n.right() * theta.cos() + n.u * theta.sin()).normalize();
                 (cast(&solids, o, d), d)
             }
@@ -569,8 +684,9 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
         } else if on_plane || n.o.x.abs() > 1e-3 {
             pc.add(sub);
         } else {
-            // Lopsided builders sometimes leave the mirror image off.
-            let lopsided = g.f32() < c.x(ASYM).powi(2) * 0.6;
+            // Lopsided builders sometimes leave the mirror image off, but
+            // never on the core: a missing main wing reads as damage.
+            let lopsided = g.f32() < c.x(ASYM).powi(2) * 0.6 && !core;
             let mirror = sub.mirror();
             pc.add(sub);
             if !lopsided {
@@ -617,7 +733,7 @@ fn dress(c: &Ctx, core: &Node, pc: &mut Piece) {
     let (_, core_parts) = body(c, core, true);
     let top = |t: f32, x: f32, up: f32| {
         let (z, _, _) = body_section(core, &c.gn, t);
-        cast(&core_parts, core.at(vec3(x, 0.0, z)), core.u * up)
+        cast(&core_parts, core.at(vec3(x, sheer(c, core, t), z)), core.u * up)
     };
     let l = c.scale;
     if c.small() {
@@ -629,22 +745,26 @@ fn dress(c: &Ctx, core: &Node, pc: &mut Piece) {
         let glass = canopy(c, core, at - core.u * ch * 0.05, cw, ch, l * 0.22, Glass);
         pc.parts.push(if c.x(FACETS) < 0.4 { glass.sharp() } else { glass.soft() });
     } else if !c.station {
-        // A bridge in terraces: a broad base of structure, a citadel in the
-        // hull's paint with a thin window slit, a low sensor bar on top.
-        let at = top(0.66, 0.0, 1.0);
-        let (_, w, h) = body_section(core, &c.gn, 0.66);
-        let (bw, bh, bl) = (w * 0.42, (h * 0.28).min(l * 0.06), l * 0.16);
-        pc.parts.push(canopy(c, core, at - core.u * bh * 0.35, bw * 1.25, bh * 0.9, bl * 1.2, c.pal.second).sharp());
-        let cit_at = at + core.u * bh * 0.35 + core.f * bl * 0.05;
-        pc.parts.push(canopy(c, core, cit_at, bw, bh, bl, c.pal.hull).layer(Layer::windows(Vec3::Y).facing(Facing::Side).band(0.55, 0.7).rows(1).pitch(c.window_pitch()).glow(1.2)));
-        let bar_at = cit_at + core.u * bh * 0.95 + core.f * bl * -0.1;
-        let span = bw * 0.9;
-        pc.parts.push(part(Shape::cuboid(span, bh * 0.12, bl * 0.18).at(bar_at), c.pal.second).sharp());
+        // The bridge is the ship's landmark: a narrow pedestal of structure
+        // under a broad, overhanging command deck with a thin window slit,
+        // a sensor bar on top. Where it stands, fore or aft, and whether it
+        // sits off the centreline, the genes decide.
+        let tb = lerp(0.3, 0.74, c.x(SWEEP) * 0.65 + c.x(BULGE) * 0.35);
+        let off = if c.x(ASYM) > 0.55 { (c.x(ASYM) - 0.55) * 0.5 } else { 0.0 };
+        let (_, w, h) = body_section(core, &c.gn, tb);
+        let at = top(tb, w * off, 1.0);
+        let (bw, bh, bl) = (w * lerp(0.34, 0.5, c.x(FLAT)), (h * lerp(0.3, 0.48, 0.5 * c.x(SQUARE) + 0.5 * c.x(FLAT))).min(l * 0.1), l * lerp(0.15, 0.24, c.x(ELONG)));
+        pc.parts.push(canopy(c, core, at - core.u * bh * 0.3, bw * 0.75, bh * 1.0, bl * 0.9, c.pal.second).sharp());
+        let deck = at + core.u * bh * 0.55 + core.f * bl * 0.08;
+        pc.parts.push(canopy(c, core, deck, bw * 1.15, bh * 0.75, bl, c.pal.hull).layer(Layer::windows(Vec3::Y).facing(Facing::Side).band(0.5, 0.66).rows(1).pitch(c.window_pitch()).glow(1.2)));
+        let bar_at = deck + core.u * bh * 0.75 - core.f * bl * 0.12;
+        let span = bw * 0.95;
+        pc.parts.push(part(Shape::cuboid(span, bh * 0.1, bl * 0.16).at(bar_at), c.pal.second).sharp());
         for x in [-1.0, 1.0] {
             let foot = bar_at + core.right() * x * span * 0.4;
             let mast = (l * 0.003).max(0.02);
-            pc.parts.push(part(beam(foot, foot + core.u * bh * 0.9, mast), c.pal.metal).sharp());
-            pc.glows.push(glow(Blink, foot + core.u * bh * 0.95, c.pal.lamp_color, 0.25 * (l / 40.0).max(1.0).sqrt()));
+            pc.parts.push(part(beam(foot, foot + core.u * bh * 0.8, mast), c.pal.metal).sharp());
+            pc.glows.push(glow(Blink, foot + core.u * bh * 0.85, c.pal.lamp_color, 0.25 * (l / 40.0).max(1.0).sqrt()));
         }
     }
     // Guns along the dorsal and ventral lines.
@@ -663,10 +783,11 @@ fn dress(c: &Ctx, core: &Node, pc: &mut Piece) {
     // by a deep pylon: two at the flanks, or one per fold on radial hulls.
     if c.x(RING) > 0.62 && !c.small() {
         let (z, w, h) = body_section(core, &c.gn, 0.5);
-        let ro = w.max(h) * lerp(0.7, 1.15, c.x(SPREAD));
-        let ri = ro - l * 0.045;
+        // Close round the hull, like cowls, not floating hoops.
+        let ro = w.max(h) * lerp(0.6, 0.82, c.x(SPREAD));
+        let ri = (ro - l * 0.045).max(w.max(h) * 0.53);
         let depth = l * lerp(0.08, 0.16, c.x(BULGE));
-        let centre = core.at(vec3(0.0, 0.0, z));
+        let centre = core.at(vec3(0.0, sheer(c, core, 0.5), z));
         let q = Quat::from_rotation_arc(Vec3::Z, core.f);
         let arcs = if c.x(SYM) > 0.62 { 3 + (c.x(SYM) > 0.82) as usize } else { 2 };
         let half = (TAU / arcs as f32) * lerp(0.18, 0.32, c.x(SPREAD));
@@ -756,22 +877,26 @@ pub fn design(key: DesignKey) -> Model {
     let k = (d.hull.radius * 1.05 / first.radius().max(0.1)).clamp(0.4, 1.6);
     let c = context(d.genome, pal, key.role, key.tier, guns, seed, 2.0 * d.hull.radius * k, false);
     let round = lerp(0.0015, 0.012, c.x(ROUND)) * c.scale;
-    bevel_big(hull(&c), c.scale * 0.05).rounded(round).liveried(f.paint, f.trim)
+    bevel_big(hull(&c), c.scale * 0.05, round).liveried(f.paint, f.trim)
 }
 
 /// A station's superstructure, grown by the same rule from the owner's
 /// genome: upright, radial, deeper, standing off on struts. Unliveried.
 pub(super) fn superstructure(f: &Faction, seed: u64, scale: f32) -> Model {
-    let gn = f.language.genome.lean(&[(SYM, 0.95), (SPREAD, 0.6), (BRANCH, 0.75), (DEPTH, 0.6), (DECAY, 0.5), (ELONG, 0.35)], 0.55);
+    // Only a light lean toward station habits: the faction's own symmetry,
+    // proportions, squareness and blades still shape the silhouette.
+    let gn = f.language.genome.lean(&[(SYM, 0.9), (BRANCH, 0.75), (DEPTH, 0.65)], 0.3);
     let c = context(gn, palette(f, false), Role::Capital, 2, 0, seed, scale, true);
-    bevel_big(hull(&c), scale * 0.04).rounded(lerp(0.003, 0.012, c.x(ROUND)) * scale)
+    bevel_big(hull(&c), scale * 0.04, lerp(0.003, 0.012, c.x(ROUND)) * scale)
 }
 
 /// Bevels only show on parts big enough to catch the light, and a rounded
 /// hull costs about 35 triangles per corner. Spend a fixed budget on the
-/// biggest parts first; the rest, and anything smaller than `min`, stay sharp.
-fn bevel_big(m: Model, min: f32) -> Model {
-    const BUDGET: usize = 16_000;
+/// biggest parts first; the rest, and anything smaller than `min`, stay
+/// sharp. Each bevel is at most a small fraction of its part's thinnest
+/// extent, so stubby blocks get a crisp chamfer, not a cushion.
+fn bevel_big(m: Model, min: f32, round: f32) -> Model {
+    const BUDGET: usize = 14_000;
     let size = |p: &Part| {
         let c = p.shape.centroid();
         p.shape.points.iter().map(|q| q.distance(c)).fold(0.0, f32::max)
@@ -787,7 +912,23 @@ fn bevel_big(m: Model, min: f32) -> Model {
             keep[i] = true;
         }
     }
-    let parts = m.parts.into_iter().enumerate().map(|(i, p)| if p.round == 0.0 && !keep[i] { p.sharp() } else { p }).collect();
+    let thin = |p: &Part| {
+        let (lo, hi) = p.shape.points.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), &q| (a.min(q), b.max(q)));
+        (hi - lo).min_element()
+    };
+    let parts = m
+        .parts
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| match (p.round == 0.0, keep[i]) {
+            (true, true) => {
+                let r = round.min(thin(&p) * 0.07);
+                if r < round * 0.25 { p.sharp() } else { p.round(r) }
+            }
+            (true, false) => p.sharp(),
+            _ => p,
+        })
+        .collect();
     Model { parts, ..m }
 }
 
