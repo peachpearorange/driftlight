@@ -441,7 +441,9 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
         let decay = lerp(0.3, 0.58, c.x(DECAY)) * g.range(0.85, 1.1);
         let child = if blade {
             // Blades stay slender: a modest chord, a span scaled to the body.
-            let span = n.wid.max(n.hgt) * lerp(0.6, 1.4, c.x(DECAY)) * g.range(0.85, 1.15) * if c.small() { 1.5 } else { 1.0 };
+            // Dorsal and ventral blades scale with the body's height, side ones with its width.
+            let reach = if out.dot(n.u).abs() > 0.7 { n.hgt * 1.2 } else { n.wid.max(n.hgt) };
+            let span = reach * lerp(0.6, 1.4, c.x(DECAY)) * g.range(0.85, 1.15) * if c.small() { 1.5 } else { 1.0 };
             let chord = (n.len * decay * lerp(0.45, 0.7, 1.0 - c.x(SWEEP) * 0.5)).min(span * 1.3);
             let thick = chord * lerp(0.04, 0.09, c.x(SQUARE));
             let u = n.f.cross(out).normalize_or_zero();
