@@ -14,14 +14,13 @@ It runs in the browser (wasm + WebGL2) and natively, and all of it is single-thr
 Nothing is hand-made. Factions, their ship designs, liveries and planets all grow from
 seeds, and there's no end to any of them.
 
-![Ships grown from faction genomes: each row-mate is a different faction](docs/shots/ships.png)
+![Ships grown from faction genomes, a few designs from each of many factions](docs/shots/ships.png)
 ![Stations grown by the same rule, upright and radial](docs/shots/structures.png)
-![A fleet action, seen from the edge](docs/shots/battle.png)
-![TACS: queueing shots at a pirate's subsystems with time slowed](docs/shots/tacs.png)
+![TACS: queueing shots at a pirate's subsystems with time slowed, inside a pirate base's first pocket](docs/shots/tacs.png)
 ![Planets baked and lit per pixel](docs/shots/planets.png)
 
-More in `docs/shots/`: a deadspace pocket, scanning, the workshop, wingmen at the bar,
-the shipyard and outfitting tabs, the galaxy map and flight.
+More in `docs/shots/`: a deadspace pocket, scanning for signatures, the shipyard and
+outfitting tabs, the galaxy map and flight.
 
 ```
 ./build_web.sh && python3 -m http.server -d web 8080   # then open http://localhost:8080

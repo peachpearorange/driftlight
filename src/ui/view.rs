@@ -442,7 +442,7 @@ fn help(sc: &Screen) -> Vec<Widget> {
     let s = sc.s;
     let l = sc.line();
     let lines = [
-        "MOUSE   STEER (V TOGGLES)",
+        "MOUSE   STEER (N TOGGLES)",
         "W/S     THRUST  A/D STRAFE",
         "SPC/CTL LIFT    Q/E ROLL",
         "ARROWS  PITCH/YAW",
