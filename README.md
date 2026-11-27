@@ -16,7 +16,7 @@ seeds, and there's no end to any of them.
 
 ![Ships grown from faction genomes, a few designs from each of many factions](docs/shots/ships.png)
 
-![Close-ups: armour plates over a dark chassis, trench ribs, window decks, recessed engines](docs/shots/closeups.png)
+![Close-ups: plates fitted to each hull face with outline borders and trim edging, long shingled shells, truss bays, crisp habitat rings](docs/shots/closeups.png)
 
 ![Stations grown by the same rule, upright and radial](docs/shots/structures.png)
 ![TACS: queueing shots at a pirate's subsystems with time slowed, inside a pirate base's first pocket](docs/shots/tacs.png)
