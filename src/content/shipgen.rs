@@ -440,9 +440,10 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
         };
         let decay = lerp(0.3, 0.58, c.x(DECAY)) * g.range(0.85, 1.1);
         let child = if blade {
-            let span = n.wid.max(n.hgt) * lerp(0.7, 1.9, c.x(DECAY)) * g.range(0.85, 1.15) * if c.small() { 1.4 } else { 1.0 };
-            let chord = n.len * decay * lerp(0.7, 1.1, 1.0 - c.x(SWEEP) * 0.5);
-            let thick = chord * lerp(0.05, 0.12, c.x(SQUARE));
+            // Blades stay slender: a modest chord, a span scaled to the body.
+            let span = n.wid.max(n.hgt) * lerp(0.6, 1.4, c.x(DECAY)) * g.range(0.85, 1.15) * if c.small() { 1.5 } else { 1.0 };
+            let chord = (n.len * decay * lerp(0.45, 0.7, 1.0 - c.x(SWEEP) * 0.5)).min(span * 1.3);
+            let thick = chord * lerp(0.04, 0.09, c.x(SQUARE));
             let u = n.f.cross(out).normalize_or_zero();
             let u = if u == Vec3::ZERO { n.u } else if u.dot(n.u) < 0.0 { -u } else { u };
             Node { o: centre - out * n.wid * 0.04 + out * span * 0.5, f: out, u, len: span, wid: chord, hgt: thick, kind: Kind::Blade, depth: n.depth + 1 }
