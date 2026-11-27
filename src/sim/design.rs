@@ -180,6 +180,143 @@ impl Motif {
     }
 }
 
+// ---- the genome ------------------------------------------------------------------
+
+/// Shape genes, each in [0,1]. A faction carries one; each of its designs is
+/// a small mutation of it, bent by the role. The model generator
+/// (`content::shipgen`) grows a hull from these numbers alone — there are no
+/// ship types in it — and the design's form and motifs are *read off* the
+/// genome, so the spec sheet describes the shape rather than choosing it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Genome(pub [f32; GENES]);
+
+pub const GENES: usize = 18;
+/// Length over width of the core.
+pub const ELONG: usize = 0;
+/// Height over width.
+pub const FLAT: usize = 1;
+/// Width at the nose (0 = a needle point).
+pub const NOSE: usize = 2;
+/// Width at the tail.
+pub const TAIL: usize = 3;
+/// Where along the hull it is widest.
+pub const BULGE: usize = 4;
+/// Cross-section facet count (low = faceted, high = smooth).
+pub const FACETS: usize = 5;
+/// Cross-section squareness (low = diamond, mid = ellipse, high = box).
+pub const SQUARE: usize = 6;
+/// Attachment sites per body.
+pub const BRANCH: usize = 7;
+/// Levels of attachments on attachments.
+pub const DEPTH: usize = 8;
+/// Size of a child relative to its parent.
+pub const DECAY: usize = 9;
+/// How far children stand off on struts.
+pub const SPREAD: usize = 10;
+/// Children as pods along the body (low) or blades out of it (high).
+pub const SPLAY: usize = 11;
+/// Aft lean of attachments and sweep of blades.
+pub const SWEEP: usize = 12;
+/// Mirror symmetry (low) or radial symmetry (high).
+pub const SYM: usize = 13;
+/// Surface detail density.
+pub const DETAIL: usize = 14;
+/// Edge rounding.
+pub const ROUND: usize = 15;
+/// A field ring around the body.
+pub const RING: usize = 16;
+/// Licence to be lopsided.
+pub const ASYM: usize = 17;
+
+impl Genome {
+    pub fn random(g: &mut Gen) -> Genome {
+        Genome([0.0; GENES].map(|_| g.f32()))
+    }
+    pub fn get(&self, i: usize) -> f32 {
+        self.0[i]
+    }
+    /// Pull genes toward `prior` values by `k` (a temperament's leanings).
+    pub fn lean(self, prior: &[(usize, f32)], k: f32) -> Genome {
+        let mut v = self.0;
+        for &(i, p) in prior {
+            v[i] += (p - v[i]) * k;
+        }
+        Genome(v)
+    }
+    pub fn mutate(self, g: &mut Gen, amount: f32) -> Genome {
+        Genome(self.0.map(|x| (x + (g.f32() + g.f32() - 1.0) * amount).clamp(0.0, 1.0)))
+    }
+    fn nudge(mut self, i: usize, d: f32) -> Genome {
+        self.0[i] = (self.0[i] + d).clamp(0.0, 1.0);
+        self
+    }
+    /// The job bends the shape: haulers grow pods, fighters blades, capitals depth.
+    pub fn for_role(self, role: Role, tier: u8) -> Genome {
+        let g = match role {
+            Role::Fighter => self.nudge(ELONG, -0.1).nudge(SPLAY, 0.3).nudge(BRANCH, 0.15).nudge(DEPTH, -0.2),
+            Role::Courier => self.nudge(ELONG, 0.12).nudge(DETAIL, -0.1).nudge(DEPTH, -0.25),
+            Role::Gunship => self.nudge(DEPTH, 0.05),
+            Role::Hauler => self.nudge(ELONG, 0.15).nudge(BRANCH, 0.3).nudge(SPLAY, -0.4).nudge(DECAY, 0.15).nudge(SQUARE, 0.15),
+            Role::Miner => self.nudge(SQUARE, 0.15).nudge(DETAIL, 0.15).nudge(BRANCH, 0.1),
+            Role::Capital => self.nudge(DEPTH, 0.3).nudge(ELONG, 0.1).nudge(DETAIL, 0.2).nudge(BRANCH, 0.1),
+        };
+        g.nudge(DEPTH, 0.08 * tier as f32)
+    }
+    /// The hull form this genome reads as.
+    pub fn form(&self) -> Form {
+        let x = |i| self.get(i);
+        if x(ELONG) < 0.15 {
+            Form::Disc
+        } else if x(RING) > 0.72 && x(SYM) > 0.6 {
+            Form::Ring
+        } else if x(SPREAD) > 0.6 && x(BRANCH) > 0.35 {
+            Form::Spindle
+        } else if x(BRANCH) > 0.6 && x(SPLAY) < 0.4 && x(DECAY) > 0.55 && x(SYM) < 0.6 {
+            Form::Twin
+        } else if x(BRANCH) > 0.55 && x(SPLAY) < 0.4 && x(ROUND) > 0.5 {
+            Form::Cluster
+        } else if x(FLAT) < 0.35 && x(NOSE) < 0.35 {
+            Form::Delta
+        } else if x(SQUARE) > 0.7 {
+            Form::Block
+        } else {
+            Form::Spine
+        }
+    }
+    /// The motifs this genome shows, strongest first (one to three).
+    pub fn motifs(&self, metal: f32) -> Vec<Motif> {
+        let x = |i| self.get(i);
+        let blades = x(SPLAY) > 0.4 && x(BRANCH) > 0.2;
+        let pods = x(SPLAY) <= 0.4 && x(BRANCH) > 0.2;
+        let mut scored = [
+            (Motif::Sleek, x(ELONG) * (1.0 - x(DETAIL)) * 1.3),
+            (Motif::Armoured, x(SQUARE) * (1.0 - x(ROUND)) * x(FLAT) * 2.0),
+            (Motif::Industrial, x(DETAIL) * x(SQUARE) * 1.4),
+            (Motif::Spined, if blades { x(SWEEP) * (1.0 - x(FACETS)) * 1.6 } else { 0.0 }),
+            (Motif::Winged, if blades { x(SPLAY) * 0.95 } else { 0.0 }),
+            (Motif::Podded, if pods { (1.0 - x(SPLAY)) * 0.9 } else { 0.0 }),
+            (Motif::Ringed, x(RING) * 1.2 - 0.3),
+            (Motif::Organic, x(ROUND) * x(FACETS) * 1.4),
+            (Motif::Monolith, x(SQUARE) * (1.0 - x(BRANCH)) * 1.4),
+            (Motif::Chrome, metal * 1.2),
+            (Motif::Ceramic, (1.0 - x(DETAIL)) * x(NOSE) * 0.8),
+            (Motif::Asymmetric, x(ASYM) * 1.1 - 0.3),
+            (Motif::Stacked, x(DEPTH) * x(FLAT) * 1.2),
+            (Motif::Trussed, x(SPREAD) * 1.1 - 0.15),
+            (Motif::Bulbous, x(ROUND) * x(DECAY) * 1.6),
+            (Motif::Hammerhead, x(NOSE) * x(SQUARE) * 1.3),
+            (Motif::Crystal, (1.0 - x(FACETS)) * (1.0 - x(ROUND)) * (1.0 - x(SQUARE)) * 2.2),
+        ];
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut v: Vec<Motif> = scored.iter().take(3).filter(|m| m.1 > 0.55).map(|m| m.0).collect();
+        if v.is_empty() {
+            v.push(scored[0].0);
+        }
+        v.sort();
+        v
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DesignKey {
     pub faction: FactionId,
@@ -223,6 +360,8 @@ pub struct HullStats {
 #[derive(Clone, Debug)]
 pub struct Design {
     pub key: DesignKey,
+    /// The shape genes the model grows from.
+    pub genome: Genome,
     /// Model name, e.g. "Heron Mk II".
     pub model: Rc<str>,
     /// Hull class, e.g. "Heavy Hauler".
@@ -352,17 +491,6 @@ fn motif_mods(m: Motif) -> Mods {
     }
 }
 
-fn weighted<T: Copy>(g: &mut Gen, xs: &[(T, f32)]) -> T {
-    let total: f32 = xs.iter().map(|x| x.1).sum();
-    let mut r = g.range(0.0, total);
-    for &(x, w) in xs {
-        if r < w {
-            return x;
-        }
-        r -= w;
-    }
-    xs[xs.len() - 1].0
-}
 
 impl Design {
     /// The design behind `key`. Pure; memoized per thread.
@@ -377,47 +505,11 @@ impl Design {
 
     fn generate(key: DesignKey) -> Design {
         let f = Faction::of(key.faction);
-        let lang = &f.language;
         let mut g = Gen::seeded(mix64(key.seed as u64 ^ (key.faction.0 as u64) << 32 ^ (key.role as u64) << 48 ^ (key.tier as u64) << 56));
-        // Some forms suit some jobs better.
-        let forms: Vec<(Form, f32)> = lang
-            .forms
-            .iter()
-            .map(|&(form, w)| {
-                let fit = match (key.role, form) {
-                    (Role::Fighter | Role::Courier, Form::Delta | Form::Spine | Form::Twin) => 1.6,
-                    (Role::Fighter, Form::Block | Form::Cluster) => 0.4,
-                    (Role::Hauler, Form::Block | Form::Spindle | Form::Twin) => 1.6,
-                    (Role::Hauler, Form::Delta) => 0.3,
-                    (Role::Miner, Form::Block | Form::Spine | Form::Cluster) => 1.4,
-                    (Role::Capital, Form::Spine | Form::Block | Form::Ring | Form::Disc) => 1.4,
-                    _ => 1.0,
-                };
-                (form, w * fit)
-            })
-            .collect();
-        let form = weighted(&mut g, &forms);
-        let n = g.int(1, 3) as usize;
-        let mut motifs: Vec<Motif> = vec![];
-        let mut pool = lang.motifs.clone();
-        while motifs.len() < n && !pool.is_empty() {
-            let m = weighted(&mut g, &pool);
-            pool.retain(|x| x.0 != m);
-            // A few pairings contradict each other.
-            let clash = |a: Motif, b: Motif| matches!((a, b), (Motif::Sleek, Motif::Stacked) | (Motif::Sleek, Motif::Bulbous) | (Motif::Monolith, Motif::Trussed) | (Motif::Organic, Motif::Industrial));
-            if motifs.iter().any(|&o| clash(o, m) || clash(m, o)) {
-                continue;
-            }
-            motifs.push(m);
-        }
-        // A rare wildcard keeps every catalogue surprising.
-        if g.chance(0.15) {
-            let m = g.pick(f.language.school.motifs()).0;
-            if !motifs.contains(&m) {
-                motifs.push(m);
-            }
-        }
-        motifs.sort();
+        // The faction's genome, mutated a little, bent by the job.
+        let genome = f.language.genome.mutate(&mut g, 0.09).for_role(key.role, key.tier);
+        let form = genome.form();
+        let motifs = genome.motifs(f.language.metal);
 
         let mut h = baseline(key.role, key.tier);
         let jit = |g: &mut Gen| g.range(0.93, 1.07);
@@ -489,7 +581,7 @@ impl Design {
             1 => format!("A {lead} {} {} with {}.", form.name(), class.to_lowercase(), ms[0]),
             _ => format!("A {lead} {} {}: {} and {}.", form.name(), class.to_lowercase(), ms[1..].join(", "), ms[0]),
         };
-        Design { key, model: model.into(), class, form, motifs, hull: h, blurb: blurb.into() }
+        Design { key, genome, model: model.into(), class, form, motifs, hull: h, blurb: blurb.into() }
     }
 
     /// Stats with nothing fitted.

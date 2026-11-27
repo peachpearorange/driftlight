@@ -14,8 +14,8 @@ It runs in the browser (wasm + WebGL2) and natively, and all of it is single-thr
 Nothing is hand-made. Factions, their ship designs, liveries and planets all grow from
 seeds, and there's no end to any of them.
 
-![Ships from the eight design schools, two factions each](docs/shots/ships.png)
-![Stations: every school builds its own architecture](docs/shots/structures.png)
+![Ships grown from faction genomes: each row-mate is a different faction](docs/shots/ships.png)
+![Stations grown by the same rule, upright and radial](docs/shots/structures.png)
 ![A fleet action, seen from the edge](docs/shots/battle.png)
 ![TACS: queueing shots at a pirate's subsystems with time slowed](docs/shots/tacs.png)
 ![Planets baked and lit per pixel](docs/shots/planets.png)
@@ -245,10 +245,8 @@ and memoizes it (`sim/faction.rs`). A faction gets:
   "Ashen Knives", "Vesar Admiralty") and a short code;
 * **colours**: UI colour, livery paint and trim, a lamp colour for running lights and
   lasers, and one of the baked livery patterns;
-* a **design language**: cross-section sides and squareness, rounding, proportions,
-  fondness for wings, pods and fins, bare metal versus paint, hot or cold engines. It
-  also carries weights over the hull forms and motifs, with a couple of signature
-  favourites and leanings from its ethos;
+* a **genome** that every hull it builds grows from (see below), a fondness for bare
+  metal, and hot or cold engines;
 * **relations** to every other faction, pure and symmetric: temperament sets the
   baseline (everyone hates pirates, navies and traders get along) and a seeded rivalry
   or friendship adds the rest.
@@ -267,11 +265,10 @@ pure function of it (`sim/design.rs`):
 * **Role and tier** (courier, fighter, gunship, hauler, miner, capital; light / standard
   / heavy) set size and baseline stats: hull, flux, shields, speed, agility, hold,
   slots, powergrid, CPU, crew, price and the standing needed to buy.
-* The faction's language picks a **hull form**: keel, twin-hull, ring, delta, block,
-  spindle, saucer or cluster. It also picks two to four **motifs**: sleek, armoured,
+* The design's genome is read as a **hull form** (keel, twin-hull, ring, delta, block,
+  spindle, saucer or cluster) and one to three **motifs** (sleek, armoured,
   industrial, spined, winged, podded, ringed, organic, monolithic, chromed, ceramic,
-  asymmetric, stacked, trussed, bulbous, hammerhead or crystalline. Some pairings
-  clash, and a rare wildcard keeps catalogues surprising.
+  asymmetric, stacked, trussed, bulbous, hammerhead or crystalline).
 * Form and motifs **change the numbers**. Armoured hulls are tough and slow, trussed
   ones roomy and fragile, winged ones turn, podded ones accelerate, ringed ones store
   flux, crystalline ones run hot reactors, and chromed ones shed shield load. Spined
@@ -284,46 +281,66 @@ traffic while older ones keep flying, so the supply of designs never runs out. T
 showroom (K) shows the current fleets of this galaxy's factions, then a parade of
 designs from factions that live in other galaxies.
 
-#### Schools: fleets that look like fleets
+#### One growth rule, no ship types
 
-Early versions folded random features over random bodies with random materials, and
-every ship came out as colour soup and shape soup. Now every faction builds in one of
-eight **schools**, each a silhouette family with its own builder in
-`content/shipgen.rs`:
+There are no ship types or style categories in the generator. A design carries a
+**genome**: eighteen numbers in [0,1] for proportions, nose and tail taper, where the
+hull bulges, how faceted and how square its cross-sections are, how many things grow
+off a body, how deep that goes and how much smaller each level gets, how far children
+stand off on struts, pods versus blades, sweep, mirror versus radial symmetry, surface
+detail, rounding, a field ring, and licence to be lopsided. A faction has one genome,
+leaned softly by temperament (navies toward sharp flat hulls, traders toward smooth long
+ones, miners toward boxy sprawl, raiders toward lopsided junk, collectives toward round
+radial growths). Each of its designs is a small mutation of that genome, bent by its job:
+haulers grow pods, fighters blades, capitals depth.
 
-| School | Silhouette | Who builds it |
-|---|---|---|
-| **Wedge** | one great faceted arrowhead, stepped superstructure on the stern deck, T-bar bridge, a row of engines across the transom | navies |
-| **Lancer** | a lathe-turned needle: long spine, collar, cruciform fins, one great bell | navies, traders |
-| **Frame** | glazed cab, exposed truss or keel, containers and tanks clamped along it, engine block, hazard trim | miners, independents |
-| **Seed** | smooth seed-pod body, swept petals in the second colour, bulbs on stalks, glowing seams and heart | collectives |
-| **Junker** | a hull welded to an engine too big for it, plates bolted on askew, rams, spikes, warpaint | pirates |
-| **Saucer** | disc and dome; bigger hulls hang a secondary hull and two nacelles | collectives, traders |
-| **Cathedral** | tall, dark and pointed: prow blade, spires, flying buttresses, banks of gilded windows | navies, collectives |
-| **Deco** | streamliners: teardrop fuselage, chrome nose, tall swept tail, nacelles on pylons, racing stripes | traders |
+`content/shipgen.rs` grows every hull from those numbers with one rule:
 
-A faction also carries eight **habits** (nose shape, engine layout, fin count, stripe
-style, ...), the same for every hull it builds. The design's seed only nudges proportions
-within that family, and its role and motifs add the equipment: cargo canisters or
-containers, drills and claws, bridges, hammer prows, outrigger pods, field rings,
-crystals. So two Wedge navies look related but different, and you can tell a Wedge
-fleet from a Seed swarm at a glance. Schools also restrict which hull forms and motifs
-a faction can pick, so the spec sheet matches the silhouette.
+1. **Body.** Loft along an axis through six sections whose widths follow the nose,
+   bulge and tail genes. Each section is a superellipse with the genome's facet count
+   and squareness, so the same code makes diamonds, octagons, ellipses and boxes.
+2. **Grow.** Pick sites on the body's surface by casting rays against the hull just
+   built, so nothing floats. At each site, attach a child: a smaller *pod* running
+   alongside, or a *blade* reaching out and sweeping back, on struts if the spread gene
+   says so. Mirror it, or repeat it round the axis if the symmetry gene runs radial.
+3. **Recurse** on each child, smaller at each level, while depth and a part budget
+   last. Blade tips grow pods, and pods can grow blades.
+4. **Dress** by function, not by type. Aft-facing bodies get engines. The core gets a
+   cockpit or a glazed bridge. Guns go along the dorsal and ventral lines, big bodies
+   get window rows, and miners get a drill.
 
-Builders lay down a few big, clean primary masses, then secondary ones, then detail.
-They place attachments by **casting rays** against the convex parts already there
-(`Solid::exit`), so turrets sit on the deck, fins root in the hull and nothing floats.
+Needles, arrowheads, saucers, catamarans, trussed haulers, winged fighters and radial
+blooms all fall out of the numbers. The design's **form and motifs are read off the
+genome** ("spindle", "winged, trussed"), so the spec sheet describes the shape rather
+than choosing it, and the stats follow from it.
 
-Colour follows a **60/30/10 rule**. The faction's paint covers the big masses. One
-structural material (gunmetal, brushed steel, rust, chrome) takes frames, recesses and
-machinery. The trim colour is spent sparingly on stripes, nose bands, fin tips and
-petals, through a *paint layer*: a band, or several, in which the shader swaps a
-part's livery to its secondary colour. Liveries are finishes rather than colour
-schemes (navy plate, showroom gloss, workhorse grime, raider warpaint), baked as masks
-so any faction can wear any of them. Stations use the same school and palette at
-station scale (`content/stations.rs`): Wedge citadels, Lancer spires, Frame lattices,
-Seed blooms, Saucer discs, Cathedral minsters and Deco towers, plus the works their
-trade needs (refinery tanks, shipyard gantries, farm domes, foundries).
+What steers the rule toward good-looking results is in its constraints rather than in
+special cases:
+
+* a clear size hierarchy, with each level markedly smaller than its parent;
+* strict symmetry;
+* children either parallel or perpendicular to their parents;
+* a **60/30/10 palette**. Faction paint covers the bodies, one structural material
+  (read off the genome too) takes struts, engine blocks and machinery, and the trim
+  colour goes on nose bands, racing stripes and blade tips through a *paint layer*, a
+  band in which the shader swaps a part's livery to its secondary colour.
+
+**Up close**, hulls carry layered detail that only resolves when you get near:
+
+* proud seam collars at the section joints, one carrying a ring of running lights;
+* two scales of greebles: armour plates and boxes that read from across the room, and
+  fine conduits, vents, blisters and antennae;
+* the livery's own panel lines, rivets, chips and grime.
+
+Bevels go only on parts big enough to catch the light, which keeps triangle counts in
+check (median about 5.5k per ship).
+
+**Stations** grow by the same rule from their owner's genome, upright, radial and a
+level deeper, standing off on struts. A turning habitat ring is added if the genes run
+that way, plus the works their trade needs (refinery tanks, shipyard gantries, farm
+domes, foundries) and a docking arm. Liveries are finishes rather than colour schemes
+(navy plate, showroom gloss, workhorse grime, raider warpaint). They are baked as masks,
+so any faction can wear any of them in its own colours.
 
 ### Materials are functions
 
@@ -421,7 +438,7 @@ upload, and `EXT_color_buffer_float` is enabled for the half-float HDR targets.
 src/fp.rs, rng.rs        functional helpers, pure RNG
 src/geom/                convex hull, shape DSL, 3D noise
 src/gfx/                 texel DSL, materials, atlas, models, mesh baking, skinning
-src/content/             procedural ships (8 schools), stations, gates, caches, asteroids, planets, stars, creatures, greebles
+src/content/             procedural ships & stations (one growth rule), gates, caches, asteroids, planets, stars, creatures, greebles
 src/sim/                 world, generation, factions, ship designs & fitting, AI, flight, combat, economy, missions, crew,
                          industry, sites & scanning, fleets & battles, wingmen, raids, TACS, workshop, demo stages
 src/ui/                  Elm-style view / update / input, camera math
