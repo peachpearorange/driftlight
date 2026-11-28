@@ -105,12 +105,16 @@ pub fn pilot(w: World, input: &Input) -> World {
     let Some(me) = w.player_ship().cloned() else { return w };
     let thrust = Vec3::new(input.axis(A, D), input.axis(LeftControl, Space), input.axis(W, S));
     let mut turn = Vec3::new(input.axis(Down, Up), input.axis(Right, Left), input.axis(E, Q));
-    // DECISION mouse-steering [inferred]: By default the mouse steers like a virtual joystick: the offset from screen centre sets the turn rate, with a small dead zone. N toggles it off for arrow-key steering.
+    // DECISION mouse-steering [deliberate]: By default the mouse steers like a virtual joystick: the offset from screen centre sets the turn rate. Full rate is reached 45% of the screen height from centre, past a dead zone of 5% of that, along an expo curve (25% linear, 75% cubic). N toggles it off for arrow-key steering.
+    //   why: the earlier linear curve, saturating at 32% of the height, made small nudges hard turns; the cubic part gives fine aim near the centre while keeping full rate at the edge.
     if w.view.mouse_steer && !input.over_ui && input.screen.y > 0.0 {
-        let off = (input.mouse - input.screen * 0.5) / (input.screen.y * 0.32);
-        let dead = |x: f32| if x.abs() < 0.06 { 0.0 } else { (x - 0.06 * x.signum()) / 0.94 };
-        turn.y -= dead(off.x).clamp(-1.0, 1.0);
-        turn.x -= dead(off.y).clamp(-1.0, 1.0);
+        let off = (input.mouse - input.screen * 0.5) / (input.screen.y * 0.45);
+        let curve = |x: f32| {
+            let a = ((x.abs() - 0.05) / 0.95).clamp(0.0, 1.0);
+            (0.25 * a + 0.75 * a * a * a) * x.signum()
+        };
+        turn.y -= curve(off.x);
+        turn.x -= curve(off.y);
     }
     let manual = thrust != Vec3::ZERO || input.axis(Down, Up) != 0.0 || input.axis(Right, Left) != 0.0;
     let threat = w.ships.values().any(|o| o.system == me.system && o.body.pos.distance(me.body.pos) < 1_500.0 && hostile(&w, &me, o));
