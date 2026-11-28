@@ -1,10 +1,11 @@
 //! Small functional vocabulary shared across the crate.
 //!
-//! The simulation is written as `World -> World` transformations. These
-//! helpers make that style pleasant in Rust: piping, Clojure-style `update`
-//! on persistent maps, and a few numeric combinators.
+//! The simulation is written as `World -> World` transformations that take
+//! the world by ownership. These helpers make that style pleasant in Rust:
+//! piping, Clojure-style `update`, consuming edits on std collections, and a
+//! few numeric combinators.
 
-use im::OrdMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// `x.pipe(f)` is `f(x)`: lets a chain of transformations read top-to-bottom.
 pub trait Pipe: Sized {
@@ -40,22 +41,86 @@ pub trait Pipe: Sized {
 }
 impl<T> Pipe for T {}
 
-/// Clojure's `update`: replace the value at `k` with `f(value)`, if present.
-pub fn update<K: Ord + Clone, V: Clone>(m: OrdMap<K, V>, k: &K, f: impl FnOnce(V) -> V) -> OrdMap<K, V> {
-    match m.get(k).cloned() {
-        Some(v) => m.update(k.clone(), f(v)),
-        None => m,
+/// Consuming edits: each takes the collection by value, changes it in
+/// place and hands it back, so edits chain in ownership-passing style.
+pub trait MapExt<K, V>: Sized {
+    /// With `k` set to `v`.
+    fn update(self, k: K, v: V) -> Self;
+    /// With `k` removed.
+    fn without(self, k: &K) -> Self;
+    /// With `k` set to `f(old value, if any)`.
+    fn upsert(self, k: K, f: impl FnOnce(Option<V>) -> V) -> Self;
+}
+
+impl<K: Ord, V> MapExt<K, V> for BTreeMap<K, V> {
+    fn upsert(mut self, k: K, f: impl FnOnce(Option<V>) -> V) -> Self {
+        let old = self.remove(&k);
+        self.insert(k, f(old));
+        self
+    }
+    fn update(mut self, k: K, v: V) -> Self {
+        self.insert(k, v);
+        self
+    }
+    fn without(mut self, k: &K) -> Self {
+        self.remove(k);
+        self
     }
 }
 
-/// Map over every value (keys preserved). Builds a fresh persistent map.
-pub fn map_vals<K: Ord + Clone, V: Clone>(m: OrdMap<K, V>, mut f: impl FnMut(&K, V) -> V) -> OrdMap<K, V> {
+pub trait SetExt<T>: Sized {
+    /// With `t` added.
+    fn update(self, t: T) -> Self;
+    /// With `t` removed.
+    fn without(self, t: &T) -> Self;
+}
+
+impl<T: Ord> SetExt<T> for BTreeSet<T> {
+    fn update(mut self, t: T) -> Self {
+        self.insert(t);
+        self
+    }
+    fn without(mut self, t: &T) -> Self {
+        self.remove(t);
+        self
+    }
+}
+
+pub trait VecExt<T>: Sized {
+    /// With element `i` replaced by `t`.
+    fn update(self, i: usize, t: T) -> Self;
+    /// With `t` appended.
+    fn pushed(self, t: T) -> Self;
+}
+
+impl<T> VecExt<T> for Vec<T> {
+    fn update(mut self, i: usize, t: T) -> Self {
+        self[i] = t;
+        self
+    }
+    fn pushed(mut self, t: T) -> Self {
+        self.push(t);
+        self
+    }
+}
+
+/// Clojure's `update`: replace the value at `k` with `f(value)`, if present.
+pub fn update<K: Ord, V>(mut m: BTreeMap<K, V>, k: &K, f: impl FnOnce(V) -> V) -> BTreeMap<K, V> {
+    if let Some((k, v)) = m.remove_entry(k) {
+        m.insert(k, f(v));
+    }
+    m
+}
+
+/// Map over every value (keys preserved).
+pub fn map_vals<K: Ord, V>(m: BTreeMap<K, V>, mut f: impl FnMut(&K, V) -> V) -> BTreeMap<K, V> {
     m.into_iter().map(|(k, v)| { let v = f(&k, v); (k, v) }).collect()
 }
 
 /// Keep only the entries satisfying `pred`.
-pub fn filter_vals<K: Ord + Clone, V: Clone>(m: OrdMap<K, V>, mut pred: impl FnMut(&K, &V) -> bool) -> OrdMap<K, V> {
-    m.into_iter().filter(|(k, v)| pred(k, v)).collect()
+pub fn filter_vals<K: Ord, V>(mut m: BTreeMap<K, V>, mut pred: impl FnMut(&K, &V) -> bool) -> BTreeMap<K, V> {
+    m.retain(|k, v| pred(k, v));
+    m
 }
 
 /// The element minimizing `key`, for floats.

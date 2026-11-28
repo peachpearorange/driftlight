@@ -1,6 +1,7 @@
 //! Exploration, fleets and the Fallout-style systems, driven through the
 //! same Msg/update path the UI uses.
 
+use driftlight::fp::MapExt;
 use driftlight::sim::data::*;
 use driftlight::sim::world::*;
 use driftlight::sim::{fleets, gen, sites, step, tacs, workshop};
@@ -108,7 +109,7 @@ fn legendaries_mutate_once_and_drop_their_weapon() {
 #[test]
 fn workshop_tunes_and_stash_swaps() {
     let w = gen::new_world(24);
-    let w = w.with_player(|p| Player { scrap: Scrap::ALL.iter().map(|&s| (s, 20u32)).collect(), stash: im::vector![Loot::Weapon { kind: WeaponKind::Autocannon, legend: Some(LegendFx::Rapid), tune: None }], ..p });
+    let w = w.with_player(|p| Player { scrap: Scrap::ALL.iter().map(|&s| (s, 20u32)).collect(), stash: vec![Loot::Weapon { kind: WeaponKind::Autocannon, legend: Some(LegendFx::Rapid), tune: None }], ..p });
     let w = update(w, Msg::Craft(0, Tune::Capacitor));
     let m = w.player_ship().unwrap().mounts[0];
     assert_eq!(m.tune, Some(Tune::Capacitor));
@@ -207,7 +208,7 @@ fn raids_hit_facilities_and_turrets_shoot_back() {
     let f = &w.facilities[&fid];
     let raiders_hurt = w.ships.values().filter(|s| matches!(s.brain, Brain::Raider { .. })).any(|s| s.hull < s.stats().hull) || w.ships.values().all(|s| !matches!(s.brain, Brain::Raider { .. }));
     assert!(f.health < 1.0 || raiders_hurt, "a raid should leave a mark on someone");
-    let w = World { facilities: w.facilities.update(fid, Facility { health: 0.2, ..f.clone() }), ..w };
+    let w = World { facilities: driftlight::fp::update(w.facilities, &fid, |f| Facility { health: 0.2, ..f }), ..w };
     let w = update(w, Msg::RepairFacility(fid));
     assert_eq!(w.facilities[&fid].health, 1.0);
 }

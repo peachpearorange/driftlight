@@ -146,9 +146,9 @@ fn plot(w: World, to: SysId) -> World {
 fn trade(w: World, item: Commodity, qty: i64) -> World {
     let Some(sid) = docked_at(&w) else { return w };
     let pid = w.player.ship;
-    match economy::trade(w.clone(), pid, sid, item, qty) {
+    match economy::trade(w, pid, sid, item, qty) {
         Ok(w) => w,
-        Err(e) => w.note(
+        Err((w, e)) => w.note(
             match e {
                 economy::TradeError::NoFunds => "Not enough credits.",
                 economy::TradeError::NoStock => "The station doesn't have that many.",

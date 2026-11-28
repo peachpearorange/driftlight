@@ -3,6 +3,7 @@
 //! Boards are a *pure function* of (station, day) — nothing is stored until
 //! you accept, and `player.taken` remembers which slots you've claimed.
 
+use crate::fp::{MapExt, SetExt};
 use super::data::*;
 use super::economy::{add_cargo, held, price};
 use super::gen::new_ship;
@@ -116,7 +117,7 @@ pub fn accept(w: World, station: Id, slot: u8) -> World {
     let title = mission.title.clone();
     w.with_player(|p| {
         let mut ms = p.missions.clone();
-        ms.push_back(mission);
+        ms.push(mission);
         Player { missions: ms, ..p }
     })
     .note(format!("Accepted: {}", title), GOOD)
@@ -147,7 +148,8 @@ fn complete(w: World, m: &Mission) -> World {
         .credit(m.reward)
         .with_player(|p| {
             let missions = p.missions.iter().filter(|x| x.id != m.id).cloned().collect();
-            let rep = p.rep.update(m.faction, (p.standing(m.faction) + m.rep).min(100.0));
+            let v = (p.standing(m.faction) + m.rep).min(100.0);
+            let rep = p.rep.update(m.faction, v);
             Player { missions, rep, ..p }
         })
         .note(format!("Contract complete: {} (+{} cr, +{:.0} {})", m.title, m.reward, m.rep, m.faction.short()), GOOD);
@@ -202,7 +204,7 @@ pub fn tick(w: World, _dt: f32) -> World {
     w.fold_in(late, |w, m| {
         w.with_player(|p| Player {
             missions: p.missions.iter().filter(|x| x.id != m.id).cloned().collect(),
-            rep: p.rep.update(m.faction, p.standing(m.faction) - 5.0),
+            rep: { let v = p.standing(m.faction) - 5.0; p.rep.update(m.faction, v) },
             ..p
         })
         .note(format!("Contract expired: {}", m.title), Vec3::new(1.0, 0.45, 0.35))
@@ -213,7 +215,7 @@ pub fn abandon(w: World, mid: Id) -> World {
     let Some(m) = w.player.missions.iter().find(|m| m.id == mid).cloned() else { return w };
     w.with_player(|p| Player {
         missions: p.missions.iter().filter(|x| x.id != mid).cloned().collect(),
-        rep: p.rep.update(m.faction, p.standing(m.faction) - 3.0),
+        rep: { let v = p.standing(m.faction) - 3.0; p.rep.update(m.faction, v) },
         ..p
     })
     .note(format!("Abandoned: {}", m.title), Vec3::new(1.0, 0.6, 0.4))

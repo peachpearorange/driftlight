@@ -1,6 +1,7 @@
 //! Population control: a pure "what's missing?" query, then a fold that
 //! adds it. Keeps every system lively without scripting.
 
+use crate::fp::MapExt;
 use super::data::*;
 use super::design::catalog;
 use super::gen::{new_ship, spawn_asteroid};

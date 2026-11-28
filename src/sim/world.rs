@@ -1,14 +1,15 @@
-//! The world: one immutable value.
+//! The world: one value, passed by ownership.
 //!
-//! Collections are persistent (`im`), so "copying" a world is O(1) and every
-//! system can take a `World` by value and return the next one, sharing all
-//! untouched structure. Static, never-changing data (the galaxy layout) lives
-//! behind an `Rc`.
+//! Every system takes a `World` by value and returns the next one. Owning it,
+//! a system may change it in place; nothing else can see it meanwhile. The
+//! collections are plain std ones (`BTreeMap` for deterministic order), and
+//! `fp` adds consuming edits (`update`, `without`, `upsert`) so changes chain.
+//! Static, never-changing data (the galaxy layout) lives behind an `Rc`.
 
 use super::data::*;
 use crate::rng::Rng;
 use glam::{Quat, Vec2, Vec3};
-use im::{OrdMap, OrdSet, Vector};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 pub type Id = u32;
@@ -61,7 +62,7 @@ pub struct Controls {
     pub vent: bool,
 }
 
-pub type Cargo = OrdMap<Commodity, u32>;
+pub type Cargo = BTreeMap<Commodity, u32>;
 
 pub fn cargo_total(c: &Cargo) -> u32 {
     c.values().sum()
@@ -117,9 +118,9 @@ pub struct Ship {
     pub overload: f32,
     /// Dumping flux fast, defenceless.
     pub venting: bool,
-    pub mounts: Vector<Mount>,
+    pub mounts: Vec<Mount>,
     /// Utility modules in the mid and low slots.
-    pub modules: Vector<ModuleKind>,
+    pub modules: Vec<ModuleKind>,
     /// Working numbers of this hull with this fit (see `Ship::refit`).
     pub fit: ShipStats,
     pub cargo: Cargo,
@@ -305,7 +306,7 @@ impl Scrap {
     }
 }
 
-pub type Parts = OrdMap<Scrap, u32>;
+pub type Parts = BTreeMap<Scrap, u32>;
 
 /// An item in the player's stash.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -372,7 +373,7 @@ impl Mount {
     }
 }
 
-pub fn mounts(kinds: impl IntoIterator<Item = WeaponKind>) -> Vector<Mount> {
+pub fn mounts(kinds: impl IntoIterator<Item = WeaponKind>) -> Vec<Mount> {
     kinds.into_iter().map(Mount::new).collect()
 }
 
@@ -419,7 +420,7 @@ pub struct Station {
     pub system: SysId,
     pub pos: Vec3,
     pub rot: Quat,
-    pub stock: OrdMap<Commodity, f32>,
+    pub stock: BTreeMap<Commodity, f32>,
 }
 
 // DECISION interaction-ranges [default]: You can dock within 420 m of a station and jump within 260 m of a gate.
@@ -713,7 +714,7 @@ pub struct Pod {
     pub ttl: f32,
     /// Components and stash items, scooped along with the cargo.
     pub scrap: Parts,
-    pub items: Vector<Loot>,
+    pub items: Vec<Loot>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -919,21 +920,21 @@ pub struct Player {
     /// Salvaged components (weightless, kept in the workshop's lockers).
     pub scrap: Parts,
     /// Weapons waiting in storage.
-    pub stash: Vector<Loot>,
+    pub stash: Vec<Loot>,
     /// Targeting-computer action points (0..100).
     pub ap: f32,
-    pub wingmen: Vector<Wingman>,
+    pub wingmen: Vec<Wingman>,
     pub orders: Orders,
     /// The cache being cracked.
     pub cracking: Option<Id>,
     pub ship: Id,
     pub credits: i64,
-    pub crew: Vector<CrewMember>,
-    pub missions: Vector<Mission>,
-    pub rep: OrdMap<FactionId, f32>,
+    pub crew: Vec<CrewMember>,
+    pub missions: Vec<Mission>,
+    pub rep: BTreeMap<FactionId, f32>,
     pub kills: u32,
     /// Offers already taken: (station, day, slot). Keeps boards honest.
-    pub taken: OrdSet<(Id, u32, u8)>,
+    pub taken: BTreeSet<(Id, u32, u8)>,
     pub home: Id,
     pub earned: i64,
 }
@@ -1012,7 +1013,7 @@ pub struct View {
     pub target: Option<Target>,
     pub autopilot: bool,
     pub route: Vec<SysId>,
-    pub notes: Vector<Note>,
+    pub notes: Vec<Note>,
     pub help: bool,
     pub cruise: bool,
     /// The player's shield toggle.
@@ -1050,18 +1051,18 @@ pub struct World {
     pub rng: Rng,
     pub next_id: Id,
     pub galaxy: Rc<Galaxy>,
-    pub ships: OrdMap<Id, Ship>,
-    pub stations: OrdMap<Id, Station>,
-    pub gates: OrdMap<Id, Gate>,
-    pub asteroids: OrdMap<Id, Asteroid>,
-    pub creatures: OrdMap<Id, Creature>,
-    pub facilities: OrdMap<Id, Facility>,
-    pub projectiles: Vector<Projectile>,
-    pub pods: OrdMap<Id, Pod>,
-    pub sites: OrdMap<Id, Site>,
-    pub caches: OrdMap<Id, Cache>,
-    pub battles: OrdMap<Id, Battle>,
-    pub fx: Vector<Fx>,
+    pub ships: BTreeMap<Id, Ship>,
+    pub stations: BTreeMap<Id, Station>,
+    pub gates: BTreeMap<Id, Gate>,
+    pub asteroids: BTreeMap<Id, Asteroid>,
+    pub creatures: BTreeMap<Id, Creature>,
+    pub facilities: BTreeMap<Id, Facility>,
+    pub projectiles: Vec<Projectile>,
+    pub pods: BTreeMap<Id, Pod>,
+    pub sites: BTreeMap<Id, Site>,
+    pub caches: BTreeMap<Id, Cache>,
+    pub battles: BTreeMap<Id, Battle>,
+    pub fx: Vec<Fx>,
     pub player: Player,
     pub view: View,
     pub timers: Timers,
@@ -1120,10 +1121,10 @@ impl World {
     /// Append a message to the player's log.
     pub fn note(self, text: impl Into<Rc<str>>, color: Vec3) -> World {
         let mut notes = self.view.notes.clone();
-        notes.push_back(Note { t: self.time, text: text.into(), color });
+        notes.push(Note { t: self.time, text: text.into(), color });
         // DECISION log-length [default]: The message log keeps the last 40 notes.
         while notes.len() > 40 {
-            notes.pop_front();
+            notes.remove(0);
         }
         World { view: View { notes, ..self.view }, ..self }
     }
@@ -1139,12 +1140,12 @@ impl World {
     }
 
     pub fn with_ship(self, id: Id, f: impl FnOnce(Ship) -> Ship) -> World {
-        let ships = crate::fp::update(self.ships.clone(), &id, f);
+        let ships = crate::fp::update(self.ships, &id, f);
         World { ships, ..self }
     }
 
     pub fn with_station(self, id: Id, f: impl FnOnce(Station) -> Station) -> World {
-        let stations = crate::fp::update(self.stations.clone(), &id, f);
+        let stations = crate::fp::update(self.stations, &id, f);
         World { stations, ..self }
     }
 

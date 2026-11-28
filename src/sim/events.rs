@@ -38,14 +38,14 @@ pub fn apply(w: World, e: Event) -> World {
     match e {
         Event::Damage { victim, amount, dtype, by, at } => super::combat::damage(w, victim, amount, dtype, by, at),
         Event::Fx(fx) => {
-            let mut v = w.fx.clone();
+            let mut w = w;
             // DECISION fx-cap [default]: At most 1,500 visual effects exist at once; new ones beyond that are dropped.
-            if v.len() < 1500 {
-                v.push_back(fx);
+            if w.fx.len() < 1500 {
+                w.fx.push(fx);
             }
-            World { fx: v, ..w }
+            w
         }
-        Event::Trade { ship, station, item, qty } => super::economy::trade(w.clone(), ship, station, item, qty).unwrap_or(w),
+        Event::Trade { ship, station, item, qty } => super::economy::trade(w, ship, station, item, qty).unwrap_or_else(|(w, _)| w),
         Event::Jump { ship, gate } => super::nav::jump(w, ship, gate),
         Event::Note(text, color) => w.note(text, color),
         Event::Heal { ship, amount } => w.with_ship(ship, |s| Ship { hull: (s.hull + amount).min(s.stats().hull), ..s }),

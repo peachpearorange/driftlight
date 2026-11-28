@@ -121,6 +121,8 @@ pub fn fly(w: World, dt: f32) -> World {
         _ => None,
     };
     let repair = 0.5 * w.player.crew_skill(CrewRole::Engineer);
+    // Every ship integrates against the same snapshot (`&w`: collisions,
+    // stats), so this copies the ships once per step.
     let ships = map_vals(w.ships.clone(), |&id, s| {
         if Some(id) == docked {
             return s;

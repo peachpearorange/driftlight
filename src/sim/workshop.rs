@@ -2,6 +2,7 @@
 //! wrecks, hulks and caches build weapon tunes; looted weapons wait in the
 //! stash until you bolt them on or break them down.
 
+use crate::fp::MapExt;
 use super::shipyard::report;
 use super::world::*;
 use glam::Vec3;
@@ -14,7 +15,7 @@ pub fn can_afford(p: &Player, recipe: &[(Scrap, u32)]) -> bool {
 }
 
 fn spend(p: Player, recipe: &[(Scrap, u32)]) -> Player {
-    let scrap = recipe.iter().fold(p.scrap.clone(), |acc, &(s, n)| acc.update(s, acc.get(&s).copied().unwrap_or(0).saturating_sub(n)));
+    let scrap = recipe.iter().fold(p.scrap.clone(), |acc, &(s, n)| acc.upsert(s, |v| v.unwrap_or(0).saturating_sub(n)));
     Player { scrap, ..p }
 }
 
@@ -30,7 +31,7 @@ pub fn craft(w: World, slot: usize, tune: Tune) -> World {
         return w.note("Not enough components.", BAD);
     }
     let mut mounts = me.mounts.clone();
-    mounts.set(slot, Mount { tune: Some(tune), ..m });
+    mounts[slot] = Mount { tune: Some(tune), ..m };
     w.with_player(|p| spend(p, tune.recipe())).with_ship(me.id, |s| Ship { mounts, ..s }).note(format!("Fitted a {} to your {}.", tune.name(), m.kind.stats().name), GOOD)
 }
 
@@ -46,9 +47,9 @@ pub fn equip(w: World, i: usize, slot: usize) -> World {
     let old = mounts.get(slot).copied();
     let m = Mount { kind, cooldown: 0.0, legend, tune };
     if slot < mounts.len() {
-        mounts.set(slot, m);
+        mounts[slot] = m;
     } else {
-        mounts.push_back(m);
+        mounts.push(m);
     }
     let next = Ship { mounts, ..me.clone() };
     if !report(&next).ok() {
@@ -57,7 +58,7 @@ pub fn equip(w: World, i: usize, slot: usize) -> World {
     let mut stash = w.player.stash.clone();
     stash.remove(i);
     if let Some(o) = old {
-        stash.push_back(o.loot());
+        stash.push(o.loot());
     }
     let name = w.player.stash[i].name();
     w.with_player(|p| Player { stash, ..p }).with_ship(me.id, |_| next.refit()).note(format!("Bolted the {} onto mount {}.", name, slot + 1), GOOD)
@@ -86,7 +87,7 @@ pub fn scrap_item(w: World, i: usize) -> World {
     let parts = breakdown(&item);
     let mut stash = w.player.stash.clone();
     stash.remove(i);
-    let scrap = parts.iter().fold(w.player.scrap.clone(), |acc, &(s, n)| acc.update(s, acc.get(&s).copied().unwrap_or(0) + n));
+    let scrap = parts.iter().fold(w.player.scrap.clone(), |acc, &(s, n)| acc.upsert(s, |v| v.unwrap_or(0) + n));
     let what = parts.iter().map(|(s, n)| format!("{} {}", n, s.name())).collect::<Vec<_>>().join(", ");
     w.with_player(|p| Player { stash, scrap, ..p }).note(format!("Broke down the {}: {}.", item.name(), what), Vec3::new(0.9, 0.85, 0.6))
 }
@@ -99,7 +100,7 @@ pub fn unmount(w: World, slot: usize) -> World {
     mounts.remove(slot);
     w.with_player(|p| {
         let mut stash = p.stash.clone();
-        stash.push_back(m.loot());
+        stash.push(m.loot());
         Player { stash, ..p }
     })
     .with_ship(me.id, |s| Ship { mounts, ..s }.refit())

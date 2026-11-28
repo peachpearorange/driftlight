@@ -14,6 +14,7 @@
 //! * Your facilities get **raided** ("another settlement needs your help"):
 //!   fly to their defence, or fortify them with turrets.
 
+use crate::fp::MapExt;
 use super::data::*;
 use super::design::catalog;
 use super::events::{self, fx};
@@ -138,7 +139,7 @@ fn end_battle(w: World, b: &Battle) -> World {
         None
     };
     // Survivors go home: patrols again, or raiders.
-    let ships = crate::fp::map_vals(w.ships.clone(), |_, s| {
+    let ships = crate::fp::map_vals(w.ships, |_, s| {
         if s.fleet.is_some_and(|(id, _)| id == b.id) {
             let brain = match s.brain {
                 Brain::Escort { .. } => s.brain.clone(),
@@ -198,7 +199,7 @@ pub fn on_ship_lost(w: World, s: &Ship, by: Id) -> World {
         Some((bid, side)) if w.battles.contains_key(&bid) => {
             let by_player = by == w.player.ship;
             let w = World {
-                battles: crate::fp::update(w.battles.clone(), &bid, |b| {
+                battles: crate::fp::update(w.battles, &bid, |b| {
                     let mut b = b;
                     b.losses[side as usize] += 1;
                     if by_player {
@@ -270,7 +271,7 @@ pub fn hire(w: World, station: Id, name: &str) -> World {
     w.credit(-fee)
         .with_player(|p| {
             let mut wingmen = p.wingmen.clone();
-            wingmen.push_back(m);
+            wingmen.push(m);
             Player { wingmen, ..p }
         })
         .note(msg, Vec3::new(0.6, 0.9, 1.0))
@@ -281,7 +282,7 @@ pub fn dismiss(w: World, name: &str) -> World {
     let wingmen = w.player.wingmen.iter().filter(|m| &*m.name != name).cloned().collect();
     let ships = match ship {
         Some(id) => w.ships.without(&id),
-        None => w.ships.clone(),
+        None => w.ships,
     };
     World { ships, ..w }.with_player(|p| Player { wingmen, ..p }).note(format!("{} peels off and heads for the nearest bar.", name), Vec3::new(0.8, 0.8, 0.8))
 }
@@ -375,7 +376,7 @@ pub fn affinity(w: World, what: &str) -> World {
             }
             Wingman { affinity: a, ..m.clone() }
         })
-        .collect::<im::Vector<_>>();
+        .collect::<Vec<_>>();
     let quitters: Vec<Rc<str>> = wingmen.iter().filter(|m| m.affinity <= -100.0).map(|m| m.name.clone()).collect();
     let w = w.with_player(|p| Player { wingmen, ..p });
     let w = quitters.iter().fold(w, |w, n| dismiss(w, n));
@@ -424,9 +425,9 @@ fn defences(w: World) -> World {
             Some(Projectile { system: f.system, pos: f.pos + dir * 20.0, vel: dir * 1_400.0, ttl: 1.3, damage: 9.0 * f.defense as f32, dtype: DamageType::Energy, owner: f.id, color: Vec3::new(0.5, 1.0, 0.6), seek: None, fx: None })
         })
         .collect();
-    let mut ps = w.projectiles.clone();
-    ps.extend(shots);
-    World { projectiles: ps, ..w }
+    let mut w = w;
+    w.projectiles.extend(shots);
+    w
 }
 
 pub fn tick(w: World, dt: f32) -> World {

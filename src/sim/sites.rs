@@ -13,6 +13,7 @@
 //! contents (a Relic Analyzer helps). Battle wreckage is cut apart for
 //! components.
 
+use crate::fp::MapExt;
 use super::data::*;
 use super::design::catalog;
 use super::events::{self, fx};
@@ -102,8 +103,8 @@ fn upkeep(w: World) -> World {
     let inside = |s: &Site| here.is_some_and(|(sys, p)| sys == s.system && (s.room_at(p).is_some() || s.pos.distance(p) < 10_000.0));
     let stale: Vec<Id> = w.sites.values().filter(|s| s.expires < now && !inside(s)).map(|s| s.id).collect();
     let w = stale.into_iter().fold(w, |w, id| {
-        let ships = crate::fp::filter_vals(w.ships.clone(), |_, s| !matches!(s.brain, Brain::Guard { site, .. } if site == id));
-        let caches = crate::fp::filter_vals(w.caches.clone(), |_, c| c.site != Some(id));
+        let ships = crate::fp::filter_vals(w.ships, |_, s| !matches!(s.brain, Brain::Guard { site, .. } if site == id));
+        let caches = crate::fp::filter_vals(w.caches, |_, c| c.site != Some(id));
         World { sites: w.sites.without(&id), ships, caches, ..w }
     });
     let missing: Vec<(SysId, SiteKind)> = w
@@ -151,7 +152,7 @@ fn scan(w: World, dt: f32) -> World {
     let pulse = (w.time * 0.5).fract() < (dt as f64 * 0.5);
     let w = w.pipe_if(pulse, |w| events::apply(w, fx(me.system, FxKind::Flash, me.body.pos, Vec3::ZERO, 1.2, me.stats().radius * 12.0, Vec3::new(0.3, 0.6, 1.0))));
     resolved.into_iter().fold(w, |w, (id, scan, done)| {
-        let w = World { sites: crate::fp::update(w.sites.clone(), &id, |s| Site { scan, ..s }), ..w };
+        let w = World { sites: crate::fp::update(w.sites, &id, |s| Site { scan, ..s }), ..w };
         if done {
             let s = &w.sites[&id];
             let msg = format!("Signature resolved: {} (L{}). Target it from the contact list.", s.name, s.level);
@@ -224,7 +225,7 @@ fn populate(w: World, site: &Site, k: u8) -> World {
         SiteKind::Wrecks => (0..4 + lvl).fold(w, |w, i| add_cache(w, site, CacheKind::Hulk, centre + offsets[i] * 1.5)),
     };
     let id = site.id;
-    World { sites: crate::fp::update(w.sites.clone(), &id, |s| Site { spawned: s.spawned.max(k + 1), ..s }), ..w }
+    World { sites: crate::fp::update(w.sites, &id, |s| Site { spawned: s.spawned.max(k + 1), ..s }), ..w }
 }
 
 /// Are the guards of pocket `k` all dead?
@@ -315,11 +316,11 @@ fn loot(w: World, c: &Cache) -> World {
     let lvl = c.level as f32;
     let ((cargo, credits, scrap, items), w) = w.roll(|g| {
         let mut cargo = Cargo::new();
-        let legend = |g: &mut Gen, p: f32| -> im::Vector<Loot> {
+        let legend = |g: &mut Gen, p: f32| -> Vec<Loot> {
             if g.chance(p) {
-                im::vector![Loot::Weapon { kind: *g.pick(&[WeaponKind::PulseLaser, WeaponKind::Autocannon, WeaponKind::Railgun]), legend: Some(*g.pick(&LegendFx::ALL)), tune: None }]
+                vec![Loot::Weapon { kind: *g.pick(&[WeaponKind::PulseLaser, WeaponKind::Autocannon, WeaponKind::Railgun]), legend: Some(*g.pick(&LegendFx::ALL)), tune: None }]
             } else {
-                im::Vector::new()
+                Vec::new()
             }
         };
         match c.kind {
@@ -334,7 +335,7 @@ fn loot(w: World, c: &Cache) -> World {
                 let mut s = Parts::new();
                 s.insert(Scrap::Circuits, g.int(3, 6 + 2 * c.level as i32) as u32);
                 cargo.insert(Commodity::Electronics, g.int(2, 5) as u32);
-                (cargo, (g.range(1_200.0, 3_500.0) * lvl) as i64, s, im::Vector::new())
+                (cargo, (g.range(1_200.0, 3_500.0) * lvl) as i64, s, Vec::new())
             }
             CacheKind::Strongbox => {
                 cargo.insert(Commodity::Munitions, g.int(2, 6) as u32);
@@ -405,7 +406,7 @@ fn completion(w: World) -> World {
         .cloned()
         .collect();
     done.into_iter().fold(w, |w, s| {
-        let w = World { sites: crate::fp::update(w.sites.clone(), &s.id, |x| Site { cleared: 1, expires: x.expires.min(w.time + DAY_LENGTH * 0.5), ..x }), ..w };
+        let w = World { sites: crate::fp::update(w.sites, &s.id, |x| Site { cleared: 1, expires: x.expires.min(w.time + DAY_LENGTH * 0.5), ..x }), ..w };
         let msg = match s.kind {
             SiteKind::Wrecks | SiteKind::Ruins => return w,
             _ => format!("{} is cleared. Crack the strongbox and claim the spoils.", s.name),

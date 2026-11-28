@@ -1,5 +1,6 @@
 //! Player-owned production: build a facility, it fills, it sells.
 
+use crate::fp::MapExt;
 use super::data::*;
 use super::economy::{adjust, bid};
 use super::world::*;
@@ -31,7 +32,7 @@ pub fn build(w: World, station: Id, kind: FacilityKind) -> World {
 //   alt: let the player haul facility output to better markets.
 /// Accumulate output continuously; sell to the parent station every minute.
 pub fn run(w: World, dt: f32) -> World {
-    let facilities = map_vals(w.facilities.clone(), |_, f| Facility { stock: f.stock + f.kind.spec().1 * dt, ..f });
+    let facilities = map_vals(w.facilities, |_, f| Facility { stock: f.stock + f.kind.spec().1 * dt, ..f });
     let t = w.timers.facility_sale + dt;
     let w = World { facilities, timers: Timers { facility_sale: t, ..w.timers }, ..w };
     if t < 60.0 {
@@ -60,7 +61,7 @@ trait FacilityExt {
 
 impl FacilityExt for World {
     fn pipe_facility(self, id: Id, f: impl FnOnce(Facility) -> Facility) -> World {
-        let facilities = crate::fp::update(self.facilities.clone(), &id, f);
+        let facilities = crate::fp::update(self.facilities, &id, f);
         World { facilities, ..self }
     }
 }

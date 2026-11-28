@@ -88,7 +88,7 @@ pub fn buy(w: World, station: Id, key: DesignKey) -> World {
                 Ship { cargo, faction: s.faction, credits: s.credits, ..fresh }
             });
             let bunks = d.hull.crew as usize;
-            let crew: im::Vector<CrewMember> = w.player.crew.iter().take(bunks).cloned().collect();
+            let crew: Vec<CrewMember> = w.player.crew.iter().take(bunks).cloned().collect();
             let left = w.player.crew.len() - crew.len();
             let w = w.credit(-cost).with_player(|p| Player { crew, ..p });
             let w = if left > 0 { w.note(format!("{} crew had no bunk and stayed behind.", left), Vec3::new(1.0, 0.7, 0.4)) } else { w };
@@ -143,9 +143,9 @@ pub fn fit(w: World, station: Id, slot: usize, kind: WeaponKind) -> World {
     let mut ms = me.mounts.clone();
     let m = Mount::new(kind);
     if slot < ms.len() {
-        ms.set(slot, m);
+        ms[slot] = m;
     } else {
-        ms.push_back(m);
+        ms.push(m);
     }
     let next = Ship { mounts: ms, ..me.clone() };
     let r = report(&next);
@@ -176,7 +176,7 @@ pub fn fit_module(w: World, station: Id, kind: ModuleKind) -> World {
         return w.note("Insufficient credits.", BAD);
     }
     let mut mods = me.modules.clone();
-    mods.push_back(kind);
+    mods.push(kind);
     let next = Ship { modules: mods, ..me.clone() };
     let r = report(&next);
     if !r.ok() {

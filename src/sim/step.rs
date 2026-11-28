@@ -1,5 +1,6 @@
 //! The heartbeat: a tick is a left fold of systems over the world.
 
+use crate::fp::MapExt;
 use super::world::*;
 use super::*;
 use crate::fp::{damp, Pipe};

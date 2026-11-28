@@ -897,7 +897,7 @@ fn outfit_tab(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
         let ms = k.stats();
         let (x, y) = (b.x + (j % 3) as f32 * third, y2 + l * (1.0 + (j / 3) as f32));
         let mut next = me.modules.clone();
-        next.push_back(k);
+        next.push(k);
         let ok = shipyard::report(&Ship { modules: next, ..me.clone() }).ok() && ms.price <= w.player.credits;
         let label = format!("{} {}K", clip(&ms.name.to_uppercase(), 15), (ms.price + 500) / 1000);
         v.push(button(Rect::new(x, y - s, third - 4.0 * s, l - s), label, Msg::FitModule(k), ok));

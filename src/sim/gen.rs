@@ -5,7 +5,7 @@ use super::names;
 use super::world::*;
 use crate::rng::{Gen, Rng};
 use glam::{Quat, Vec2, Vec3};
-use im::{OrdMap, Vector};
+use std::collections::{BTreeMap};
 use std::rc::Rc;
 
 // DECISION eight-systems [default]: A galaxy has 8 star systems.
@@ -30,7 +30,7 @@ pub fn new_ship(id: Id, name: &str, design: DesignKey, system: SysId, body: Body
         mounts: mounts(guns),
         modules: modules.into_iter().collect(),
         fit: Design::of(design).hull_stats_unfitted(),
-        cargo: OrdMap::new(),
+        cargo: BTreeMap::new(),
         ore_acc: 0.0,
         // DECISION npc-wallets [default]: Every new NPC ship starts with 6,000 cr to trade with.
         credits: 6_000,
@@ -254,7 +254,7 @@ pub fn new_world(seed: u64) -> World {
     };
 
     // Stations
-    let mut stations = OrdMap::new();
+    let mut stations = BTreeMap::new();
     for sys in &galaxy.systems {
         let kinds = station_kinds(sys.owner);
         let n = kinds.len().min(g.int(2, 3) as usize);
@@ -271,7 +271,7 @@ pub fn new_world(seed: u64) -> World {
     // DECISION gate-placement [deliberate]: Each gate sits in the direction of the system it leads to on the galaxy map, 7 km past the star.
     //   why: the map and the sky agree, so you can navigate by eye.
     // Gates face the neighbouring system's map direction.
-    let mut gates = OrdMap::new();
+    let mut gates = BTreeMap::new();
     for sys in &galaxy.systems {
         for &to in &sys.lanes {
             let d = (galaxy.sys(to).map - sys.map).normalize();
@@ -282,7 +282,7 @@ pub fn new_world(seed: u64) -> World {
     }
 
     // Asteroids
-    let mut asteroids = OrdMap::new();
+    let mut asteroids = BTreeMap::new();
     for (fi, f) in galaxy.fields.iter().enumerate() {
         for _ in 0..f.count {
             let aid = id();
@@ -302,29 +302,29 @@ pub fn new_world(seed: u64) -> World {
         rng: Rng::new(g.u64()),
         next_id: 0,
         galaxy,
-        ships: OrdMap::unit(pid, player_ship),
+        ships: BTreeMap::from([(pid, player_ship)]),
         stations,
         gates,
         asteroids,
-        creatures: OrdMap::new(),
-        facilities: OrdMap::new(),
-        projectiles: Vector::new(),
-        pods: OrdMap::new(),
-        sites: OrdMap::new(),
-        caches: OrdMap::new(),
-        battles: OrdMap::new(),
-        fx: Vector::new(),
+        creatures: BTreeMap::new(),
+        facilities: BTreeMap::new(),
+        projectiles: Vec::new(),
+        pods: BTreeMap::new(),
+        sites: BTreeMap::new(),
+        caches: BTreeMap::new(),
+        battles: BTreeMap::new(),
+        fx: Vec::new(),
         player: Player {
-            scrap: OrdMap::new(),
-            stash: Vector::new(),
+            scrap: BTreeMap::new(),
+            stash: Vec::new(),
             ap: 100.0,
-            wingmen: Vector::new(),
+            wingmen: Vec::new(),
             orders: Orders::FormUp,
             cracking: None,
             ship: pid,
             credits: 3_000,
-            crew: Vector::new(),
-            missions: Vector::new(),
+            crew: Vec::new(),
+            missions: Vec::new(),
             rep: factions.iter().map(|&f| (f, if f.is_pirate() { -30.0f32 } else { 0.0 })).collect(),
             kills: 0,
             taken: Default::default(),
@@ -337,7 +337,7 @@ pub fn new_world(seed: u64) -> World {
             target: None,
             autopilot: false,
             route: vec![],
-            notes: Vector::new(),
+            notes: Vec::new(),
             help: true,
             cruise: false,
             shields: true,

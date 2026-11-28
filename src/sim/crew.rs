@@ -37,7 +37,7 @@ pub fn hire(w: World, station: Id, name: &str) -> World {
     let msg = format!("{} signs on as {} (skill {}).", c.name, c.role.name(), c.skill);
     w.credit(-fee).with_player(|p| {
         let mut crew = p.crew.clone();
-        crew.push_back(c);
+        crew.push(c);
         Player { crew, ..p }
     })
     .note(msg, Vec3::new(0.6, 0.9, 1.0))

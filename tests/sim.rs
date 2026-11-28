@@ -1,6 +1,7 @@
 //! Headless simulation tests. The world is a value, so we can run minutes of
 //! game time with no window and inspect the result.
 
+use driftlight::fp::MapExt;
 use driftlight::sim::data::*;
 use driftlight::sim::world::*;
 use driftlight::sim::{gen, missions, step};
@@ -88,10 +89,10 @@ fn player_can_trade() {
     let home = w.player.home;
     let pid = w.player.ship;
     let c0 = w.player.credits;
-    let w = driftlight::sim::economy::trade(w, pid, home, Commodity::Food, 5).expect("buy");
+    let w = driftlight::sim::economy::trade(w, pid, home, Commodity::Food, 5).map_err(|(_, e)| e).expect("buy");
     assert!(w.player.credits < c0);
     assert_eq!(w.player_ship().unwrap().cargo.get(&Commodity::Food), Some(&5));
-    let w = driftlight::sim::economy::trade(w, pid, home, Commodity::Food, -5).expect("sell");
+    let w = driftlight::sim::economy::trade(w, pid, home, Commodity::Food, -5).map_err(|(_, e)| e).expect("sell");
     assert!(w.player_ship().unwrap().cargo.is_empty());
     assert!(w.player.credits < c0, "the spread should cost something");
 }

@@ -1,6 +1,7 @@
 //! Markets and production. Prices are a pure function of stock; production
 //! is a pure `Station -> Station`; trades are `World -> Result<World>`.
 
+use crate::fp::MapExt;
 use super::data::*;
 use super::world::*;
 use crate::fp::{map_vals, Pipe};
@@ -60,7 +61,7 @@ pub fn economy(w: World, dt: f32) -> World {
     if t < ECON_TICK {
         return World { timers: Timers { economy: t, ..w.timers }, ..w };
     }
-    World { stations: map_vals(w.stations.clone(), |_, s| produce(s)), timers: Timers { economy: t - ECON_TICK, ..w.timers }, ..w }
+    World { stations: map_vals(w.stations, |_, s| produce(s)), timers: Timers { economy: t - ECON_TICK, ..w.timers }, ..w }
 }
 
 pub fn add_cargo(c: Cargo, item: Commodity, qty: i64) -> Cargo {
@@ -83,11 +84,23 @@ pub enum TradeError {
 // DECISION npcs-pay-their-way [inferred]: NPC traders spend and earn real credits from their own wallets, and every trade moves the station's stock, so NPC trade shapes the prices the player sees.
 /// Buy (`qty > 0`) or sell (`qty < 0`) at a station. The player's wallet is
 /// the player's; NPCs carry their own credits.
-pub fn trade(w: World, ship: Id, station: Id, item: Commodity, qty: i64) -> Result<World, TradeError> {
+/// Buy (`qty` > 0) or sell. On failure the world comes back unchanged with
+/// the reason, so callers keep ownership either way.
+pub fn trade(w: World, ship: Id, station: Id, item: Commodity, qty: i64) -> Result<World, (World, TradeError)> {
+    match check_trade(&w, ship, station, item, qty) {
+        Ok((is_player, cost)) => Ok(w
+            .with_ship(ship, |s| Ship { cargo: add_cargo(s.cargo, item, qty), credits: if is_player { s.credits } else { s.credits - cost }, ..s })
+            .with_station(station, |st| adjust(st, item, -qty as f32))
+            .pipe_if(is_player, |w| w.credit(-cost))),
+        Err(e) => Err((w, e)),
+    }
+}
+
+/// Whether a trade can go ahead: (buyer is the player, total cost).
+fn check_trade(w: &World, ship: Id, station: Id, item: Commodity, qty: i64) -> Result<(bool, i64), TradeError> {
     let (Some(s), Some(st)) = (w.ships.get(&ship), w.stations.get(&station)) else { return Err(TradeError::NoStock) };
     let wallet = if s.is_player() { w.player.credits } else { s.credits };
-    let (unit, cost) = if qty > 0 { (ask(st, item), ask(st, item) * qty) } else { (bid(st, item), bid(st, item) * qty) };
-    let _ = unit;
+    let cost = if qty > 0 { ask(st, item) * qty } else { bid(st, item) * qty };
     if qty > 0 {
         if cost > wallet {
             return Err(TradeError::NoFunds);
@@ -101,10 +114,7 @@ pub fn trade(w: World, ship: Id, station: Id, item: Commodity, qty: i64) -> Resu
     } else if (held(s, item) as i64) < -qty {
         return Err(TradeError::NotHeld);
     }
-    let is_player = s.is_player();
-    Ok(w.with_ship(ship, |s| Ship { cargo: add_cargo(s.cargo, item, qty), credits: if is_player { s.credits } else { s.credits - cost }, ..s })
-        .with_station(station, |st| adjust(st, item, -qty as f32))
-        .pipe_if(is_player, |w| w.credit(-cost)))
+    Ok((s.is_player(), cost))
 }
 
 #[cfg(test)]

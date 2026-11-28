@@ -6,7 +6,7 @@ use super::flight::effective_stats;
 use super::world::*;
 use crate::fp::{update, Pipe};
 use glam::{Quat, Vec3};
-use im::Vector;
+use crate::fp::MapExt;
 
 // DECISION mining-beam [inferred]: The mining beam locks onto the nearest asteroid within 320 m of its surface and within about 25 degrees of the nose. Ore arrives in whole units at 2.5x the ship's mining stat per second and stops when the hold is full.
 //   why: you have to point at a rock and get close, so mining is a bit of flying, not a menu action.
@@ -119,10 +119,9 @@ pub fn fire(w: World, _dt: f32) -> World {
 }
 
 fn apply_volley(w: World, v: Volley) -> World {
-    let mut ps = w.projectiles.clone();
-    ps.extend(v.shots);
+    let mut w = w;
+    w.projectiles.extend(v.shots);
     let fired = v.fired;
-    let w = World { projectiles: ps, ..w };
     w.with_ship(v.ship, |s| Ship {
         flux: s.flux + v.flux,
         mounts: s.mounts.iter().enumerate().map(|(i, m)| if fired.contains(&i) { Mount { cooldown: m.stats().cooldown, ..*m } } else { *m }).collect(),
@@ -159,7 +158,7 @@ pub fn shield_radius(st: &ShipStats) -> f32 {
 }
 
 pub fn projectiles(w: World, dt: f32) -> World {
-    let (alive, events): (Vector<Projectile>, Vec<Event>) = w.projectiles.iter().fold((Vector::new(), vec![]), |(mut alive, mut evs), p| {
+    let (alive, events): (Vec<Projectile>, Vec<Event>) = w.projectiles.iter().fold((Vec::new(), vec![]), |(mut alive, mut evs), p| {
         let vel = guide(&w, p, dt);
         let next = p.pos + vel * dt;
         // DECISION shot-hits-first-found [default]: A shot hits the first thing it touches, checked in this order: ships, creatures, asteroids, facilities. It is not necessarily the nearest along its path. Shots pass through the ship that fired them.
@@ -190,7 +189,7 @@ pub fn projectiles(w: World, dt: f32) -> World {
                 evs.push(fx(p.system, if big { FxKind::Flash } else { FxKind::Spark }, next, -vel * 0.02, if big { 0.5 } else { 0.25 }, if big { 14.0 } else { 4.0 }, p.color));
             }
             None if p.ttl > dt => {
-                alive.push_back(Projectile { pos: next, vel, ttl: p.ttl - dt, ..*p });
+                alive.push(Projectile { pos: next, vel, ttl: p.ttl - dt, ..*p });
                 if p.seek.is_some() && (w.time * 20.0) as i64 % 2 == 0 {
                     evs.push(fx(p.system, FxKind::Smoke, p.pos, Vec3::ZERO, 0.6, 2.5, Vec3::splat(0.5)));
                 }
@@ -350,7 +349,7 @@ pub fn damage(w: World, victim: Victim, amount: f32, dtype: DamageType, by: Id, 
             let _ = at;
             // DECISION shooting-rocks [inferred]: Shooting an asteroid destroys ore (20% of the damage) without collecting any; only the mining beam yields ore.
             //   why: guns shouldn't be a faster way to mine.
-            let asteroids = update(w.asteroids.clone(), &id, |a| Asteroid { amount: (a.amount - amount * 0.2).max(0.0), ..a });
+            let asteroids = update(w.asteroids, &id, |a| Asteroid { amount: (a.amount - amount * 0.2).max(0.0), ..a });
             World { asteroids, ..w }
         }
     }
