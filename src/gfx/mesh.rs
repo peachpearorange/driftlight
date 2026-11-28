@@ -190,13 +190,72 @@ impl Occluders {
     }
 }
 
+/// A mesh part's vertices: shared between triangles that project their
+/// texture along the same axis (so the texture never smears across a
+/// projection seam), with the mesh's own normals and occlusion.
+fn bake_indexed(part: &super::model::Part, m: &super::model::Mesh, mi: MatInfo, verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+    let tpu = mi.density * part.uv_scale * (RES / TILE) as f32;
+    let mut seen: HashMap<(u32, u32), u32> = HashMap::new();
+    for t in &m.tris {
+        let ps = t.map(|i| m.verts[i as usize]);
+        // Project along the axis the triangle's *direction from the centre*
+        // favours, not its own normal: on a bumpy rock the normal flips
+        // axis from one triangle to the next and the texture tears.
+        let centre = (ps[0] + ps[1] + ps[2]) / 3.0;
+        let axis = project(centre, centre.normalize_or_zero()).0;
+        for &i in t {
+            let key = (i, axis);
+            let idx = *seen.entry(key).or_insert_with(|| {
+                let p = m.verts[i as usize];
+                let sn = m.normals[i as usize];
+                let (ta, ba) = match axis {
+                    0 => (Vec3::Z, -Vec3::Y),
+                    1 => (Vec3::X, Vec3::Z),
+                    _ => (Vec3::X, -Vec3::Y),
+                };
+                let tan = ta.extend(if ta.cross(sn).dot(ba) < 0.0 { -1.0 } else { 1.0 });
+                let uv = match axis {
+                    0 => [p.z, -p.y],
+                    1 => [p.x, p.z],
+                    _ => [p.x, -p.y],
+                };
+                let tint = part.field.as_ref().map_or(Vec4::new(1.0, 1.0, 1.0, 0.0), |f| f(p));
+                verts.push(Vertex {
+                    pos: p.to_array(),
+                    normal: sn.to_array(),
+                    uv: uv.map(|c| c * tpu),
+                    tint: tint.to_array(),
+                    tint2: [0.0; 4],
+                    misc: [mi.tile.0 as f32, mi.tile.1 as f32, mi.emissive, part.bone as f32],
+                    frame: [axis as f32, tpu, 0.0, 0.0],
+                    layer: [0.0; 4],
+                    mask: [0.0, 0.0, 0.0, m.ao.get(i as usize).copied().unwrap_or(1.0)],
+                    band: [0.0; 4],
+                    edge: [0.0; 4],
+                    cells: [0.0; 4],
+                    tan: tan.to_array(),
+                });
+                verts.len() as u32 - 1
+            });
+            indices.push(idx);
+        }
+    }
+}
+
 pub fn bake_mesh(model: &Model, info: &HashMap<Mat, MatInfo>) -> MeshData {
     let mut verts = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
     // Only hulls built from many parts need contact shading.
     let occ = (model.parts.len() > 8).then(|| Occluders::new(model));
     let reach = model.radius() * 0.025;
     let mut solid = 0usize;
     for part in &model.parts {
+        if let Some(m) = &part.mesh {
+            bake_indexed(part, m, info[&part.mat], &mut verts, &mut indices);
+            solid += 1;
+            continue;
+        }
+        let first = verts.len() as u32;
         let surf = if part.round > 0.0 { rounded(&part.shape.points, part.round) } else { convex_hull(&part.shape.points).map(|h| faceted(&h)) };
         let skip = solid;
         if convex_hull(&part.shape.points).is_some() {
@@ -293,7 +352,7 @@ pub fn bake_mesh(model: &Model, info: &HashMap<Mat, MatInfo>) -> MeshData {
                 }
             }));
         }
+        indices.extend(first..verts.len() as u32);
     }
-    let indices = (0..verts.len() as u32).collect();
     MeshData { verts, indices, radius: model.radius() }
 }

@@ -82,7 +82,10 @@ mod tests {
             let prims = parse(path(i), ORIGIN);
             assert!(!prims.is_empty(), "{i:?}");
             for p in &prims {
-                let (Prim::Stroke(v) | Prim::Fill(v)) = p;
+                let v: Vec<glam::Vec2> = match p {
+                    Prim::Stroke(v) => v.clone(),
+                    Prim::Fill(v) => v.concat(),
+                };
                 for q in v {
                     assert!(q.x >= 0.3 && q.x <= 8.7 && q.y >= 0.3 && q.y <= 8.7, "{i:?} leaves its cell at {q}");
                 }

@@ -4,6 +4,7 @@
 //! Passes: (1) offscreen HDR — sky, PBR hull meshes, additive glows;
 //! (2) bloom and grade to the window; (3) UI.
 
+pub mod face;
 pub mod font;
 pub mod glyphs;
 pub mod icons;
@@ -19,7 +20,7 @@ use crate::gfx::mesh::bake_mesh;
 use crate::gfx::model::{Bone, Glow, GlowKind};
 use crate::sim::world::*;
 use crate::ui::camera::{camera, CamMats};
-use crate::ui::widgets::{Rect, Screen, Widget, GLYPH_W};
+use crate::ui::widgets::{Rect, Screen, Widget};
 use glyphs::{GlyphAtlas, Key};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use miniquad::*;
@@ -232,7 +233,8 @@ fn mesh_attributes() -> Vec<VertexAttribute> {
         .collect()
 }
 
-// DECISION grading [default]: The look is graded by a handful of numbers kept together: sky light strength, sun strength 6, exposure 1.1, bloom threshold 1.1 and strength 0.55, saturation 1.08, vignette 0.55.
+// DECISION grading [deliberate]: The look is graded by a handful of numbers kept together: sky light strength, sun strength 6, exposure 1.1, bloom threshold 1.6 and strength 0.28, saturation 1.08, vignette 0.55.
+//   why: the player found the bloom too strong (it was threshold 1.1, strength 0.55).
 /// Tunables for the look. Kept together so grading is one place.
 mod look {
     /// Diffuse and specular strength of the baked-sky environment light.
@@ -240,8 +242,8 @@ mod look {
     pub const ENV_SPECULAR: f32 = 1.6;
     pub const SUN: f32 = 6.0;
     pub const EXPOSURE: f32 = 1.1;
-    pub const BLOOM_THRESHOLD: f32 = 1.1;
-    pub const BLOOM: f32 = 0.55;
+    pub const BLOOM_THRESHOLD: f32 = 1.6;
+    pub const BLOOM: f32 = 0.28;
     pub const SATURATION: f32 = 1.08;
     pub const VIGNETTE: f32 = 0.55;
 }
@@ -523,11 +525,28 @@ impl Renderer {
                     bones[i] = it.xform * *s;
                 }
                 for g in &gpu.glows {
-                    let p = bones[(g.bone as usize).min(MAX_BONES - 1)].transform_point3(g.pos);
+                    let bone = bones[(g.bone as usize).min(MAX_BONES - 1)];
+                    let p = bone.transform_point3(g.pos);
+                    // DECISION engine-discs [deliberate]: Engine glows are discs facing aft (round from behind, thin side-on, hidden behind the hull from in front), not camera-facing sprites; a small hot core stays a sprite but fades unless you can see into the nozzle.
+                    //   why: the player could see thruster light through the ship; a flat billboard's halo lands on hull that's behind it in depth.
+                    if g.kind == GlowKind::Engine {
+                        let axis = bone.transform_vector3(Vec3::Z).normalize_or(Vec3::Z);
+                        let size = g.size * it.scale * (0.3 + it.throttle * 0.3).min(1.4);
+                        let alpha = (0.2 + it.throttle * 0.5).min(1.0);
+                        let into = (-p).normalize_or_zero().dot(axis);
+                        let core = ((into - 0.05) / 0.5).clamp(0.0, 1.0);
+                        sprites.push(Sprite::Disc { pos: p, axis, size, color: g.color * alpha });
+                        if core > 0.0 {
+                            sprites.push(Sprite::Point { pos: p, size: size * 0.35, color: g.color * alpha * core * 0.8 });
+                        }
+                        if let Some((vel, omega)) = it.trail {
+                            sprites.extend(trail(p, vel, omega, size * 0.42, g.color * alpha.max(0.35)));
+                        }
+                        continue;
+                    }
                     let (size, alpha) = match g.kind {
-                        GlowKind::Engine => (g.size * it.scale * (0.3 + it.throttle * 0.3).min(1.4), (0.2 + it.throttle * 0.5).min(1.0)),
                         GlowKind::Blink => (g.size * it.scale * 0.4, if (t * 1.3 + g.pos.x * 0.01 + it.phase).fract() < 0.18 { 2.5 } else { 0.0 }),
-                        GlowKind::Steady => (g.size * it.scale * 0.3, 0.45),
+                        GlowKind::Steady | GlowKind::Engine => (g.size * it.scale * 0.3, 0.45),
                     };
                     if alpha > 0.0 {
                         sprites.push(Sprite::Point { pos: p, size, color: g.color * alpha });
@@ -645,18 +664,22 @@ impl Renderer {
         let verts: Vec<GlowVertex> = sprites
             .iter()
             .flat_map(|s| match *s {
-                Sprite::Point { pos, size, color } | Sprite::Bubble { pos, size, color } => {
+                Sprite::Point { pos, size, color } => {
                     let (r, u) = (right * size, up * size);
                     // DECISION near-glow-fade [inferred]: Glows fade out as the camera reaches them, so a light in front of the lens never floods the frame.
                     // A point light right in front of the lens would flood the
                     // frame; fade lights out as the camera reaches them.
-                    let fade = match s {
-                        Sprite::Point { .. } => (pos.length() - size * 2.0) / (size * 10.0),
-                        _ => (pos.length() - size) / size,
-                    };
+                    let fade = (pos.length() - size * 2.0) / (size * 10.0);
                     let color = color * fade.clamp(0.0, 1.0);
-                    let c = [color.x, color.y, color.z, if matches!(s, Sprite::Bubble { .. }) { 2.0 } else { 1.0 }];
+                    let c = [color.x, color.y, color.z, 1.0];
                     [(pos - r - u, [-1.0, -1.0]), (pos + r - u, [1.0, -1.0]), (pos + r + u, [1.0, 1.0]), (pos - r + u, [-1.0, 1.0])].map(|(p, uv)| GlowVertex { pos: p.to_array(), uv, color: c })
+                }
+                Sprite::Disc { pos, axis, size, color } => {
+                    let u = axis.any_orthonormal_vector() * size;
+                    let v = axis.cross(u.normalize_or_zero()) * size;
+                    let fade = ((pos.length() - size * 2.0) / (size * 10.0)).clamp(0.0, 1.0);
+                    let c = [color.x * fade, color.y * fade, color.z * fade, 1.0];
+                    [(pos - u - v, [-1.0, -1.0]), (pos + u - v, [1.0, -1.0]), (pos + u + v, [1.0, 1.0]), (pos - u + v, [-1.0, 1.0])].map(|(p, uv)| GlowVertex { pos: p.to_array(), uv, color: c })
                 }
                 Sprite::Beam { a, b, width, color } => {
                     let dir = b - a;
@@ -736,13 +759,43 @@ struct Item {
     throttle: f32,
     /// Secondary orientation (a planet's ring plane).
     aux_rot: Quat,
+    /// A moving ship's velocity and world turn rate, for engine trails.
+    trail: Option<(Vec3, Vec3)>,
 }
 
 enum Sprite {
     Point { pos: Vec3, size: f32, color: Vec3 },
-    /// A shield shell.
-    Bubble { pos: Vec3, size: f32, color: Vec3 },
     Beam { a: Vec3, b: Vec3, width: f32, color: Vec3 },
+    /// A glow lying in the plane across `axis` (an engine's exhaust disc).
+    Disc { pos: Vec3, axis: Vec3, size: f32, color: Vec3 },
+}
+
+// DECISION engine-trails [deliberate]: Moving ships draw thin, fading trails from each engine, EVE-style. They're worked out from the ship's present velocity and turn rate (traced backwards about 1.4 s, curving as the ship has been turning), so they need no history.
+//   why: the player asked for EVE's thruster trails; deriving them from the state keeps the world free of per-frame visual history.
+/// A trail behind an engine at `p` (camera-relative): segments traced back
+/// along the path the engine took, curving with the turn `omega` (world
+/// angular velocity, rad/s).
+fn trail(p: Vec3, vel: Vec3, omega: Vec3, width: f32, color: Vec3) -> Vec<Sprite> {
+    let speed = vel.length();
+    if speed < 4.0 {
+        return vec![];
+    }
+    const N: usize = 14;
+    let span = 1.4;
+    let dt = span / N as f32;
+    let fade_in = ((speed - 4.0) / 40.0).clamp(0.0, 1.0);
+    let back = Quat::from_scaled_axis(-omega * dt);
+    let mut v = vel;
+    let mut at = p;
+    let mut out = Vec::with_capacity(N);
+    for k in 0..N {
+        v = back * v;
+        let next = at - v * dt;
+        let f = 1.0 - k as f32 / N as f32;
+        out.push(Sprite::Beam { a: at, b: next, width: width * (0.35 + 0.65 * f), color: color * (f * f * 0.55 * fade_in) });
+        at = next;
+    }
+    out
 }
 
 /// The sun's view for the shadow map: an orthographic box around whatever
@@ -819,7 +872,7 @@ fn visible(cam: &CamMats, p: Vec3, r: f32, max: f32) -> bool {
 }
 
 fn item(key: ModelKey, cam: &CamMats, pos: Vec3, rot: Quat, scale: f32) -> Item {
-    Item { key, xform: Mat4::from_scale_rotation_translation(Vec3::splat(scale), rot, pos - cam.eye), scale, phase: 0.0, throttle: 0.0, aux_rot: Quat::IDENTITY }
+    Item { key, xform: Mat4::from_scale_rotation_translation(Vec3::splat(scale), rot, pos - cam.eye), scale, phase: 0.0, throttle: 0.0, aux_rot: Quat::IDENTITY, trail: None }
 }
 
 /// What to draw this frame, as plain data.
@@ -860,6 +913,7 @@ fn scene(w: &World, cam: &CamMats, sys: &StarSystem) -> Vec<Item> {
     v.extend(w.creatures.values().filter(|c| c.system == here && visible(cam, c.body.pos, 40.0, 12_000.0)).map(|c| Item { phase: c.phase, ..item(ModelKey::Creature(c.kind), cam, c.body.pos, c.body.rot, 1.0) }));
     v.extend(w.ships.values().filter(|s| s.system == here && visible(cam, s.body.pos, s.stats().radius * 2.0, 12_000.0)).map(|s| Item {
         throttle: s.throttle,
+        trail: Some((s.body.vel, s.body.rot * Vec3::new(s.body.spin.x, s.body.spin.y, s.body.spin.z))),
         phase: s.id as f32 * 0.37,
         ..item(ModelKey::Ship(s.design), cam, s.body.pos, s.body.rot, 1.0)
     }));
@@ -946,15 +1000,8 @@ fn effects(w: &World, cam: &CamMats, here: SysId) -> Vec<Sprite> {
         let pulse = 0.7 + 0.3 * (w.time as f32 * 3.0 + s.id as f32).sin();
         Sprite::Point { pos: rel(s.body.pos + s.body.up() * s.stats().radius * 1.2), size: s.stats().radius * 0.9, color: Vec3::new(1.0, 0.75, 0.25) * pulse }
     }));
-    v.extend(w.ships.values().filter(|s| s.system == here && s.shielded()).map(|s| {
-        let k = s.flux_frac();
-        // DECISION shield-colour [inferred]: Shield bubbles shift from blue to violet and brighten as flux rises; your own bubble stays faint until it's under load.
-        //   why: you can read a ship's flux state from its shield, and yours doesn't hide the view.
-        // Your own bubble wraps the camera's view; keep it faint until it's working.
-        let own = if s.is_player() { 0.25 + 0.75 * k } else { 1.0 };
-        let color = Vec3::new(0.3, 0.75, 1.0).lerp(Vec3::new(0.85, 0.45, 1.0), k) * (0.55 + 0.6 * k) * own;
-        Sprite::Bubble { pos: rel(s.body.pos), size: crate::sim::combat::shield_radius(&s.stats()), color }
-    }));
+    // DECISION no-shield-bubble [deliberate]: Raised shields aren't drawn as a bubble round the ship; hits on them flash where they land (see `combat::projectiles`).
+    //   why: the player asked for no shield visual round the ship, as in EVE.
     v.extend(w.fx.iter().filter(|f| f.system == here).map(|f| {
         let k = f.age / f.ttl;
         let (size, color) = match f.kind {
@@ -1038,10 +1085,12 @@ impl UiQuads<'_> {
         let k = self.s * scale;
         let shadow = Vec4::new(0.0, 0.0, 0.0, 0.7 * c.w);
         for (off, top, bottom) in [(Self::shadow_off(k), shadow, shadow), (Vec2::ZERO, c, c2)] {
-            for (i, ch) in t.chars().enumerate() {
+            let mut x = 0.0;
+            for ch in t.chars() {
                 if ch != ' ' {
-                    self.sprite(Key::Char(font::glyph(ch)), at + off + Vec2::new(i as f32 * GLYPH_W * k, 0.0), k, top, bottom);
+                    self.sprite(Key::Char(font::glyph(ch)), at + off + Vec2::new(x, 0.0), k, top, bottom);
                 }
+                x += font::advance(ch) * k;
             }
         }
     }
@@ -1067,7 +1116,7 @@ impl UiQuads<'_> {
                 let (c, c2) = crate::ui::widgets::shade(c);
                 self.text(Vec2::new(r.x + 3.0 * self.s, ty), label, c, c2, 1.0);
             }
-            Widget::Hot { .. } => {}
+            Widget::Hot { .. } | Widget::Blocker { .. } => {}
             Widget::Arc { at, r0, r1, a0, a1, inner, outer } => {
                 let n = (((a1 - a0).abs() * r1 / 5.0) as usize).clamp(2, 64);
                 let uv = self.solid_uv();

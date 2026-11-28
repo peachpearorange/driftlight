@@ -10,11 +10,12 @@ pub type System = fn(World, f32) -> World;
 
 /// Order matters and is explicit: think, move, shoot, resolve, then the
 /// slow processes of economy and life, then presentation.
-// DECISION system-order [deliberate]: Each tick runs in a fixed order: autopilot, AI, flight, guns, projectiles, mining, then salvage, economy, industry, population, sites, fleets, TACS, fauna, effects, contracts, wages, respawn, camera, clock.
+// DECISION system-order [deliberate]: Each tick runs in a fixed order: autopilot, AI, modules, flight, guns, projectiles, mining, then salvage, economy, industry, population, sites, fleets, TACS, fauna, effects, contracts, wages, respawn, camera, clock.
 //   why: think, move, shoot, resolve, then the slow processes, so nothing acts on stale positions within a tick.
 pub const SYSTEMS: &[(&str, System)] = &[
     ("autopilot", autopilot),
     ("ai", ai::think),
+    ("modules", modules::tick),
     ("flight", flight::fly),
     ("guns", combat::fire),
     ("bolts", combat::projectiles),
@@ -65,25 +66,66 @@ pub fn autopilot_goal(w: &World) -> Option<(SysId, Vec3, f32)> {
     Some((w.target_system(t)?, w.target_pos(t)?, stop))
 }
 
+// DECISION autopilot-warps [deliberate]: When the autopilot's next leg (to a target, an orbit or keep-range point, a fight or the next gate) is more than 8 km beyond where it means to stop, it warps there first, landing at that stopping distance on the near side.
+//   why: with cruise gone, warp is how long trips happen; the player shouldn't have to sequence warp-then-approach by hand.
+pub const WARP_AUTO: f32 = 8_000.0;
+
+/// Where the autopilot would warp to for its current leg, if it's far.
+pub fn warp_leg(w: &World, s: &Ship) -> Option<Vec3> {
+    if w.view.heading.is_some() || s.warp.is_some() || s.pinned {
+        return None;
+    }
+    let land = |tp: Vec3, standoff: f32| {
+        let off = (s.body.pos - tp).normalize_or(Vec3::Z);
+        (s.body.pos.distance(tp) - standoff > WARP_AUTO).then_some(tp + off * standoff)
+    };
+    let t = w.view.target;
+    if let (Some(k), Some(t)) = (w.view.keep, t) {
+        let r = match k {
+            Keep::Orbit(r) | Keep::Range(r) => r,
+        } + w.target_radius(t);
+        return (w.target_system(t)? == s.system).then(|| land(w.target_pos(t)?, r)).flatten();
+    }
+    if w.view.engage {
+        let t = t?;
+        return (w.target_system(t)? == s.system).then(|| land(w.target_pos(t)?, w.target_radius(t) + 800.0)).flatten();
+    }
+    let (sys, pos, stop) = autopilot_goal(w)?;
+    if sys == s.system {
+        let gate = matches!(t, Some(Target::Gate(_))) && w.view.route.is_empty();
+        return land(pos, if gate { GATE_RANGE * 0.5 } else { stop });
+    }
+    let (gate, _) = ai::waypoint(w, s.system, sys, pos);
+    land(gate, GATE_RANGE * 0.5)
+}
+
 fn autopilot(w: World, _dt: f32) -> World {
-    if !w.view.autopilot || w.view.mode != Mode::Flight {
+    if !w.view.autopilot || !matches!(w.view.mode, Mode::Flight | Mode::Map) {
         return w;
     }
     let Some(s) = w.player_ship().cloned() else { return w };
+    // In (or aligning for) warp, the drive is busy.
+    if s.warp.is_some() {
+        return w;
+    }
+    if let Some(to) = warp_leg(&w, &s) {
+        if let Ok(sh) = flight::start_warp(&w, s.id, to) {
+            let d = to.distance(s.body.pos);
+            return World { ships: w.ships.update(s.id, sh), ..w }.note(format!("Warping ({:.0} km)...", d / 1_000.0), Vec3::new(0.7, 0.9, 1.0));
+        }
+    }
     let keep = |c: Controls| Controls { fire: s.controls.fire || c.fire, fire2: s.controls.fire2 || c.fire2, mine: s.controls.mine || c.mine, shield: s.controls.shield, vent: s.controls.vent, aim: s.controls.aim, ..c };
     // Command mode: hold a heading.
     if let Some(dir) = w.view.heading {
         let aligned = dir.dot(s.body.forward());
-        let threat = w.ships.values().any(|o| o.system == s.system && o.body.pos.distance(s.body.pos) < 1_500.0 && combat::hostile(&w, &s, o));
-        let c = Controls { thrust: Vec3::new(0.0, 0.0, -aligned.max(0.0).powi(2)), turn: ai::face(&s.body, dir), cruise: w.view.cruise && !threat && aligned > 0.97, ..Controls::default() };
+        let c = Controls { thrust: Vec3::new(0.0, 0.0, -aligned.max(0.0).powi(2)), turn: ai::face(&s.body, dir), ..Controls::default() };
         return w.with_ship(s.id, |sh| Ship { controls: keep(c), ..sh });
     }
     // Orbit it, or hold a range off it.
     if let (Some(k), Some(t)) = (w.view.keep, w.view.target) {
         match (w.target_system(t), w.target_pos(t)) {
             (Some(sys), Some(tp)) if sys == s.system => {
-                let threat = w.ships.values().any(|o| o.system == s.system && o.body.pos.distance(s.body.pos) < 1_500.0 && combat::hostile(&w, &s, o));
-                let c = keep_station(&s, tp, w.target_radius(t), k, w.view.cruise && !threat);
+                let c = keep_station(&s, tp, w.target_radius(t), k, false);
                 return w.with_ship(s.id, |sh| Ship { controls: keep(c), ..sh });
             }
             (Some(_), Some(_)) => {}
@@ -118,8 +160,8 @@ fn autopilot(w: World, _dt: f32) -> World {
     let Some((sys, pos, stop)) = autopilot_goal(&w) else {
         return w.with_view(|v| View { autopilot: false, engage: false, route: vec![], ..v }).note("Autopilot: arrived.", Vec3::new(0.7, 0.9, 1.0));
     };
-    // DECISION autopilot-threat [inferred]: The autopilot won't cruise with a hostile within 1.5 km, and it keeps your fire, mining, shield and vent controls in your hands.
-    //   why: you can fight while it flies, and it won't carry you through a fight at cruise speed.
+    // DECISION autopilot-threat [inferred]: The autopilot keeps your fire, mining, shield and vent controls in your hands.
+    //   why: you can fight while it flies.
     let threat = w.ships.values().any(|o| o.system == s.system && o.body.pos.distance(s.body.pos) < 1_500.0 && combat::hostile(&w, &s, o));
     // Direct gate targets: fly into the ring rather than stopping short.
     let gate_target = matches!(w.view.target, Some(Target::Gate(_))) && w.view.route.is_empty();
@@ -187,7 +229,7 @@ fn respawn(w: World, _dt: f32) -> World {
     let Some(st) = w.stations.get(&home).cloned() else { return w };
     let pid = w.player.ship;
     let starter = gen::starter(w.player.home as u64);
-    let ship = gen::new_ship(pid, "Second Wind", starter, st.system, Body::at(st.pos + Vec3::new(0.0, 40.0, 260.0), Quat::IDENTITY), Brain::Player);
+    let ship = gen::player_ship(pid, "Second Wind", starter, st.system, Body::at(st.pos + Vec3::new(0.0, 40.0, 260.0), Quat::IDENTITY));
     let hull = data::Design::of(starter).title();
     let fee = (w.player.credits / 10).max(0);
     World { ships: w.ships.update(pid, ship), ..w }

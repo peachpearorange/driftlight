@@ -143,6 +143,12 @@ pub fn update(w: World, msg: Msg) -> World {
             let focus = c.focus + (flat * Vec3::NEG_X * d.x + flat * Vec3::NEG_Z * d.y) * k;
             MapView { cam: MapCam { focus, ..c }, follow: false, ..mv }
         }
+        // DECISION map-lift [deliberate]: The map's focus can be raised or lowered off the system plane (shift-drag or middle-drag up and down, or Space and X), at a rate that scales with the zoom like panning does. A stalk with its height in kilometres ties the focus to the plane.
+        //   why: the player asked to move the focus off the plane nicely; panning only slides it across the plane.
+        Msg::MapLift(d) => {
+            let k = c.dist * 0.0013;
+            MapView { cam: MapCam { focus: c.focus + Vec3::Y * d * k, ..c }, follow: false, ..mv }
+        }
         Msg::MapZoom(n) => {
             let (lo, hi) = zoom_range(&w, &mv);
             MapView { cam: MapCam { dist: (c.dist * 0.85f32.powf(n)).clamp(lo, hi), ..c }, ..mv }
@@ -290,6 +296,9 @@ pub fn view(w: &World, sc: &Screen) -> Vec<Widget> {
     let mut picks = picks;
     picks.sort_by(|a, b| b.depth.total_cmp(&a.depth));
     pen.out.extend(picks.iter().map(|p| Widget::Hot { r: hot_rect(p), msg: Msg::MapSelect(Some(p.sel)) }));
+    if mv.scope == MapScope::System {
+        focus_marker(&mut pen, mv);
+    }
     let mut v = pen.out;
     v.extend(chrome(w, sc));
     v.extend(sel_panel(w, sc));
@@ -297,6 +306,54 @@ pub fn view(w: &World, sc: &Screen) -> Vec<Widget> {
         v.extend(help(sc));
     }
     v
+}
+
+// DECISION map-focus-marker [deliberate]: The system map always marks its focus point: a reticle, range rings at round distances in the focus's own horizontal plane (labelled, and sized to the zoom), a stalk down to the system plane with the height, and a scale bar in the corner.
+//   why: the player asked for scale and distance indicators at the focused point, so the view always centres on something visible and distances read at a glance.
+fn focus_marker(pen: &mut Pen, mv: &MapView) {
+    let s = pen.sc.s;
+    let f = mv.shown.focus;
+    let ppu = pen.scale_at(f);
+    if ppu <= 0.0 {
+        return;
+    }
+    let c = Vec4::new(0.55, 0.95, 1.0, 1.0);
+    // Rings every round step, about a ninth of the screen height apart.
+    let step = nice(pen.sc.h * 0.11 / ppu);
+    let right = mv.shown.rot() * Vec3::X;
+    let along = Vec3::new(right.x, 0.0, right.z).normalize_or(Vec3::X);
+    for k in 1..=4 {
+        let r = step * k as f32;
+        let a = 0.42 - 0.08 * k as f32;
+        pen.circle(f, r, Quat::IDENTITY, fade(c, a), s * if k == 1 { 1.0 } else { 0.8 }, 72);
+        if let Some(p) = pen.at(f + along * r) {
+            pen.label(p + Vec2::new(2.0 * s, -9.0 * s), fmt_km(r), fade(c, a + 0.25));
+        }
+    }
+    // Cross hairs through the focus, in its plane.
+    let arm = step * 0.35;
+    pen.seg(f - Vec3::X * arm, f + Vec3::X * arm, fade(c, 0.7), s);
+    pen.seg(f - Vec3::Z * arm, f + Vec3::Z * arm, fade(c, 0.7), s);
+    if let Some(p) = pen.at(f) {
+        pen.out.push(disc(p, 1.8 * s, fade(c, 0.95), fade(c, 0.5)));
+    }
+    // Height off the system plane.
+    if f.y.abs() > step * 0.05 {
+        let base = Vec3::new(f.x, 0.0, f.z);
+        pen.dashes(f, base, fade(c, 0.5), s, 12, 0.0);
+        pen.circle(base, step * 0.25, Quat::IDENTITY, fade(c, 0.4), s, 24);
+        if let Some(p) = pen.at(f.lerp(base, 0.5)) {
+            pen.label(p + Vec2::new(3.0 * s, -4.0 * s), format!("{}{}", if f.y > 0.0 { "+" } else { "-" }, fmt_km(f.y.abs())), fade(c, 0.85));
+        }
+    }
+    // A scale bar, bottom left.
+    let d = nice(pen.sc.h * 0.18 / ppu);
+    let len = d * ppu;
+    let (x, y) = (12.0 * s, pen.sc.h - pen.sc.line() * 2.0 - 10.0 * s);
+    pen.out.push(line(Vec2::new(x, y), Vec2::new(x + len, y), fade(c, 0.8), s));
+    pen.out.push(line(Vec2::new(x, y - 3.0 * s), Vec2::new(x, y + 3.0 * s), fade(c, 0.8), s));
+    pen.out.push(line(Vec2::new(x + len, y - 3.0 * s), Vec2::new(x + len, y + 3.0 * s), fade(c, 0.8), s));
+    pen.label(Vec2::new(x, y - 12.0 * s), format!("{} AT FOCUS", fmt_km(d)), fade(c, 0.8));
 }
 
 /// Title, scope tabs and the control hints.
@@ -326,7 +383,7 @@ fn chrome(w: &World, sc: &Screen) -> Vec<Widget> {
     v.push(button(Rect::new(r.x + 4.0 * s, by, bw, l), "SYSTEM", Msg::MapScope(MapScope::System), mv.scope != MapScope::System));
     v.push(button(Rect::new(r.x + 8.0 * s + bw, by, bw, l), "GALAXY", Msg::MapScope(MapScope::Galaxy), mv.scope != MapScope::Galaxy));
     v.push(button(Rect::new(r.x + 12.0 * s + 2.0 * bw, by, 50.0 * s, l), "CLOSE", Msg::ToggleMap, true));
-    let hint = "DRAG ORBIT  RMB/WASD PAN  WHEEL ZOOM  CLICK SELECT  HOLD COMMANDS  TAB SYSTEM/GALAXY  F FOCUS  C HOME  M CLOSE";
+    let hint = "DRAG ORBIT  RMB/WASD PAN  SHIFT-DRAG/SPACE/X UP-DOWN  WHEEL ZOOM  CLICK SELECT  PRESS COMMANDS  F FOCUS  C HOME  M CLOSE";
     let tw = sc.text_w(hint, 1.0);
     v.push(text((sc.w - tw) * 0.5, sc.h - l - 2.0 * s, hint, fade(DIM, 0.8)));
     if mv.scope == MapScope::Galaxy {
@@ -350,20 +407,16 @@ fn system(w: &World, pen: &mut Pen, sid: SysId) -> Vec<Pick> {
     let sys = w.sys(sid);
     let s = pen.sc.s;
     let t = w.time as f32;
-    let eye = pen.cam.eye;
     let extent = sys.extent();
     let mut picks = vec![];
     let here = sid == w.here();
 
-    // The ecliptic: range rings, spokes, and their distances.
+    // The ecliptic: faint range rings and spokes (the focus marker's rings
+    // carry the distances).
     let step = nice(extent / 5.0);
-    let toward = Vec3::new(eye.x, 0.0, eye.z).normalize_or(Vec3::Z);
     let mut r = step;
     while r <= extent + step * 0.5 {
-        pen.circle(Vec3::ZERO, r, Quat::IDENTITY, fade(GRID, 0.13), s, 96);
-        if let Some(p) = pen.at(toward * r) {
-            pen.label(p + Vec2::new(2.0 * s, 2.0 * s), fmt_km(r), fade(GRID, 0.4));
-        }
+        pen.circle(Vec3::ZERO, r, Quat::IDENTITY, fade(GRID, 0.09), s, 96);
         r += step;
     }
     for i in 0..12 {
@@ -792,10 +845,13 @@ fn help(sc: &Screen) -> Vec<Widget> {
     let lines = [
         "LMB DRAG    ORBIT THE VIEW",
         "RMB DRAG    PAN  (OR WASD/ARROWS)",
+        "SHIFT DRAG  RAISE / LOWER THE FOCUS",
+        "MMB DRAG    (OR SPACE / X)",
         "WHEEL       ZOOM",
         "Q/E  R/V    TURN / TILT",
         "CLICK       SELECT",
-        "HOLD        RADIAL MENU OF COMMANDS",
+        "PRESS       RADIAL MENU OF COMMANDS",
+        "DBL-CLICK   CENTRE ON IT",
         "TAB         SYSTEM / GALAXY",
         "F           CENTRE ON SELECTION",
         "C           CENTRE ON YOU",

@@ -4,6 +4,7 @@ use super::data::*;
 use super::events::{self, fx, Event, Victim};
 use super::flight::effective_stats;
 use super::world::*;
+use super::modules::TRACK;
 use crate::fp::{update, Pipe};
 use glam::{Quat, Vec3};
 use crate::fp::MapExt;
@@ -63,11 +64,41 @@ pub fn gimbal(s: &Ship) -> Quat {
     Quat::IDENTITY.slerp(Quat::from_rotation_arc(fwd, aim), (GIMBAL / angle).min(1.0))
 }
 
+/// A hotbar lock: the ship it's on, and the lead direction to it if it's
+/// within `TRACK` of the nose and in range.
+fn locked(w: &World, s: &Ship, a: Ability, speed: f32, cone: f32) -> Option<(Id, Option<Vec3>)> {
+    use super::modules::{activation, target_of};
+    let id = match target_of(s, a)? {
+        Target::Ship(id) => id,
+        _ => return None,
+    };
+    let t = w.ships.get(&id).filter(|t| t.system == s.system)?;
+    let range = match activation(s, a) {
+        super::design::Activation::Targeted { range, .. } => range,
+        _ => 0.0,
+    };
+    let d = t.body.pos.distance(s.body.pos);
+    let lead = t.body.pos + (t.body.vel - s.body.vel) * (d / speed.max(1.0));
+    let dir = (lead - s.body.pos).normalize_or_zero();
+    let ok = d <= range && dir.dot(s.body.forward()) > cone.cos();
+    Some((id, ok.then_some(dir)))
+}
+
 fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
     let docked = !matches!(w.view.mode, Mode::Flight | Mode::Map) && s.is_player();
+    let in_warp = s.warp.is_some_and(|wp| matches!(wp.stage, WarpStage::Warp { .. }));
+    let gun_speed = s.mounts.iter().map(|m| m.stats()).find(|w| !w.guided).map_or(1200.0, |w| w.speed);
+    let guns_lock = locked(w, s, Ability::Guns, gun_speed, TRACK);
+    // Missiles steer themselves: any bearing will do.
+    let missile_lock = locked(w, s, Ability::Missiles, 600.0, std::f32::consts::PI);
+    let auto = guns_lock.is_some_and(|l| l.1.is_some());
+    let auto2 = missile_lock.is_some_and(|l| l.1.is_some());
+    if in_warp || !(s.controls.fire || s.controls.fire2 || auto || auto2) {
+        return None;
+    }
     // DECISION no-fire-when [inferred]: Guns are locked while cruising, overloaded, venting, with the weapons subsystem broken, or (for the player) while in any menu.
     //   why: cruise is for travel, not fighting; venting and overload are the price of running out of flux.
-    if docked || s.controls.cruise || s.overload > 0.0 || s.venting || s.broken(Subsystem::Weapons) || !(s.controls.fire || s.controls.fire2) {
+    if docked || s.controls.cruise || s.overload > 0.0 || s.venting || s.broken(Subsystem::Weapons) {
         return None;
     }
     let st = effective_stats(w, s);
@@ -79,7 +110,7 @@ fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
     for (i, m) in s.mounts.iter().enumerate() {
         let ws = m.stats();
         // DECISION guided-on-fire2 [default]: Guided weapons fire on the secondary trigger, everything else on the primary.
-        let trigger = if ws.guided { s.controls.fire2 } else { s.controls.fire };
+        let trigger = if ws.guided { s.controls.fire2 || auto2 } else { s.controls.fire || auto };
         // DECISION shared-flux [inferred]: Firing and shield hits fill the same flux bar. A mount won't fire if its shot would overflow it.
         //   why: one resource makes attack and defence trade off against each other.
         //   alt: separate capacitors for guns and shields.
@@ -99,6 +130,11 @@ fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
         let bolts = if m.legend == Some(LegendFx::Twin) { 2 } else { 1 };
         for b in 0..bolts {
             let aim = if b == 0 { aim } else { aim * Quat::from_rotation_y(0.012) };
+            // Hotbar guns track their lock; the trigger aims by the gimbal.
+            let swivel = match guns_lock {
+                Some((_, Some(dir))) if !ws.guided && !s.controls.fire => Quat::from_rotation_arc(s.body.forward(), dir),
+                _ => swivel,
+            };
             let dir = swivel * s.body.rot * aim * Vec3::NEG_Z;
             let launch = if ws.guided { dir * ws.speed * 0.4 + s.body.up() * 30.0 } else { dir * ws.speed };
             let side = s.body.right() * (b as f32 * 0.8);
@@ -111,7 +147,7 @@ fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
                 dtype: ws.dtype,
                 owner: s.id,
                 color: if m.legend.is_some() { base_color.lerp(Vec3::new(1.0, 0.85, 0.3), 0.5) * if lucky { 2.0 } else { 1.2 } } else { base_color },
-                seek: if ws.guided { s.target } else { None },
+                seek: if ws.guided { missile_lock.map(|l| l.0).or(s.target) } else { None },
                 fx: m.legend,
             });
         }
@@ -123,7 +159,7 @@ fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
 
 /// Ships with a trigger held and cool mounts emit shots.
 pub fn fire(w: World, _dt: f32) -> World {
-    let shooters: Vec<Id> = w.ships.values().filter(|s| s.controls.fire || s.controls.fire2).map(|s| s.id).collect();
+    let shooters: Vec<Id> = w.ships.values().filter(|s| s.controls.fire || s.controls.fire2 || s.active.iter().any(|a| matches!(a.0, Ability::Guns | Ability::Missiles))).map(|s| s.id).collect();
     shooters.into_iter().fold(w, |w, id| {
         let (seed, w) = w.roll(|g| g.u64());
         match w.ships.get(&id).and_then(|s| volley(&w, s, &mut crate::rng::Gen::seeded(seed))) {
@@ -420,22 +456,29 @@ pub fn mining(w: World, dt: f32) -> World {
     let beams: Vec<(Id, Option<(Id, f32, Vec3)>)> = w
         .ships
         .values()
-        .filter(|s| s.controls.mine || s.beam.is_some())
+        .filter(|s| s.controls.mine || s.beam.is_some() || super::modules::is_on(s, Ability::Mining))
         .map(|s| {
-            if !s.controls.mine || (docked && s.is_player()) {
+            // The hotbar beam holds its own rock, wherever the nose points.
+            let lock = match super::modules::target_of(s, Ability::Mining) {
+                Some(Target::Asteroid(id)) => w.asteroids.get(&id).filter(|a| a.system == s.system && a.amount > 0.0 && a.pos.distance(s.body.pos) - a.radius < MINE_RANGE * 1.1),
+                _ => None,
+            };
+            let in_warp = s.warp.is_some_and(|wp| matches!(wp.stage, WarpStage::Warp { .. }));
+            if (!s.controls.mine && lock.is_none()) || (docked && s.is_player()) || in_warp {
                 return (s.id, None);
             }
             let fwd = gimbal(s) * s.body.forward();
-            let rock = w
-                .asteroids
-                .values()
-                .filter(|a| a.system == s.system && a.amount > 0.0)
-                .filter(|a| {
-                    let d = a.pos - s.body.pos;
-                    let dist = d.length() - a.radius;
-                    dist < MINE_RANGE && d.normalize_or_zero().dot(fwd) > 0.9
-                })
-                .min_by(|a, b| a.pos.distance_squared(s.body.pos).total_cmp(&b.pos.distance_squared(s.body.pos)));
+            let rock = lock.or_else(|| {
+                w.asteroids
+                    .values()
+                    .filter(|a| a.system == s.system && a.amount > 0.0)
+                    .filter(|a| {
+                        let d = a.pos - s.body.pos;
+                        let dist = d.length() - a.radius;
+                        dist < MINE_RANGE && d.normalize_or_zero().dot(fwd) > 0.9
+                    })
+                    .min_by(|a, b| a.pos.distance_squared(s.body.pos).total_cmp(&b.pos.distance_squared(s.body.pos)))
+            });
             let rate = effective_stats(&w, s).mining * 2.5;
             (s.id, rock.map(|a| (a.id, rate * dt, a.pos + (s.body.pos - a.pos).normalize_or_zero() * a.radius * 0.9)))
         })

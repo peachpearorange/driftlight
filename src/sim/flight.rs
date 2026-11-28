@@ -7,8 +7,8 @@ use crate::fp::{damp, map_vals};
 use glam::{Quat, Vec3};
 use std::collections::BTreeMap;
 
-// DECISION speed-modes [inferred]: Three speeds: normal, boost at 2.2x, and cruise at 9x with turning cut to 45%.
-//   why: cruise crosses a system quickly but can't dogfight; boost is the combat burst.
+// DECISION speed-modes [deliberate]: NPCs have three speeds: normal, boost at 2.2x, and cruise at 9x with turning cut to 45%. The player has no cruise (long trips are warps) and boosts only with a lit afterburner module, at the same 2.2x.
+//   why: the player asked to drop cruise for EVE-style warp, with speed boosts as hotbar modules; NPC traffic keeps its old travel speeds.
 pub const CRUISE_MULT: f32 = 9.0;
 pub const BOOST_MULT: f32 = 2.2;
 
@@ -33,14 +33,52 @@ pub fn effective_stats(w: &World, s: &Ship) -> ShipStats {
     }
 }
 
+/// Is the ship's afterburner lit?
+pub fn burning(s: &Ship) -> bool {
+    s.active.iter().any(|(a, _)| matches!(a, Ability::Module(i) if s.modules.get(*i as usize) == Some(&ModuleKind::Afterburner)))
+}
+
+/// Eased warp progress, and its rate, at `u` in 0..1: quick to build, long
+/// to settle.
+fn warp_curve(u: f32) -> (f32, f32) {
+    let u = u.clamp(0.0, 1.0);
+    (u * u * u * (u * (u * 6.0 - 15.0) + 10.0), 30.0 * u * u * (u - 1.0) * (u - 1.0))
+}
+
+// DECISION warp-timing [deliberate]: A warp takes 2.5 s plus 1.6 s per e-fold of distance over 2 km (about 4 s for 3 km, 7 s for 30 km, 10 s for 200 km), on a smootherstep curve. Before it the ship must point within 6 degrees of the destination at 75% of top speed; after it, it drops out at a quarter of top speed.
+//   why: EVE's align-then-warp rhythm, scaled to this game's system sizes; long trips take seconds, not minutes, without a cruise mode.
+pub fn warp_time(d: f32) -> f32 {
+    2.5 + 1.6 * (1.0 + d / 2_000.0).ln()
+}
+
 fn fly_ship(st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship {
-    let c = s.controls;
+    // In warp proper the drive is out of the pilot's hands.
+    if let Some(Warp { to, stage: WarpStage::Warp { from, t, dur } }) = s.warp {
+        let t = t + dt;
+        let (k, rate) = warp_curve(t / dur);
+        let dir = (to - from).normalize_or(s.body.forward());
+        let rot = Quat::from_rotation_arc(Vec3::NEG_Z, dir);
+        let rot = s.body.rot.slerp(rot, damp(6.0, dt)).normalize();
+        if t >= dur {
+            let body = Body { pos: to, vel: dir * st.speed * 0.25, rot, spin: Vec3::ZERO };
+            return Ship { body, warp: None, throttle: 0.0, ..s };
+        }
+        let body = Body { pos: from + (to - from) * k, vel: (to - from) * rate / dur, rot, spin: Vec3::ZERO };
+        return Ship { body, warp: Some(Warp { to, stage: WarpStage::Warp { from, t, dur } }), throttle: 6.0, ..s };
+    }
+    let aligning = matches!(s.warp, Some(Warp { stage: WarpStage::Align, .. }));
+    let c = match s.warp {
+        Some(Warp { to, .. }) if aligning => Controls { thrust: Vec3::NEG_Z, turn: super::ai::face(&s.body, to - s.body.pos), brake: false, cruise: false, ..s.controls },
+        _ => s.controls,
+    };
     // DECISION crippled-drive [deliberate]: A shot-out drive allows no boost or cruise and only 35% of normal speed.
     //   why: shooting out engines (via TACS) strands a ship, so it can't run.
     // A shot-out drive limps: no boost, no cruise, a third of the thrust.
     let crippled = s.subsys[0] <= 0.0;
-    let c = if crippled { Controls { boost: false, cruise: false, ..c } } else { c };
-    let speed_mult = if c.cruise { CRUISE_MULT } else if c.boost { BOOST_MULT } else { 1.0 } * if crippled { 0.35 } else { 1.0 };
+    // The player's boost is the afterburner module; NPC pilots boost as before.
+    let boost = if s.is_player() { burning(&s) } else { c.boost };
+    let c = Controls { boost: boost && !crippled, cruise: c.cruise && !crippled && !s.is_player(), ..c };
+    let speed_mult = if c.cruise { CRUISE_MULT } else if c.boost { BOOST_MULT } else { 1.0 } * if crippled { 0.35 } else { 1.0 } * s.webbed;
     let turn_mult = if c.cruise { 0.45 } else { 1.0 };
 
     // Rotation: spin eases toward the requested rate.
@@ -49,34 +87,50 @@ fn fly_ship(st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship {
     let spin = s.body.spin.lerp(want_spin, damp(if s.is_player() { 10.0 } else { 6.0 }, dt));
     let rot = (s.body.rot * Quat::from_euler(glam::EulerRot::YXZ, spin.y * dt, spin.x * dt, spin.z * dt)).normalize();
 
-    // DECISION flight-assist [deliberate]: Ships thrust only along the keel (no strafing, no lift) and their velocity follows the nose: sideslip is bled off by the assist at 1.5x the drive's acceleration. With the throttle open, the assist chases the commanded speed; reverse is 40% power. With the throttle closed the ship coasts, losing only 8% of its speed a second; the brake (or a commanded slower speed) sheds speed at 2.5x acceleration, 4x when over top speed (dropping out of cruise).
-    //   why: EVE-like flight that carves turns, with little space friction; the player asked for no sideways or vertical movement and less friction.
-    //   alt: strafing and lift at half power with a hard-braking assist (the earlier model).
+    // DECISION flight-assist [deliberate]: Ships thrust only forward along the keel (no strafing, no lift, no reverse: pulling back on the throttle brakes) and their velocity follows the nose: sideslip, and any drift backwards, is bled off by the assist at 1.5x the drive's acceleration. With the throttle open, the assist chases the commanded speed. With the throttle closed the ship coasts, losing only 8% of its speed a second; the brake (or a commanded slower speed) sheds speed at 2.5x acceleration, 4x when over top speed (dropping out of a boost).
+    //   why: EVE-like flight that carves turns, with little space friction; the player asked for no sideways, vertical or backwards movement.
+    //   alt: reverse thrust at 40% (the previous model).
     // Translation: thrust along the keel only; velocity follows the nose.
     let fwd = rot * Vec3::NEG_Z;
     let throttle = c.thrust.z.clamp(-1.0, 1.0);
-    let thrust = Vec3::new(0.0, 0.0, if throttle > 0.0 { throttle * 0.4 } else { throttle });
+    let brake = c.brake || throttle > 0.0;
+    let thrust = Vec3::new(0.0, 0.0, throttle.min(0.0));
     let accel = st.accel * speed_mult.sqrt() * if c.cruise { 2.5 } else { 1.0 };
     let along = s.body.vel.dot(fwd);
     // Sideslip bleeds off, so the velocity swings round with the nose.
     let slip = s.body.vel - fwd * along;
     let slip = slip - slip.clamp_length_max(st.accel * 1.5 * dt);
+    // Nor does a ship drift tail-first for long.
+    let along = if along < 0.0 { (along + st.accel * 1.5 * dt).min(0.0) } else { along };
     let top = st.speed * speed_mult;
-    let coasting = thrust.z == 0.0 && !c.brake;
-    let along = if coasting && along.abs() > top * 1.05 {
-        // Over the drive's top speed (cruise just cut out): retros.
-        along - along.signum() * (st.accel * 4.0 * dt).min(along.abs() - top)
+    let coasting = thrust.z == 0.0 && !brake;
+    let along = if coasting && along > top * 1.05 {
+        // Over the drive's top speed (boost just cut out, or webbed): retros.
+        along - (st.accel * 4.0 * dt).min(along - top)
     } else if coasting {
         along * (-0.08 * dt).exp()
     } else {
-        let want = if c.brake { 0.0 } else { -thrust.z * st.speed * speed_mult };
-        let shedding = want.abs() < along.abs() || want * along < 0.0;
-        let fast = along.abs() > st.speed * 1.3;
+        let want = if brake { 0.0 } else { -thrust.z * top };
+        let shedding = want < along;
+        let fast = along > st.speed * 1.3;
         let a = if shedding { accel.max(st.accel * if fast { 4.0 } else { 2.5 }) } else { accel };
         along + (want - along).clamp(-a * dt, a * dt)
     };
     let vel = fwd * along + slip;
-
+    // Aligned and up to speed: into warp.
+    let warp = match s.warp {
+        Some(Warp { to, .. }) if aligning && !s.pinned => {
+            let dir = (to - s.body.pos).normalize_or_zero();
+            if fwd.dot(dir) > 0.9945 && along >= st.speed * 0.75 * s.webbed.min(1.0) {
+                let d = to.distance(s.body.pos);
+                Some(Warp { to, stage: WarpStage::Warp { from: s.body.pos, t: 0.0, dur: warp_time(d) } })
+            } else {
+                s.warp
+            }
+        }
+        Some(_) if aligning => None,
+        w => w,
+    };
     let calm = s.calm + dt;
     // DECISION flux-dissipation [deliberate]: Flux drains continuously: at 60% speed with shields up, and three times faster while venting, but a venting ship can't raise shields.
     //   why: venting is a gamble that trades defence for recovery, as in Starsector.
@@ -99,6 +153,7 @@ fn fly_ship(st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship {
         subsys: if calm > 8.0 { s.subsys.map(|x| (x + 0.04 * dt).min(1.0)) } else { s.subsys },
         throttle: (thrust.z.abs() * speed_mult).max(vel.length() / (st.speed * 4.0)).min(6.0),
         calm,
+        warp,
         ..s
     }
 }
@@ -163,6 +218,21 @@ fn collide(w: &World, crowd: &Crowd, s: Ship, dt: f32) -> Ship {
     })
 }
 
+/// Begin aligning `id` for a warp to `to`. Errors say why it can't.
+pub fn start_warp(w: &World, id: Id, to: Vec3) -> Result<Ship, &'static str> {
+    let s = w.ships.get(&id).ok_or("No ship.")?;
+    if s.pinned {
+        return Err("Warp drive disrupted!");
+    }
+    if s.subsys[0] <= 0.0 {
+        return Err("Drive offline: can't warp.");
+    }
+    if to.distance(s.body.pos) < WARP_MIN {
+        return Err("Too close to warp.");
+    }
+    Ok(Ship { warp: Some(Warp { to, stage: WarpStage::Align }), ..s.clone() })
+}
+
 pub fn fly(w: World, dt: f32) -> World {
     // DECISION world-runs-while-docked [inferred]: The universe keeps running while you're docked or in menus; only your own ship is frozen in place.
     //   why: the galaxy is meant to feel alive; you can't pause it by opening a menu.
@@ -180,6 +250,9 @@ pub fn fly(w: World, dt: f32) -> World {
         }
         let st = effective_stats(&w, &s);
         let s = fly_ship(&st, if s.is_player() { repair } else { 0.0 }, s, dt);
+        if s.warp.is_some_and(|wp| matches!(wp.stage, WarpStage::Warp { .. })) {
+            return s;
+        }
         collide(&w, &crowd, s, dt)
     });
     World { ships, ..w }

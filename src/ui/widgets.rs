@@ -3,7 +3,8 @@
 use super::msg::Msg;
 use glam::{Vec2, Vec4};
 
-pub const GLYPH_W: f32 = 6.0;
+/// A typical character's width (text is proportional: see `Screen::text_w`).
+pub const GLYPH_W: f32 = 5.0;
 pub const GLYPH_H: f32 = 9.0;
 
 #[derive(Clone, Copy, Debug)]
@@ -33,7 +34,7 @@ impl Screen {
         GLYPH_H * self.s + 3.0 * self.s
     }
     pub fn text_w(&self, t: &str, scale: f32) -> f32 {
-        t.chars().count() as f32 * GLYPH_W * self.s * scale
+        crate::render::font::width(t) * self.s * scale
     }
 }
 
@@ -136,6 +137,8 @@ pub enum Widget {
     Ball { at: Vec2, r: f32, c: Vec4, light: glam::Vec3 },
     /// An invisible click target (sends `msg` on a click, not a drag).
     Hot { r: Rect, msg: Msg },
+    /// An invisible patch of interface: clicks on it don't reach the world.
+    Blocker { r: Rect },
     /// A filled annular sector (angles in radians, clockwise from +x on
     /// screen), shaded from `inner` to `outer` across the ring.
     Arc { at: Vec2, r0: f32, r1: f32, a0: f32, a1: f32, inner: Vec4, outer: Vec4 },
@@ -161,6 +164,24 @@ pub fn shade(c: Vec4) -> (Vec4, Vec4) {
 pub fn text(x: f32, y: f32, t: impl Into<String>, c: Vec4) -> Widget {
     let (c, c2) = shade(c);
     Widget::Text { at: Vec2::new(x, y), text: t.into(), c, c2, scale: 1.0 }
+}
+
+/// Width of one table column cell, in UI units (text is proportional, so
+/// tables lay out in fixed cells rather than padded strings).
+pub const CELL: f32 = 6.0;
+
+/// One table row at (x, y): column `i` is `spec[i].0` cells wide, its text
+/// right-aligned when `spec[i].1`.
+pub fn row(sc: &Screen, x: f32, y: f32, spec: &[(f32, bool)], cells: &[String], c: Vec4) -> Vec<Widget> {
+    let mut at = x;
+    let mut v = vec![];
+    for (&(w, right), t) in spec.iter().zip(cells) {
+        let cw = w * CELL * sc.s;
+        let tx = if right { at + cw - sc.text_w(t, 1.0) - CELL * 0.5 * sc.s } else { at };
+        v.push(text(tx, y, t.clone(), c));
+        at += cw;
+    }
+    v
 }
 
 pub fn big(x: f32, y: f32, t: impl Into<String>, c: Vec4, scale: f32) -> Widget {
@@ -240,7 +261,7 @@ pub fn glow(at: Vec2, r: f32, c: Vec4) -> Widget {
 
 pub fn over_any(widgets: &[Widget], p: Vec2) -> bool {
     widgets.iter().any(|w| match w {
-        Widget::Button { r, .. } => r.contains(p),
+        Widget::Button { r, .. } | Widget::Blocker { r } => r.contains(p),
         _ => false,
     })
 }

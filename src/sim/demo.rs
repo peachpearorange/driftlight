@@ -1,5 +1,5 @@
 //! Staged starts for screenshots and quick testing: build with
-//! `DRIFTLIGHT_DEMO=battle|pocket|tacs|workshop|crew` to begin in the thick
+//! `DRIFTLIGHT_DEMO=rocks|battle|pocket|tacs|workshop|crew` to begin in the thick
 //! of something. Each is a pure `World -> World`.
 
 use crate::fp::MapExt;
@@ -33,6 +33,24 @@ fn wing(w: World) -> World {
 
 pub fn stage(w: World, name: &str) -> World {
     match name {
+        // The model viewer on the asteroids.
+        "rock" => {
+            let i = crate::content::gallery(&w.galaxy, w.here()).iter().position(|(_, n)| n.contains("asteroid")).unwrap_or(0);
+            let n = std::env::var("ROCK").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+            w.with_view(|v| View { showroom: Some(i + n), ..v })
+        }
+        // Coasting past the biggest rock in the system, seen from the side:
+        // close-up asteroids and engine trails.
+        "rocks" => {
+            let w = undock(w);
+            let here = w.here();
+            let Some(a) = w.asteroids.values().filter(|a| a.system == here).max_by(|x, y| x.radius.total_cmp(&y.radius)).cloned() else { return w };
+            let pid = w.player.ship;
+            let pos = a.pos + Vec3::new(a.radius * 2.2, a.radius * 0.4, a.radius * 1.4);
+            let rot = Quat::from_rotation_arc(Vec3::NEG_Z, Vec3::new(-0.2, 0.0, -1.0).normalize());
+            let w = w.with_ship(pid, |s| Ship { body: Body { pos, rot, vel: rot * Vec3::NEG_Z * 90.0, spin: Vec3::new(0.0, 0.25, 0.0) }, controls: Controls { thrust: Vec3::NEG_Z, ..s.controls }, ..s });
+            w.with_view(|v| View { cam: Camera { orbit: glam::Vec2::new(2.0, -0.25), ..v.cam }, target: Some(Target::Asteroid(a.id)), ..v })
+        }
         "battle" => {
             let w = undock(wing(w));
             let w = World { timers: Timers { battle: 1_000.0, ..w.timers }, ..w };

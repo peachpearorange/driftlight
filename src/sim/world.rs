@@ -159,6 +159,40 @@ pub struct Ship {
     pub fleet: Option<(Id, u8)>,
     /// One of the player's wingmen.
     pub wing: bool,
+    /// Aligning for, or in, warp.
+    pub warp: Option<Warp>,
+    /// Abilities switched on (toggles and targeted ones), with their targets.
+    pub active: Vec<(Ability, Option<Target>)>,
+    /// Abilities cooling down, seconds left.
+    pub cooldowns: Vec<(Ability, f32)>,
+    /// Top-speed factor from stasis webs on this ship (1 = free).
+    pub webbed: f32,
+    /// A warp disruptor holds this ship: no warp, no micro jump.
+    pub pinned: bool,
+}
+
+/// Something on a ship's hotbar: a weapon group, the mining beam, or the
+/// fitted module at this index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Ability {
+    Guns,
+    Missiles,
+    Mining,
+    Module(u8),
+}
+
+/// EVE-style warp: turn and build speed toward the destination, then cross
+/// to it in seconds along an eased path.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Warp {
+    pub to: Vec3,
+    pub stage: WarpStage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WarpStage {
+    Align,
+    Warp { from: Vec3, t: f32, dur: f32 },
 }
 
 /// Subsystems a targeting computer can single out.
@@ -437,6 +471,8 @@ pub struct Station {
 
 // DECISION interaction-ranges [default]: You can dock within 420 m of a station and jump within 260 m of a gate.
 pub const STATION_RADIUS: f32 = 110.0;
+// DECISION warp-min [deliberate]: Warps must cover at least 2.5 km; shorter hops are flown.
+pub const WARP_MIN: f32 = 2_500.0;
 pub const DOCK_RANGE: f32 = 420.0;
 pub const GATE_RANGE: f32 = 260.0;
 
@@ -1167,7 +1203,6 @@ pub struct View {
     pub route: Vec<SysId>,
     pub notes: Vec<Note>,
     pub help: bool,
-    pub cruise: bool,
     /// The player's shield toggle.
     pub shields: bool,
     pub mouse_steer: bool,
@@ -1194,6 +1229,8 @@ pub struct View {
     pub dock_on_arrival: bool,
     /// The open radial menu.
     pub radial: Option<Radial>,
+    /// The overview's filter tab.
+    pub overview: u8,
 }
 
 /// TACS: Targeting Assist and Combat System. Queue shots at a target's

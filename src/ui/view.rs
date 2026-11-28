@@ -212,6 +212,10 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
         if matches!(t, Target::Gate(_)) && nearest_gate(w).is_some() {
             acts.push(("JUMP".into(), Msg::Jump, true));
         }
+        let far = w.target_system(t) == Some(me.system) && w.target_pos(t).is_some_and(|p| p.distance(me.body.pos) - w.target_radius(t) > WARP_MIN);
+        if far {
+            acts.push(("WARP".into(), Msg::WarpTo(t, 0.0), me.warp.is_none()));
+        }
     }
     let ar = Rect::new(sc.w - 168.0 * s, actions_y, 160.0 * s, l + 2.0 * s);
     let n = acts.len().max(1) as f32;
@@ -222,15 +226,7 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
     }
     let list_y = if acted { actions_y + l + 6.0 * s } else { actions_y };
 
-    // Contacts list (click to target).
-    let r = Rect::new(sc.w - 168.0 * s, list_y, 160.0 * s, l * 9.0 + 6.0 * s);
-    v.extend(panel(r));
-    v.push(text(r.x + 4.0 * s, r.y + 3.0 * s, "CONTACTS  [TAB] [T]", DIM));
-    for (i, &(t, d)) in all.iter().take(8).enumerate() {
-        let row = Rect::new(r.x + 2.0 * s, r.y + 3.0 * s + l * (i + 1) as f32, r.w - 4.0 * s, l - s);
-        let label = format!("{:<17}{:>7}", clip(&short_name(w, t), 17), fmt_dist(d));
-        v.push(button(row, label, Msg::SetTarget(t), true));
-    }
+    v.extend(overview(w, me, sc, list_y));
 
     // Contracts.
     if !w.player.missions.is_empty() {
@@ -307,23 +303,154 @@ fn action_bar(w: &World, sc: &Screen) -> Vec<Widget> {
     let command = !w.view.mouse_steer;
     let moving = w.view.autopilot || w.player_ship().is_some_and(|s| s.body.vel.length() > 1.0);
     let items: Vec<(String, Msg, bool)> = vec![
-        ("M: MAP".into(), Msg::ToggleMap, true),
-        (if w.view.cruise { "C: CRUISE ON" } else { "C: CRUISE" }.into(), Msg::ToggleCruise, true),
-        (if w.view.shields { "Z: SHIELDS ON" } else { "Z: SHIELDS" }.into(), Msg::ToggleShields, true),
+        ("M MAP".into(), Msg::ToggleMap, true),
+        (if w.view.shields { "Z SHIELDS ON" } else { "Z SHIELDS" }.into(), Msg::ToggleShields, true),
         ("STOP".into(), Msg::Stop, moving),
     ];
+    let Some(me) = w.player_ship() else { return vec![] };
+    let bar = crate::sim::modules::hotbar(me);
+    let (sw, sh, gap) = (46.0 * s, 26.0 * s, 3.0 * s);
     let widths: Vec<f32> = items.iter().map(|(t, _, _)| sc.text_w(t, 1.0) + 8.0 * s).collect();
-    let total: f32 = widths.iter().sum::<f32>() + 3.0 * s * (items.len() - 1) as f32;
-    let mut x = (sc.w - total) * 0.5;
-    let y = sc.h - l - 8.0 * s;
+    let utils: f32 = widths.iter().sum::<f32>() + gap * (items.len() - 1) as f32;
+    let slots = bar.len() as f32 * (sw + gap);
+    let total = slots + 8.0 * s + utils;
+    let x0 = (sc.w - total) * 0.5;
+    let y = sc.h - sh - 8.0 * s;
     let mut v = vec![];
+    v.extend(hotbar(w, me, sc, &bar, Vec2::new(x0, y), Vec2::new(sw, sh), gap));
+    let mut x = x0 + slots + 8.0 * s;
     for ((label, msg, on), bw) in items.into_iter().zip(widths) {
-        v.push(button(Rect::new(x, y, bw, l + s), label, msg, on));
-        x += bw + 3.0 * s;
+        v.push(button(Rect::new(x, y + sh - l - s, bw, l + s), label, msg, on));
+        x += bw + gap;
     }
-    let hint = if command { "CLICK: FLY THERE   HOLD: COMMANDS   DRAG: LOOK   HOLD RMB: FLY THE SHIP" } else { "DIRECT CONTROL: THE CURSOR STEERS AND AIMS. LMB FIRE, SPACE MINE" };
+    let hint = if command { "CLICK: TARGET   DOUBLE-CLICK: FLY THERE   PRESS: COMMANDS   DRAG: LOOK   HOLD RMB: FLY THE SHIP" } else { "DIRECT CONTROL: THE CURSOR STEERS AND AIMS. LMB FIRE, SPACE MINE" };
     let tw = sc.text_w(hint, 1.0);
-    v.push(text((sc.w - tw) * 0.5, y - l - s, hint, Vec4::new(0.5, 0.6, 0.65, 0.6)));
+    v.push(text((sc.w - tw) * 0.5, y - l - 4.0 * s, hint, Vec4::new(0.5, 0.6, 0.65, 0.6)));
+    v
+}
+
+// DECISION hotbar [deliberate]: The bottom of the flight screen is a numbered hotbar: the gun group, missiles, the mining beam, then each active module. A slot lights while on, names its target, shows its cooldown, and turns red when the current target is out of its range. Keys 1-9 or a click press it.
+//   why: the player asked for EVE-style module activation from a numbered bar.
+fn hotbar(w: &World, me: &Ship, sc: &Screen, bar: &[Ability], at: Vec2, size: Vec2, gap: f32) -> Vec<Widget> {
+    use crate::sim::design::Activation;
+    use crate::sim::modules::*;
+    let s = sc.s;
+    let mut v = vec![];
+    for (i, &a) in bar.iter().enumerate() {
+        let r = Rect::new(at.x + i as f32 * (size.x + gap), at.y, size.x, size.y);
+        let on = is_on(me, a);
+        let cd = cooldown(me, a);
+        let kind = activation(me, a);
+        let reach = w.view.target.and_then(|t| crate::sim::modules::reach(w, me, t));
+        let out = match kind {
+            Activation::Targeted { range, .. } if !on => reach.is_some_and(|d| d > range),
+            _ => false,
+        };
+        v.push(button(r, "", Msg::Activate(i as u8), true));
+        if on {
+            v.push(Widget::Grad { r: r.inset(s), top: Vec4::new(0.25, 0.75, 0.9, 0.55), bottom: Vec4::new(0.05, 0.3, 0.4, 0.55) });
+            v.push(Widget::Frame { r, c: ACCENT });
+        }
+        if cd > 0.0 {
+            let full = match kind {
+                Activation::Pulse { cooldown, .. } => cooldown,
+                _ => 1.0,
+            };
+            let k = (cd / full).clamp(0.0, 1.0);
+            v.push(Widget::Fill { r: Rect::new(r.x, r.y + r.h * (1.0 - k), r.w, r.h * k), c: Vec4::new(0.0, 0.0, 0.0, 0.6) });
+            v.push(text(r.x + r.w - 3.0 * s - sc.text_w(&format!("{:.0}", cd.ceil()), 1.0), r.y + 2.0 * s, format!("{:.0}", cd.ceil()), GOLD));
+        }
+        v.push(text(r.x + 3.0 * s, r.y + 2.0 * s, format!("{}", i + 1), DIM));
+        let label = label(me, a);
+        let col = if out { BAD } else if on { Vec4::ONE } else { TEXT };
+        let tw = sc.text_w(label, 1.0);
+        // Fixed steps, so the glyph atlas holds few sizes.
+        let scale = if tw > r.w - 4.0 * s { 0.8 } else { 1.0 };
+        v.push(big(r.x + (r.w - tw * scale) * 0.5, r.y + r.h - 12.0 * s, label, col, scale));
+        if let Some(t) = target_of(me, a) {
+            let name = clip(&short_name(w, t).to_uppercase(), 9);
+            let tw = sc.text_w(&name, 0.8);
+            v.push(big(r.x + (r.w - tw) * 0.5, r.y - 9.0 * s, name, ACCENT, 0.8));
+        }
+    }
+    v
+}
+
+// DECISION overview [deliberate]: The right-hand overview lists everything nearby, nearest first, under five tabs (all, ships, structures, celestials, rocks), with a kind tag and range. Hostiles are red, the selection is highlighted. Click a row to target it, double-click to fly there, press on it for its radial menu.
+//   why: EVE's overview: the way to find and pick things without hunting for them in space.
+const OVERVIEW_TABS: [&str; 5] = ["ALL", "SHIPS", "STRUCT", "SPACE", "ROCKS"];
+
+fn overview_tab(t: Target) -> u8 {
+    match t {
+        Target::Ship(_) | Target::Creature(_) => 1,
+        Target::Station(_) | Target::Gate(_) | Target::Facility(_) => 2,
+        Target::Planet(..) | Target::Site(_) | Target::Cache(_) | Target::Pod(_) => 3,
+        Target::Asteroid(_) => 4,
+    }
+}
+
+fn kind_tag(t: Target) -> &'static str {
+    match t {
+        Target::Ship(_) => "SHP",
+        Target::Station(_) => "STN",
+        Target::Gate(_) => "GTE",
+        Target::Asteroid(_) => "AST",
+        Target::Creature(_) => "BIO",
+        Target::Facility(_) => "FAC",
+        Target::Pod(_) => "POD",
+        Target::Site(_) => "SIG",
+        Target::Cache(_) => "CCH",
+        Target::Planet(..) => "PLN",
+    }
+}
+
+fn overview(w: &World, me: &Ship, sc: &Screen, top: f32) -> Vec<Widget> {
+    let s = sc.s;
+    let l = sc.line();
+    let tab = w.view.overview.min(4);
+    let mut all = contacts(w);
+    // Rocks aren't contacts (there are too many); list the nearer ones.
+    all.extend(w.asteroids.values().filter(|a| a.system == me.system).map(|a| (Target::Asteroid(a.id), (a.pos.distance(me.body.pos) - a.radius).max(0.0))).filter(|x| x.1 < 15_000.0));
+    all.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let rows: Vec<(Target, f32)> = all.into_iter().filter(|(t, _)| tab == 0 && !matches!(t, Target::Asteroid(_)) || overview_tab(*t) == tab).collect();
+    let n = 14usize;
+    let r = Rect::new(sc.w - 168.0 * s, top, 160.0 * s, l * (n as f32 + 2.0) + 8.0 * s + if rows.len() > n { l } else { 0.0 });
+    let mut v = vec![];
+    v.extend(panel(r));
+    v.push(Widget::Blocker { r });
+    v.push(text(r.x + 4.0 * s, r.y + 3.0 * s, "OVERVIEW", DIM));
+    let count = format!("{}", rows.len());
+    v.push(text(r.x + r.w - 4.0 * s - sc.text_w(&count, 1.0), r.y + 3.0 * s, count, DIM));
+    // Tabs.
+    let tw = (r.w - 4.0 * s) / OVERVIEW_TABS.len() as f32;
+    for (i, name) in OVERVIEW_TABS.iter().enumerate() {
+        let b = Rect::new(r.x + 2.0 * s + i as f32 * tw, r.y + 3.0 * s + l, tw - s, l);
+        v.push(button(b, "", Msg::OverviewTab(i as u8), true));
+        if i as u8 == tab {
+            v.push(Widget::Grad { r: b.inset(s * 0.5), top: Vec4::new(0.25, 0.75, 0.9, 0.5), bottom: Vec4::new(0.05, 0.3, 0.4, 0.5) });
+        }
+        let k = 0.8;
+        v.push(big(b.x + (b.w - sc.text_w(name, k)) * 0.5, b.y + (b.h - 9.0 * s * k) * 0.5, *name, if i as u8 == tab { Vec4::ONE } else { DIM }, k));
+    }
+    for (i, &(t, d)) in rows.iter().take(n).enumerate() {
+        let row = Rect::new(r.x + 2.0 * s, r.y + 5.0 * s + l * (i + 2) as f32, r.w - 4.0 * s, l - s);
+        let selected = w.view.target == Some(t);
+        let hover = row.contains(sc.mouse);
+        if selected {
+            v.push(Widget::Fill { r: row, c: Vec4::new(0.2, 0.55, 0.7, 0.35) });
+        } else if hover {
+            v.push(Widget::Fill { r: row, c: Vec4::new(0.2, 0.45, 0.55, 0.2) });
+        }
+        let col = stance_color(w, me, t);
+        v.push(big(row.x + 2.0 * s, row.y + 1.5 * s, kind_tag(t), col.with_w(0.75), 0.8));
+        v.push(text(row.x + 22.0 * s, row.y + s, clip(&short_name(w, t).to_uppercase(), 18), if selected { Vec4::ONE } else { col }));
+        let dist = fmt_dist(d).to_uppercase();
+        v.push(text(row.x + row.w - 2.0 * s - sc.text_w(&dist, 1.0), row.y + s, dist, DIM));
+        v.push(Widget::Hot { r: row, msg: Msg::Approach(t) });
+    }
+    if rows.len() > n {
+        v.push(text(r.x + 4.0 * s, r.y + r.h - l, format!("+{} MORE", rows.len() - n), DIM));
+    }
     v
 }
 
@@ -499,7 +626,12 @@ fn status(w: &World, me: &Ship, sc: &Screen) -> Vec<Widget> {
     if me.mounts.iter().any(|m| m.kind.stats().guided) {
         v.push(text(x + me.mounts.len() as f32 * 12.0 * s + 2.0 * s, y + 3.0 * l, format!("MSL {}", ammo), if ammo > 0 { GOLD } else { BAD }));
     }
-    let flags = [(w.view.cruise, "CRUISE"), (me.controls.boost, "BOOST"), (w.view.autopilot, "AUTO")].iter().filter(|f| f.0).map(|f| f.1).collect::<Vec<_>>().join(" ");
+    let warp = match me.warp {
+        Some(Warp { stage: WarpStage::Warp { .. }, .. }) => "WARP",
+        Some(_) => "ALIGNING",
+        None => "",
+    };
+    let flags = [(!warp.is_empty(), warp), (crate::sim::flight::burning(me), "BURNER"), (w.view.autopilot, "AUTO"), (me.webbed < 1.0, "WEBBED"), (me.pinned, "PINNED")].iter().filter(|f| f.0).map(|f| f.1).collect::<Vec<_>>().join(" ");
     v.push(text(x, y + 4.0 * l, format!("{:>4.0} M/S {}", me.body.vel.length(), flags), TEXT));
     v.extend(labelled(x + 100.0 * s, y + 4.0 * l, s, Icon::Cargo, format!("{}/{}", cargo_total(&me.cargo), st.cargo), DIM));
     let broken: Vec<&str> = Subsystem::ALL.iter().enumerate().filter(|(i, _)| me.subsys[*i] <= 0.0).map(|(_, s)| s.name()).collect();
@@ -540,16 +672,17 @@ fn help(sc: &Screen) -> Vec<Widget> {
     let s = sc.s;
     let l = sc.line();
     let lines = [
-        "CLICK   FLY TO IT / HEAD THAT WAY",
-        "HOLD    RADIAL MENU OF COMMANDS",
+        "CLICK   TARGET IT (SPACE: HEAD THERE)",
+        "DOUBLE-CLICK  FLY TO IT",
+        "PRESS   RADIAL MENU: DRAG, LET GO",
         "DRAG    LOOK AROUND",
         "RMB     HOLD: FLY THE SHIP DIRECTLY",
         "  +LMB  FIRE  (CURSOR STEERS + AIMS)",
-        "W/S     THROTTLE (COAST WHEN UP)",
+        "1-9     HOTBAR: GUNS, MINING, MODULES",
+        "W/S     THROTTLE / BRAKE",
         "A/D     YAW     Q/E ROLL",
         "ARROWS  PITCH/YAW",
-        "SHIFT   BOOST   C CRUISE",
-        "SPACE   MINING BEAM",
+        "SPACE   MINING BEAM (AHEAD)",
         "R/MMB   MISSILES  Z SHIELDS",
         "X       VENT FLUX (DEFENCELESS)",
         "TAB/T   TARGET  G AUTOPILOT",
@@ -582,7 +715,8 @@ fn notes(w: &World, sc: &Screen) -> Vec<Widget> {
         .map(|(i, n)| {
             let age = (w.time - n.t) as f32;
             let alpha = (1.0 - (age - 10.0) / 4.0).clamp(0.0, 1.0);
-            let t = n.text.to_uppercase();
+            // Sentence case reads better than capitals in the proportional face.
+            let t = n.text.to_string();
             let tw = sc.text_w(&t, 1.0);
             text((x0 + (x1 - x0 - tw) * 0.5).max(x0), base + l * i as f32, t, rgb(n.color) * Vec4::new(1.0, 1.0, 1.0, alpha))
         })
@@ -630,19 +764,23 @@ fn docked(w: &World, sc: &Screen, station: Id, tab: Tab) -> Vec<Widget> {
     v
 }
 
+const CREW_COLS: [(f32, bool); 4] = [(17.0, false), (11.0, false), (5.0, false), (6.0, false)];
+
 fn market(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
     let s = sc.s;
     let l = sc.line();
     let Some(me) = w.player_ship() else { return vec![] };
-    let mut v = vec![text(b.x + 11.0 * s, b.y, format!("{:<12}{:>6}{:>6}{:>6}{:>6}", "GOOD", "STOCK", "BUY", "SELL", "HOLD"), DIM)];
-    let bx = b.x + 11.0 * s + sc.text_w("x", 1.0) * 37.0;
+    const COLS: [(f32, bool); 5] = [(12.0, false), (6.0, true), (6.0, true), (6.0, true), (6.0, true)];
+    let mut v = row(sc, b.x + 11.0 * s, b.y, &COLS, &["GOOD", "STOCK", "BUY", "SELL", "HOLD"].map(String::from), DIM);
+    let bx = b.x + 11.0 * s + CELL * s * 37.0;
     for (i, &c) in Commodity::ALL.iter().enumerate() {
         let y = b.y + l * (i + 1) as f32;
         let have = held(me, c);
         let cheap = ask(st, c) as f32 <= c.base_price() * 0.8;
         let dear = bid(st, c) as f32 >= c.base_price() * 1.25;
         let col = if dear { GOLD } else if cheap { GOOD } else { TEXT };
-        v.extend(labelled(b.x, y, s, Icon::commodity(c), format!("{:<12}{:>6.0}{:>6}{:>6}{:>6}", c.name(), stock(st, c), ask(st, c), bid(st, c), have), col));
+        v.push(icon(b.x, y - s, Icon::commodity(c)));
+        v.extend(row(sc, b.x + 11.0 * s, y, &COLS, &[c.name().to_string(), format!("{:.0}", stock(st, c)), ask(st, c).to_string(), bid(st, c).to_string(), have.to_string()], col));
         let bw = 26.0 * s;
         v.push(button(Rect::new(bx, y - s, bw, l - s), "+1", Msg::Buy(c, 1), true));
         v.push(button(Rect::new(bx + bw + 2.0 * s, y - s, bw, l - s), "+10", Msg::Buy(c, 10), true));
@@ -665,7 +803,8 @@ fn shipyard_tab(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
         v.push(text(b.x, b.y + l * 2.0, "NO SHIPYARD HERE. TRY A SHIPYARD, HUB, FOUNDRY OR OUTPOST.", TEXT));
         return v;
     }
-    v.push(text(b.x + 15.0 * s, b.y + l, format!("{:<24}{:>8}{:>6}{:>5}{:>5}{:>7}", "MODEL / CLASS", "COST", "HULL", "SPD", "HOLD", "H/M/L"), DIM));
+    const COLS: [(f32, bool); 6] = [(24.0, false), (8.0, true), (6.0, true), (5.0, true), (5.0, true), (7.0, true)];
+    v.extend(row(sc, b.x + 11.0 * s, b.y + l, &COLS, &["MODEL / CLASS", "COST", "HULL", "SPD", "HOLD", "H/M/L"].map(String::from), DIM));
     for (i, &k) in offers.iter().enumerate() {
         let y = b.y + l * (2.2 + i as f32 * 2.55);
         let d = Design::of(k);
@@ -673,7 +812,8 @@ fn shipyard_tab(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
         let (guns, mods) = d.stock_fit();
         let fit = crate::sim::design::fitted(&h, &guns, &mods);
         let q = shipyard::quote(w, st.id, k);
-        v.extend(labelled(b.x, y, s, Icon::Ship, format!("{:<24}{:>8}{:>6.0}{:>5.0}{:>5}{:>7}", clip(&d.title(), 23), h.price, fit.hull, fit.speed, fit.cargo, format!("{}/{}/{}", h.high, h.mid, h.low)), TEXT));
+        v.push(icon(b.x, y - s, Icon::Ship));
+        v.extend(row(sc, b.x + 11.0 * s, y, &COLS, &[clip(&d.title(), 26), h.price.to_string(), format!("{:.0}", fit.hull), format!("{:.0}", fit.speed), fit.cargo.to_string(), format!("{}/{}/{}", h.high, h.mid, h.low)], TEXT));
         let motifs = d.motifs.iter().map(|m| m.name()).collect::<Vec<_>>().join(", ");
         v.push(text(b.x + 15.0 * s, y + l * 0.85, clip(&format!("PG {:.0}  CPU {:.0}  {} HULL: {}", h.power, h.cpu, d.form.name(), motifs), 64).to_uppercase(), DIM));
         let (label, ok) = match q {
@@ -720,7 +860,7 @@ fn crew_tab(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
     v.push(text(b.x, b.y, format!("STATION BAR - BUNKS {}/{}", w.player.crew.len(), slots), DIM));
     for (i, c) in crew::candidates(w, st.id).iter().enumerate() {
         let y = b.y + l * (1.0 + i as f32 * 1.6);
-        v.push(text(b.x, y, format!("{:<16} {:<10} SK{} {}/D", clip(&c.name, 16), c.role.name(), c.skill, c.wage), TEXT));
+        v.extend(row(sc, b.x, y, &CREW_COLS, &[clip(&c.name, 18), c.role.name().to_string(), format!("SK{}", c.skill), format!("{}/D", c.wage)], TEXT));
         v.push(text(b.x + 4.0 * s, y + l * 0.75, c.role.perk(), DIM));
         let fee = crew::signing_fee(c);
         let label = format!("HIRE {}", fee);
@@ -731,7 +871,7 @@ fn crew_tab(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
     v.push(text(b.x, y0, "YOUR CREW", DIM));
     for (i, c) in w.player.crew.iter().enumerate() {
         let y = y0 + l * (i + 1) as f32;
-        v.push(text(b.x, y, format!("{:<16} {:<10} SK{} {}/D", clip(&c.name, 16), c.role.name(), c.skill, c.wage), TEXT));
+        v.extend(row(sc, b.x, y, &CREW_COLS, &[clip(&c.name, 18), c.role.name().to_string(), format!("SK{}", c.skill), format!("{}/D", c.wage)], TEXT));
         v.push(button(Rect::new(b.x + b.w - 50.0 * s, y - s, 50.0 * s, l - s), "DISMISS", Msg::Dismiss(c.name.clone()), true));
     }
     v
@@ -746,7 +886,7 @@ fn industry_tab(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
         let y = b.y + l * (1.2 + i as f32 * 1.2);
         let ok = w.player.credits >= cost && w.player.standing(st.faction) >= rep;
         let need = if rep > -100.0 { format!(" REQ {:+.0}", rep) } else { String::new() };
-        v.push(text(b.x, y, format!("{:<16} {:>5.0} {}/MIN  {}{}", k.name(), rate * 60.0, item.name(), cost, need), TEXT));
+        v.extend(row(sc, b.x, y, &[(16.0, false), (6.0, true), (14.0, false), (14.0, false)], &[k.name().to_string(), format!("{:.0}", rate * 60.0), format!("{}/MIN", item.name()), format!("{}{}", cost, need)], TEXT));
         v.push(button(Rect::new(b.x + b.w - 50.0 * s, y - s, 50.0 * s, l - s), "BUILD", Msg::Build(k), ok));
     }
     let y0 = b.y + l * 7.6;
@@ -756,7 +896,7 @@ fn industry_tab(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
         let y = y0 + l * (i + 1) as f32;
         let where_ = w.stations.get(&f.station).map_or("?".to_string(), |s| format!("{}/{}", s.name, w.sys(s.system).name));
         let state = if f.health <= 0.0 { "WRECKED".to_string() } else { format!("{:.0}%", f.health * 100.0) };
-        v.push(text(b.x, y, format!("{:<15}{:<22}{:>8} T{} {:>7}", clip(f.kind.name(), 14), clip(&where_, 21), state, f.defense, f.sold_total), if f.health <= 0.0 { BAD } else { TEXT }));
+        v.extend(row(sc, b.x, y, &[(15.0, false), (22.0, false), (8.0, true), (4.0, true), (8.0, true)], &[clip(f.kind.name(), 16), clip(&where_, 24), state, format!("T{}", f.defense), f.sold_total.to_string()], if f.health <= 0.0 { BAD } else { TEXT }));
         v.push(button(Rect::new(b.x + b.w - 98.0 * s, y - s, 46.0 * s, l - s), "REPAIR", Msg::RepairFacility(f.id), f.health < 1.0));
         v.push(button(Rect::new(b.x + b.w - 50.0 * s, y - s, 50.0 * s, l - s), "FORTIFY", Msg::Fortify(f.id), f.defense < 3 && workshop::can_afford(&w.player, workshop::FORTIFY)));
     }

@@ -442,7 +442,7 @@ fn body(c: &Ctx, n: &Node, core: bool) -> (Vec<Part>, Vec<Solid>) {
     // The chassis, segment by segment: one continuous dark core under the
     // plates (between the prongs of a fork, a thin cross-deck with daylight
     // above and below it), or, in the bare segment, a truss bay.
-    // DECISION chassis-ends-inset [deliberate]: Where the chassis ends (bow, stern, either side of a truss bay or a change of cross-section) its end cap sits 0.4% of the body's length inside the armour's, never in the same plane.
+    // DECISION chassis-ends-inset [deliberate]: Where the chassis ends (bow, stern, either side of a truss bay) its end cap sits 0.4% of the body's length inside the armour's, never in the same plane; where the cross-section changes, only the later segment's cap is inset, so the two overlap slightly rather than leave a gap (and the truss bay's longerons run on into the chassis).
     //   why: coplanar caps z-fought (visibly on stations, whose bodies are 170 m long).
     let drawn = |i: usize| plated && !(fork && i < prongs && i == 0) && bare != Some(i);
     let pronged_at = |i: usize| fork && i < prongs;
@@ -454,13 +454,17 @@ fn body(c: &Ctx, n: &Node, core: bool) -> (Vec<Part>, Vec<Solid>) {
         if !plated || (pronged && i == 0) {
             continue;
         }
-        let joined = |j: usize| drawn(j) && pronged_at(j) == pronged;
-        let z0 = if i > 0 && joined(i - 1) { z0 } else { z0 + inset };
-        let z1 = if i < last_seg && joined(i + 1) { z1 } else { z1 - inset };
         if bare == Some(i) {
-            parts.extend(truss_bay(c, n, (t0, z0, w0, h0), (t1, z1, w1, h1)));
+            // The bay's longerons run on into the chassis either side (whose
+            // caps are inset), so the truss is joined to it.
+            parts.extend(truss_bay(c, n, (t0, z0 - inset * 4.0, w0, h0), (t1, z1 + inset * 4.0, w1, h1)));
             continue;
         }
+        let joined = |j: usize| drawn(j) && pronged_at(j) == pronged;
+        let z0 = if i > 0 && joined(i - 1) { z0 } else { z0 + inset };
+        // Where a different chassis follows, only its start cap is inset: the
+        // two overlap a little instead of leaving daylight between them.
+        let z1 = if i < last_seg && drawn(i + 1) { z1 } else { z1 - inset };
         let (kw, kh) = if pronged { ((fork_gap(w0) * 2.4 / w0).min(inner), 0.32) } else { (inner, inner) };
         let chassis = part(loft(&[(outline(t0, w0 * kw, h0 * kh), z0), (outline(t1, w1 * kw, h1 * kh), z1)]), c.pal.second).sharp();
         push(chassis, false, &mut parts);
@@ -644,7 +648,7 @@ fn truss_bay(c: &Ctx, n: &Node, a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)
 /// seated in a fairing of the structural material. Low sweep genes sweep it
 /// forward like a pincer; on blade-heavy genomes a side blade cranks at an
 /// elbow partway out (up into a gull or down), the joint in a knuckle.
-fn blade_part(c: &Ctx, n: &Node) -> (Vec<Part>, Vec3) {
+fn blade_part(c: &Ctx, n: &Node) -> (Vec<Part>, Vec3, (Vec3, Vec3)) {
     // The chord runs aft along the ship (down, on a station), square to the span.
     let back = if c.station { Vec3::NEG_Y } else { Vec3::Z };
     let aft = (back - n.f * back.dot(n.f)).normalize_or_zero();
@@ -682,18 +686,21 @@ fn blade_part(c: &Ctx, n: &Node) -> (Vec<Part>, Vec3) {
         let (ka, kb) = (ea - aft * n.wid * 0.04, eb + aft * n.wid * 0.02);
         let span = (ta - a).normalize_or_zero() * n.len * 0.05;
         out.push(part(blade(ka - span, kb - span, ka + span, kb + span, n.hgt * 0.9), c.pal.second).sharp());
-        (ta2 + tb2) * 0.5 + n.f * n.hgt
+        let (elbow, end) = ((ea + eb) * 0.5, (ta2 + tb2) * 0.5);
+        (end + n.f * n.hgt, (elbow.lerp(end, (0.92 - k) / (1.0 - k)), (end - elbow).normalize_or(n.f)))
     } else {
         out.push(wing(a, b, ta, tb, n.hgt * 0.5, Some((0.84, 1.0))));
-        (ta + tb) * 0.5 + n.f * n.hgt
+        let (start, end) = ((a + b) * 0.5, (ta + tb) * 0.5);
+        (end + n.f * n.hgt, (start.lerp(end, 0.92), (end - start).normalize_or(n.f)))
     };
+    let (tip, perch) = tip;
     // The fairing: a short, thick collar round the root.
     let reach = 0.14;
     let fa = a - aft * n.wid * 0.06 - n.f * n.len * 0.04;
     let fb = b + aft * n.wid * 0.04 - n.f * n.len * 0.04;
     let (fta, ftb) = (a.lerp(ta, reach), b.lerp(tb, reach));
     out.push(part(blade(fa, fb, fta - aft * n.wid * 0.03, ftb, n.hgt * 1.6), c.pal.second).sharp());
-    (out, tip)
+    (out, tip, perch)
 }
 
 // DECISION engine-style [deliberate]: Engines are bells set into a block of structure with the hot core recessed inside; square genomes get square ducts with vanes instead. Big multi-engine bodies get armoured cowls running past the nozzles so they sit in a shadowed bay.
@@ -707,7 +714,7 @@ fn engines(c: &Ctx, n: &Node, count: usize) -> Piece {
     let y = sheer(c, n, 1.0);
     let at_ = |p: Vec3| n.at(p + vec3(0.0, y, 0.0));
     let mut pc = Piece::default();
-    let block = Shape::from_points(section_outline(&c.gn, w * 0.92, h * 0.92, 1.0).into_iter().flat_map(|p| [at_(vec3(p.x, p.y, z - n.len * 0.02)), at_(vec3(p.x * 0.9, p.y * 0.9, z + n.len * 0.05))]).collect::<Vec<_>>());
+    let block = Shape::from_points(section_outline(&c.gn, w * 0.92, h * 0.92, 1.0).into_iter().flat_map(|p| [at_(vec3(p.x * 0.97, p.y * 0.97, z - n.len * 0.07)), at_(vec3(p.x * 0.9, p.y * 0.9, z + n.len * 0.05))]).collect::<Vec<_>>());
     pc.parts.push(part(block, c.pal.second));
     let wide = w > h * 1.4;
     let r = if wide { (w / (count as f32 * 2.3)).min(h * 0.38) } else { (h / (count as f32 * 2.3)).min(w * 0.38) };
@@ -766,6 +773,8 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
     let mut pc = Piece::default();
     pc.nodes.push(n);
     let core = n.depth == 0;
+    // Where things perch on a blade: near its real tip (swept and cranked).
+    let mut perch = (n.o + n.f * n.len * 0.42, n.f);
     let solids = match n.kind {
         Kind::Body => {
             let (parts, solids) = body(c, &n, core);
@@ -779,7 +788,8 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
             solids
         }
         Kind::Blade => {
-            let (ps, tip) = blade_part(c, &n);
+            let (ps, tip, on_tip) = blade_part(c, &n);
+            perch = on_tip;
             // DECISION nav-lights [deliberate]: Main wingtips carry blinking nav lights, red to port and green to starboard.
             //   why: a real-world convention that makes scale and orientation readable at a glance.
             // Nav lights on the main wingtips only, red to port, green to starboard.
@@ -827,7 +837,9 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
                 let d = (n.right() * theta.cos() + n.u * theta.sin()).normalize();
                 (cast(&solids, o, d), d)
             }
-            Kind::Blade => (n.o + n.f * n.len * 0.42, n.f),
+            // DECISION tip-perches [deliberate]: Pods on a blade sit at 92% of its real span, following its sweep and any crank, not where an unswept blade's tip would be.
+            //   why: on swept wings the old spot was well ahead of the wing, so tip pods floated free of it.
+            Kind::Blade => perch,
         };
         let decay = lerp(0.3, 0.58, c.x(DECAY)) * g.range(0.85, 1.1);
         let child = if is_blade {
@@ -866,10 +878,14 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
         // DECISION pylons [deliberate]: Children that stand off the hull are held by one deep, tapered web of structure, its root chord longer than its tip.
         // A pylon to children that stand off the hull: one deep, tapered web
         // in the structural material, its root chord longer than its tip.
+        // DECISION pylon-on-any-gap [deliberate]: A pod gets a pylon whenever its near side stands clear of the surface it grows from, however small the gap.
+        //   why: pods that stood off by less than about one pod width used to get no pylon and floated beside the hull.
         if child.kind == Kind::Body {
             let foot = centre - out * c.scale * 0.01;
             let head = child.o - out * child.wid.min(child.hgt) * 0.3;
-            if foot.distance(head) > child.wid * 0.6 {
+            let reach = if out.dot(child.u).abs() > 0.7 { child.hgt } else { child.wid } * 0.5;
+            let gap = (child.o - centre).dot(out) - reach;
+            if gap > -reach * 0.1 || foot.distance(head) > child.wid * 0.6 {
                 let along = child.f * child.len * 0.5;
                 let thick = (child.wid.min(child.hgt) * 0.12).max(c.scale * 0.004);
                 let web = blade(foot - along * 0.6, foot + along * 0.5, head - along * 0.45, head + along * 0.3, thick);
@@ -962,7 +978,8 @@ fn dress(c: &Ctx, core: &Node, pc: &mut Piece) {
         pc.parts.push(canopy(c, core, at - core.u * bh * 0.3, bw * 0.75, bh * 1.0, bl * 0.9, c.pal.second).sharp());
         let deck = at + core.u * bh * 0.55 + core.f * bl * 0.08;
         pc.parts.push(canopy(c, core, deck, bw * 1.15, bh * 0.75, bl, c.pal.hull).layer(Layer::windows(Vec3::Y).facing(Facing::Side).band(0.5, 0.66).rows(1).pitch(c.window_pitch()).glow(1.2)));
-        let bar_at = deck + core.u * bh * 0.75 - core.f * bl * 0.12;
+        // Seated on the deck roof (its crown is 0.47 bh up), not hovering over it.
+        let bar_at = deck + core.u * bh * 0.45 - core.f * bl * 0.12;
         let span = bw * 0.95;
         pc.parts.push(part(Shape::cuboid(span, bh * 0.1, bl * 0.16).at(bar_at), c.pal.second).sharp());
         for x in [-1.0, 1.0] {

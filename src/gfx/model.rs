@@ -46,10 +46,29 @@ pub struct Part {
     /// Rim this part's upward faces with a band of the secondary colour
     /// that follows each face's outline.
     pub accent: bool,
+    /// A hand-built surface instead of the convex hull (concave things:
+    /// rocks with craters). `shape` then holds its vertices.
+    pub mesh: Option<Rc<Mesh>>,
+}
+
+/// An indexed triangle mesh with smooth normals and baked occlusion.
+#[derive(Clone, Debug, Default)]
+pub struct Mesh {
+    pub verts: Vec<Vec3>,
+    pub normals: Vec<Vec3>,
+    pub tris: Vec<[u32; 3]>,
+    /// Per vertex: 1 open, lower in hollows.
+    pub ao: Vec<f32>,
 }
 
 pub fn part(shape: Shape, mat: Mat) -> Part {
-    Part { shape, mat, bone: 0, field: None, uv_scale: 1.0, round: 0.0, smooth: false, soft: false, layer: None, atmosphere: None, paint: None, tone: 1.0, accent: false }
+    Part { shape, mat, bone: 0, field: None, uv_scale: 1.0, round: 0.0, smooth: false, soft: false, layer: None, atmosphere: None, paint: None, tone: 1.0, accent: false, mesh: None }
+}
+
+// DECISION mesh-parts [deliberate]: Besides convex hulls, a part can carry its own indexed mesh (used for asteroids). It shades with its own smooth normals and occlusion, and shares vertices between triangles that project their texture the same way.
+//   why: hulls can't be concave, so rocks were faceted potatoes with no craters or hollows; up close they looked bad.
+pub fn mesh_part(mesh: Mesh, mat: Mat) -> Part {
+    Part { mesh: Some(Rc::new(mesh.clone())), ..part(Shape::from_points(mesh.verts), mat) }
 }
 
 // ---- layered materials ------------------------------------------------------------

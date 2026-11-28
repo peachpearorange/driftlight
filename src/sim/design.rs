@@ -643,6 +643,7 @@ impl Design {
             .collect();
         let mids: &[ModuleKind] = match self.key.role {
             Role::Miner => &[MiningLaser, ShieldBooster, FluxCapacitor],
+            Role::Fighter if ethos == Ethos::Pirate => &[Afterburner, WarpDisruptor, StasisWebifier],
             Role::Fighter | Role::Courier => &[Afterburner, ShieldBooster],
             Role::Hauler => &[ShieldBooster, FluxCapacitor],
             _ => &[ShieldBooster, FluxCapacitor, Afterburner],
@@ -700,6 +701,29 @@ pub enum ModuleKind {
     SurveyScanner,
     /// Cracks relic and data caches faster, and more safely.
     Analyzer,
+    /// Targeted: halves the target's top speed.
+    StasisWebifier,
+    /// Targeted: the target can't warp or micro-jump.
+    WarpDisruptor,
+    /// One-off: blinks the ship 6 km ahead.
+    MicroJumpDrive,
+    /// Targeted: mends a friendly ship's hull.
+    RemoteRepairer,
+    /// One-off: patches a quarter of the hull at once.
+    HullRepairer,
+}
+
+/// How a module is used from the hotbar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Activation {
+    /// Always working; not on the hotbar.
+    Passive,
+    /// On or off; burns `flux` a second while on.
+    Toggle { flux: f32 },
+    /// On a target within `range`; burns `flux` a second while on.
+    Targeted { range: f32, flux: f32 },
+    /// Fires once, then cools down for `cooldown` seconds.
+    Pulse { cooldown: f32, flux: f32 },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -715,7 +739,7 @@ pub struct ModuleStats {
 }
 
 impl ModuleKind {
-    pub const ALL: [ModuleKind; 12] = [
+    pub const ALL: [ModuleKind; 17] = [
         ModuleKind::ShieldBooster,
         ModuleKind::FluxCapacitor,
         ModuleKind::Afterburner,
@@ -728,6 +752,11 @@ impl ModuleKind {
         ModuleKind::PowerRelay,
         ModuleKind::SurveyScanner,
         ModuleKind::Analyzer,
+        ModuleKind::StasisWebifier,
+        ModuleKind::WarpDisruptor,
+        ModuleKind::MicroJumpDrive,
+        ModuleKind::RemoteRepairer,
+        ModuleKind::HullRepairer,
     ];
     pub fn stats(self) -> ModuleStats {
         use Slot::*;
@@ -737,7 +766,7 @@ impl ModuleKind {
         let st = match self {
             ModuleKind::ShieldBooster => s("Shield Booster", "-20% flux per point absorbed.", Mid, 15.0, 30.0, 1.5, 6_000),
             ModuleKind::FluxCapacitor => s("Flux Capacitor", "+25% flux capacity.", Mid, 5.0, 15.0, 2.0, 4_500),
-            ModuleKind::Afterburner => s("Afterburner", "+18% top speed, +10% thrust.", Mid, 20.0, 20.0, 2.5, 5_000),
+            ModuleKind::Afterburner => s("Afterburner", "Toggle: 2.2x top speed; burns flux.", Mid, 20.0, 20.0, 2.5, 5_000),
             ModuleKind::MiningLaser => s("Mining Laser", "+60% mining yield.", Mid, 10.0, 25.0, 2.0, 7_000),
             ModuleKind::ArmorPlate => s("Armor Plate", "+25% hull; heavier.", Low, 2.0, 5.0, 4.0, 4_000),
             ModuleKind::HeatSink => s("Heat Sink", "+20% flux dissipation.", Low, 3.0, 10.0, 1.5, 5_500),
@@ -747,8 +776,38 @@ impl ModuleKind {
             ModuleKind::PowerRelay => s("Power Relay", "+12% powergrid.", Low, 0.0, 15.0, 1.0, 5_000),
             ModuleKind::SurveyScanner => s("Survey Scanner", "Resolves signatures 2x faster.", Mid, 6.0, 30.0, 1.0, 5_500),
             ModuleKind::Analyzer => s("Relic Analyzer", "Cracks caches 2x faster, safer.", Mid, 4.0, 30.0, 1.0, 6_000),
+            ModuleKind::StasisWebifier => s("Stasis Webifier", "Targeted: halves target's speed. 2.5 km.", Mid, 8.0, 20.0, 1.0, 6_000),
+            ModuleKind::WarpDisruptor => s("Warp Disruptor", "Targeted: no warp or jump. 4 km.", Mid, 6.0, 20.0, 1.0, 5_500),
+            ModuleKind::MicroJumpDrive => s("Micro Jump Drive", "One-off: blink 6 km ahead. 45 s.", Mid, 18.0, 20.0, 3.0, 9_000),
+            ModuleKind::RemoteRepairer => s("Remote Repairer", "Targeted: mends a friend's hull. 2 km.", Mid, 12.0, 25.0, 1.5, 7_500),
+            ModuleKind::HullRepairer => s("Hull Repairer", "One-off: +25% hull. 30 s.", Low, 5.0, 15.0, 1.5, 6_500),
         };
         st
+    }
+    // DECISION module-activation [deliberate]: Modules are passive, toggled (afterburner), targeted (web, disruptor, remote repairer) or one-off with a cooldown (micro jump drive, hull repairer). Active ones sit on the numbered hotbar beside the gun group, missiles and the mining beam; toggles and targeted modules burn flux while on.
+    //   why: the player asked for EVE-like modules used from a numbered hotbar: some toggles, some targeted, some one-off.
+    pub fn activation(self) -> Activation {
+        match self {
+            ModuleKind::Afterburner => Activation::Toggle { flux: 5.0 },
+            ModuleKind::StasisWebifier => Activation::Targeted { range: 2_500.0, flux: 3.0 },
+            ModuleKind::WarpDisruptor => Activation::Targeted { range: 4_000.0, flux: 2.5 },
+            ModuleKind::RemoteRepairer => Activation::Targeted { range: 2_000.0, flux: 5.0 },
+            ModuleKind::MicroJumpDrive => Activation::Pulse { cooldown: 45.0, flux: 25.0 },
+            ModuleKind::HullRepairer => Activation::Pulse { cooldown: 30.0, flux: 20.0 },
+            _ => Activation::Passive,
+        }
+    }
+    /// A short hotbar label.
+    pub fn short(self) -> &'static str {
+        match self {
+            ModuleKind::Afterburner => "BURNER",
+            ModuleKind::StasisWebifier => "WEB",
+            ModuleKind::WarpDisruptor => "DISRUPT",
+            ModuleKind::RemoteRepairer => "REMOTE REP",
+            ModuleKind::MicroJumpDrive => "MICRO JUMP",
+            ModuleKind::HullRepairer => "REPAIR",
+            _ => "",
+        }
     }
 }
 
@@ -880,10 +939,7 @@ pub fn fitted(h: &HullStats, guns: &[WeaponKind], mods: &[ModuleKind]) -> ShipSt
         match m {
             ModuleKind::ShieldBooster => s.shield_eff *= 1.0 - 0.2 * k,
             ModuleKind::FluxCapacitor => s.flux_cap *= 1.0 + 0.25 * k,
-            ModuleKind::Afterburner => {
-                s.speed *= 1.0 + 0.18 * k;
-                s.accel *= 1.0 + 0.1 * k;
-            }
+            ModuleKind::Afterburner => s.accel *= 1.0 + 0.1 * k,
             ModuleKind::MiningLaser => s.mining *= 1.0 + 0.6 * k,
             ModuleKind::ArmorPlate => {
                 s.hull += h.hull * 0.25 * k;
@@ -904,6 +960,7 @@ pub fn fitted(h: &HullStats, guns: &[WeaponKind], mods: &[ModuleKind]) -> ShipSt
             ModuleKind::PowerRelay => {}
             ModuleKind::SurveyScanner => s.scan *= 1.0 + k,
             ModuleKind::Analyzer => s.hack *= 1.0 + k,
+            ModuleKind::StasisWebifier | ModuleKind::WarpDisruptor | ModuleKind::MicroJumpDrive | ModuleKind::RemoteRepairer | ModuleKind::HullRepairer => {}
         }
     }
     s.cargo = (hold - rep.volume).max(0.0).round() as u32;

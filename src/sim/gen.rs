@@ -46,6 +46,11 @@ pub fn new_ship(id: Id, name: &str, design: DesignKey, system: SysId, body: Body
         legend: None,
         fleet: None,
         wing: false,
+        warp: None,
+        active: vec![],
+        cooldowns: vec![],
+        webbed: 1.0,
+        pinned: false,
     }
     .refit();
     Ship { hull: ship.fit.hull, ..ship }
@@ -55,6 +60,23 @@ pub fn new_ship(id: Id, name: &str, design: DesignKey, system: SysId, body: Body
 /// The hull a new pilot starts in: a light independent courier.
 pub fn starter(seed: u64) -> DesignKey {
     DesignKey { faction: INDEPENDENT, role: Role::Courier, tier: 0, seed: (seed % 7) as u32 }
+}
+
+// DECISION starter-fit [deliberate]: The starter courier flies its stock fit (always an afterburner in its mid slot) with its first low slot swapped for a hull repairer when the powergrid allows, so a new pilot has a toggle, a one-off and the targeted guns and mining beam on the hotbar from the start.
+//   why: the player asked for the starter ship to have a speed boost module and for the module system to be visible early.
+/// The player's ship: a starter hull with the starter fit.
+pub fn player_ship(id: Id, name: &str, design: DesignKey, system: SysId, body: Body) -> Ship {
+    let s = new_ship(id, name, design, system, body, Brain::Player);
+    let d = Design::of(design);
+    let guns: Vec<WeaponKind> = s.mounts.iter().map(|m| m.kind).collect();
+    let mids = s.modules.iter().copied().filter(|m| m.stats().slot == Slot::Mid);
+    let lows = s.modules.iter().copied().filter(|m| m.stats().slot == Slot::Low).skip(1);
+    let fit: Vec<ModuleKind> = mids.chain([ModuleKind::HullRepairer]).chain(lows).collect();
+    if !crate::sim::design::fit_check(&d.hull, &guns, &fit).ok() {
+        return s;
+    }
+    let s = Ship { modules: fit, ..s }.refit();
+    Ship { hull: s.fit.hull, ..s }
 }
 
 // DECISION star-classes [inferred]: Each system has one star: a yellow, orange or red dwarf, a white star, or a blue giant, sized to match.
@@ -295,7 +317,7 @@ pub fn new_world(seed: u64) -> World {
     let home = stations.values().find(|s| s.system == SysId(0)).map(|s| s.id).unwrap();
     let home_pos = stations[&home].pos;
     let pid = id();
-    let player_ship = new_ship(pid, "Second Chance", starter(seed), SysId(0), Body::at(home_pos + Vec3::new(0.0, 40.0, 260.0), Quat::IDENTITY), Brain::Player);
+    let player_ship = player_ship(pid, "Second Chance", starter(seed), SysId(0), Body::at(home_pos + Vec3::new(0.0, 40.0, 260.0), Quat::IDENTITY));
 
     let world = World {
         time: 0.0,
@@ -339,7 +361,6 @@ pub fn new_world(seed: u64) -> World {
             route: vec![],
             notes: Vec::new(),
             help: true,
-            cruise: false,
             shields: true,
             // Direct control lasts only while the right button is held.
             mouse_steer: false,
@@ -355,6 +376,7 @@ pub fn new_world(seed: u64) -> World {
             keep: None,
             dock_on_arrival: false,
             radial: None,
+            overview: 0,
         },
         timers: Timers::default(),
     };

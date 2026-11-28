@@ -2,7 +2,6 @@
 //! snapshot; the platform layer only records what happened.
 
 use super::msg::Msg;
-use crate::sim::combat::hostile;
 use crate::sim::world::*;
 use glam::{Vec2, Vec3};
 use miniquad::KeyCode;
@@ -39,8 +38,8 @@ impl Input {
     }
 }
 
-// DECISION key-bindings [deliberate]: W/S throttle (ships thrust only along the keel), A/D and the arrows turn, Q/E roll, Space runs the mining beam, Shift boosts, C cruise, Tab/T target, G autopilot, F dock or interact, J jump, M map, Z shields, X vent, B scan, V TACS, number keys for station tabs.
-//   why: with no strafing or lift, A/D and Space are freed for turning and mining (the right button now means direct control, not the beam).
+// DECISION key-bindings [deliberate]: W/S throttle up and brake (ships thrust only forward along the keel), A/D and the arrows turn, Q/E roll, Space runs the mining beam, 1-9 press hotbar slots in flight (station tabs when docked), Tab/T target, G autopilot, F dock or interact, J jump, M map, Z shields, X vent, B scan, V TACS. No cruise or boost keys: boosting is the afterburner module and long trips are warps.
+//   why: with no strafing or lift, A/D and Space are freed for turning and mining; the number row is EVE's module rack.
 pub fn key_msg(mode: Mode, k: KeyCode) -> Option<Msg> {
     use KeyCode::*;
     let flying = matches!(mode, Mode::Flight);
@@ -53,13 +52,21 @@ pub fn key_msg(mode: Mode, k: KeyCode) -> Option<Msg> {
         Tab if flying => Msg::CycleTarget,
         T if flying => Msg::TargetAhead,
         G => Msg::ToggleAutopilot,
-        C if flying => Msg::ToggleCruise,
         H | F1 => Msg::ToggleHelp,
         Z if flying => Msg::ToggleShields,
         V if flying => Msg::Tacs,
         K => Msg::Showroom(0),
         Escape if matches!(mode, Mode::Map) => Msg::ToggleMap,
         Escape | Enter if matches!(mode, Mode::Docked { .. }) => Msg::Undock,
+        Key1 if flying => Msg::Activate(0),
+        Key2 if flying => Msg::Activate(1),
+        Key3 if flying => Msg::Activate(2),
+        Key4 if flying => Msg::Activate(3),
+        Key5 if flying => Msg::Activate(4),
+        Key6 if flying => Msg::Activate(5),
+        Key7 if flying => Msg::Activate(6),
+        Key8 if flying => Msg::Activate(7),
+        Key9 if flying => Msg::Activate(8),
         Key1 if !flying => Msg::Tab(crate::sim::world::Tab::Market),
         Key2 if !flying => Msg::Tab(crate::sim::world::Tab::Shipyard),
         Key3 if !flying => Msg::Tab(crate::sim::world::Tab::Missions),
@@ -107,12 +114,19 @@ fn map_messages(w: &World, input: &Input) -> Vec<Msg> {
     if input.wheel != 0.0 {
         out.push(Msg::MapZoom(input.wheel.signum()));
     }
+    let shift = input.down(LeftShift) || input.down(RightShift);
     if input.dragging && input.motion != Vec2::ZERO {
-        if input.buttons[0] {
+        if (shift && (input.buttons[0] || input.buttons[1])) || input.buttons[2] {
+            out.push(Msg::MapLift(-input.motion.y));
+        } else if input.buttons[0] {
             out.push(Msg::MapOrbit(input.motion));
-        } else if input.buttons[1] || input.buttons[2] {
+        } else if input.buttons[1] {
             out.push(Msg::MapPan(input.motion));
         }
+    }
+    let lift = input.axis(X, Space);
+    if lift != 0.0 {
+        out.push(Msg::MapLift(lift * 9.0));
     }
     // Keyboard flying round the map.
     let pan = Vec2::new(input.axis(A, D) + input.axis(Left, Right), input.axis(W, S) + input.axis(Up, Down));
@@ -232,10 +246,11 @@ pub fn pilot(w: World, input: &Input) -> World {
         turn.x -= curve(off.y);
     }
     let manual = thrust != Vec3::ZERO || turn != Vec3::ZERO;
-    let threat = w.ships.values().any(|o| o.system == me.system && o.body.pos.distance(me.body.pos) < 1_500.0 && hostile(&w, &me, o));
-    // DECISION cruise-cutout [deliberate]: Cruise drops out automatically when a hostile comes within 1.5 km.
-    //   why: you can't be ambushed at nine times speed with no way to react, and you can't skip fights by cruising through them.
-    let w = if threat && w.view.cruise { w.with_view(|v| View { cruise: false, ..v }).note("Hostiles near: cruise disengaged.", Vec3::new(1.0, 0.5, 0.4)) } else { w };
+    // DECISION warp-helm [deliberate]: Any helm input while aligning for warp cancels the warp; in warp the helm does nothing until the ship drops out.
+    //   why: as in EVE, the align can be aborted but the warp itself can't.
+    let warping = me.warp.is_some_and(|wp| matches!(wp.stage, WarpStage::Warp { .. }));
+    let aligning = me.warp.is_some() && !warping;
+    let w = if manual && aligning { w.with_ship(me.id, |s| Ship { warp: None, ..s }).note("Warp cancelled.", Vec3::new(0.7, 0.9, 1.0)) } else { w };
     // DECISION manual-overrides-autopilot [inferred]: Any thrust or steering (keys, or the mouse under direct control) cancels the autopilot (and a heading, orbit, engagement or all-stop).
     let w = if manual && (w.view.autopilot || w.view.halt) { w.with_view(|v| View { autopilot: false, heading: None, engage: false, keep: None, halt: false, dock_on_arrival: false, ..v }) } else { w };
     // DECISION mouse-buttons [deliberate]: Under direct control the left button fires the guns; the middle button or R fires missiles; Space runs the mining beam. Without direct control the left button gives orders and opens radial menus.
@@ -247,11 +262,10 @@ pub fn pilot(w: World, input: &Input) -> World {
         let pid = me.id;
         return w.with_ship(pid, |s| Ship { controls: Controls { fire, fire2, mine, shield, vent, aim, ..s.controls }, ..s });
     }
-    let cruise = w.view.cruise;
     let top = me.stats().speed;
     let hold = if direct && thrust.z == 0.0 { -(me.body.vel.dot(me.body.forward()) / top).clamp(0.0, 1.0) } else { thrust.z };
     let controls = Controls {
-        thrust: Vec3::new(0.0, 0.0, if cruise { -1.0 } else { hold }),
+        thrust: Vec3::new(0.0, 0.0, hold),
         brake: w.view.halt,
         turn,
         fire,
@@ -259,8 +273,8 @@ pub fn pilot(w: World, input: &Input) -> World {
         mine,
         shield,
         vent,
-        boost: input.down(LeftShift) || input.down(RightShift),
-        cruise,
+        boost: false,
+        cruise: false,
         aim,
     };
     let pid = me.id;

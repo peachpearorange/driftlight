@@ -13,11 +13,13 @@ use crate::sim::world::*;
 use glam::{Vec2, Vec4};
 use std::f32::consts::{PI, TAU};
 
-// DECISION radial-menus [deliberate]: Holding the left button (a quarter second, without dragging) on a contact, a map object or empty space opens an EVE-style radial menu round the pointer. Items with choices (orbit and keep-range distances) unfold an outer ring over their own sector when hovered. Release on an item to pick it; release where you pressed to leave the menu open and click instead; release or click outside to close. A plain click still does the quick thing (fly to it / select it).
-//   why: the player asked for EVE-like radial context menus that expand outward in rings, opened by holding the left button.
-//   alt: a rectangular context menu.
-/// How long the left button must be held to open a menu, in seconds.
+// DECISION radial-menus [deliberate]: Pressing the left button on a contact, an overview row or a map object opens an EVE-style radial menu round the pointer at once (it fades in over a tenth of a second, so a quick click barely shows it). Drag onto an item and let go to pick it; items with choices (orbit, keep-range and warp distances) unfold an outer ring over their own sector when hovered, and letting go on the item itself takes its default. Letting go where you pressed is a click: select it (twice quickly: fly to it, or centre the map on it). Letting go outside closes it. Empty space in flight needs a half-second hold, so dragging to look round still works.
+//   why: the player asked for menus with no hold delay that act on release, not release-then-click.
+//   alt: a quarter-second hold, with the menu staying open for a click (the previous scheme).
+/// How long the left button must be held on open space to open its menu, in seconds.
 pub const HOLD: f64 = 0.25;
+/// Two clicks on the same thing within this long are a double-click.
+pub const DOUBLE: f64 = 0.4;
 
 /// A pictogram for a menu item.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,7 +36,7 @@ pub enum Glyph {
     Map,
     Stop,
     Fly,
-    Cruise,
+    Warp,
     Shields,
     Centre,
     Route,
@@ -49,15 +51,26 @@ pub struct Item {
     pub msgs: Vec<Msg>,
     /// The outer ring's choices.
     pub kids: Vec<Item>,
+    /// Which choice letting go on the item itself takes.
+    pub default: usize,
     pub on: bool,
 }
 
 fn item(label: &str, glyph: Glyph, msgs: Vec<Msg>) -> Item {
-    Item { label: label.into(), glyph, msgs, kids: vec![], on: true }
+    Item { label: label.into(), glyph, msgs, kids: vec![], default: 0, on: true }
 }
 
-fn ring_of(label: &str, glyph: Glyph, kids: Vec<Item>) -> Item {
-    Item { label: label.into(), glyph, msgs: vec![], kids, on: true }
+fn ring_of(label: &str, glyph: Glyph, kids: Vec<Item>, default: usize) -> Item {
+    Item { label: label.into(), glyph, msgs: vec![], kids, default, on: true }
+}
+
+/// Warp-to distances: from the surface, wider round big things.
+fn warp_ranges(w: &World, t: Target) -> [f32; 5] {
+    if w.target_radius(t) > 2_000.0 {
+        [2_000.0, 5_000.0, 10_000.0, 25_000.0, 50_000.0]
+    } else {
+        [0.0, 1_000.0, 5_000.0, 10_000.0, 30_000.0]
+    }
 }
 
 /// Distances to offer for orbiting or keeping range: wider round big things.
@@ -81,9 +94,14 @@ fn target_items(w: &World, t: Target, on_map: bool) -> Vec<Item> {
     let dist = |r: f32| fmt_dist(r).to_uppercase();
     let mut v = vec![
         item("APPROACH", Glyph::Approach, vec![Msg::Approach(t)]),
-        ring_of("ORBIT", Glyph::Orbit, rs.iter().map(|&r| item(&dist(r), Glyph::Orbit, vec![Msg::Orbit(t, r)])).collect()),
-        ring_of("KEEP AT RANGE", Glyph::Range, rs.iter().map(|&r| item(&dist(r), Glyph::Range, vec![Msg::KeepRange(t, r)])).collect()),
+        ring_of("ORBIT", Glyph::Orbit, rs.iter().map(|&r| item(&dist(r), Glyph::Orbit, vec![Msg::Orbit(t, r)])).collect(), 1),
+        ring_of("KEEP AT RANGE", Glyph::Range, rs.iter().map(|&r| item(&dist(r), Glyph::Range, vec![Msg::KeepRange(t, r)])).collect(), 1),
     ];
+    let far = me.is_some_and(|m| w.target_system(t) == Some(m.system) && w.target_pos(t).is_some_and(|p| p.distance(m.body.pos) - w.target_radius(t) > WARP_MIN));
+    if far {
+        let label = |r: f32| if r == 0.0 { "AT 0".to_string() } else { dist(r) };
+        v.push(ring_of("WARP TO", Glyph::Warp, warp_ranges(w, t).iter().map(|&r| item(&label(r), Glyph::Warp, vec![Msg::WarpTo(t, r)])).collect(), 0));
+    }
     if fight {
         let (label, glyph) = if matches!(t, Target::Asteroid(_)) { ("MINE", Glyph::Mine) } else { ("ATTACK", Glyph::Attack) };
         v.push(item(label, glyph, vec![Msg::Engage(t)]));
@@ -113,7 +131,6 @@ pub fn items(w: &World, subject: Subject) -> (String, Vec<Item>) {
             vec![
                 item("FLY THIS WAY", Glyph::Fly, vec![Msg::FlyToward(dir)]),
                 item("ALL STOP", Glyph::Stop, vec![Msg::Stop]),
-                item(if w.view.cruise { "CRUISE OFF" } else { "CRUISE ON" }, Glyph::Cruise, vec![Msg::ToggleCruise]),
                 item(if w.view.shields { "SHIELDS DOWN" } else { "SHIELDS UP" }, Glyph::Shields, vec![Msg::ToggleShields]),
                 item("MAP", Glyph::Map, vec![Msg::ToggleMap]),
             ],
@@ -233,18 +250,31 @@ pub fn hover(w: &World, sc: &Screen, p: Vec2) -> Option<Msg> {
     }
 }
 
-/// A left-button release at `p`. `first` is the release that ends the hold
-/// which opened the menu: letting go where you pressed keeps it open.
-pub fn release(w: &World, sc: &Screen, p: Vec2, first: bool) -> Vec<Msg> {
+/// What a plain click (or a double-click) on the subject does.
+pub fn click(subject: Subject, double: bool) -> Vec<Msg> {
+    match (subject, double) {
+        (Subject::Target(t), false) => vec![Msg::SetTarget(t)],
+        (Subject::Target(t), true) => vec![Msg::Approach(t)],
+        (Subject::Map(sel), false) => vec![Msg::MapSelect(Some(sel))],
+        (Subject::Map(sel), true) => vec![Msg::MapSelect(Some(sel)), Msg::MapFocus],
+        (Subject::Space(_), _) => vec![],
+    }
+}
+
+/// A left-button release at `p`: pick the item under it (an item with a
+/// ring takes its default), click if it's where the press was (`double` if
+/// it's the second click in a row), close otherwise.
+pub fn release(w: &World, sc: &Screen, p: Vec2, double: bool) -> Vec<Msg> {
     let Some(r) = w.view.radial else { return vec![] };
     let (_, items) = items(w, r.subject);
-    let pick = |it: &Item| if it.on && !it.msgs.is_empty() { it.msgs.iter().cloned().chain([Msg::RadialClose]).collect() } else { vec![] };
+    let close = || vec![Msg::RadialClose];
+    let pick = |it: &Item| if it.on && !it.msgs.is_empty() { it.msgs.iter().cloned().chain([Msg::RadialClose]).collect() } else { close() };
     match hit(w, sc, &r, p) {
-        Hit::Centre if first => vec![],
-        Hit::Inner(i) if !items[i].kids.is_empty() => vec![Msg::RadialExpand(Some(i as u8))],
+        Hit::Centre => std::iter::once(Msg::RadialClose).chain(click(r.subject, double)).collect(),
+        Hit::Inner(i) if !items[i].kids.is_empty() => items[i].kids.get(items[i].default).map_or_else(close, pick),
         Hit::Inner(i) => pick(&items[i]),
         Hit::Outer(i, j) => pick(&items[i].kids[j]),
-        _ => vec![Msg::RadialClose],
+        _ => close(),
     }
 }
 
@@ -321,7 +351,7 @@ fn glyph(out: &mut Vec<Widget>, g: Glyph, c: Vec2, u: f32, col: Vec4) {
                 seg(a, b);
             }
         }
-        Glyph::Cruise => {
+        Glyph::Warp => {
             for x in [-0.5, 0.1] {
                 seg((x, -0.6), (x + 0.5, 0.0));
                 seg((x + 0.5, 0.0), (x, 0.6));
@@ -383,8 +413,10 @@ pub fn view(w: &World, sc: &Screen) -> Vec<Widget> {
     let (title, items) = items(w, r.subject);
     let n = items.len().max(1);
     let s = sc.s;
-    let k = unfold(r.age);
-    let g = geo(sc, r.age);
+    // A beat before showing, so a quick click doesn't flash a menu.
+    let age = (r.age - 0.07).max(0.0);
+    let k = unfold(age);
+    let g = geo(sc, age);
     let at = r.at;
     let fade = |c: Vec4| c.with_w(c.w * k);
     let hover = hit(w, sc, &r, sc.mouse);

@@ -4,7 +4,7 @@
 //! (in practice, when the window is resized).
 
 use super::{font, icons};
-use crate::ui::widgets::{Icon, GLYPH_H, GLYPH_W};
+use crate::ui::widgets::{Icon, GLYPH_H};
 use std::collections::{BTreeSet, HashMap};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -44,10 +44,10 @@ impl GlyphAtlas {
     }
 
     pub fn build(scales: BTreeSet<u32>) -> GlyphAtlas {
-        let letter = |c: char| (font::parse(font::path(c), font::LETTER_ORIGIN), GLYPH_W, GLYPH_H);
-        let shapes: Vec<(Key, (Vec<font::Prim>, f32, f32))> = font::GLYPHS
+        let letter = |c: char, adv: f32| (font::parse(font::path(c), font::LETTER_ORIGIN), adv + 0.5, GLYPH_H + font::DESCENT);
+        let shapes: Vec<(Key, (Vec<font::Prim>, f32, f32))> = font::FACE
             .iter()
-            .map(|&(c, _)| (Key::Char(c), letter(c)))
+            .map(|&(c, adv, _)| (Key::Char(c), letter(c, adv)))
             .chain(Icon::ALL.iter().map(|&i| (Key::Icon(i), (font::parse(icons::path(i), icons::ORIGIN), icons::SIZE, icons::SIZE))))
             .collect();
         let mut bitmaps = vec![];

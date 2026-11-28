@@ -51,7 +51,7 @@ fn dock(w: World) -> World {
     //   alt: paid repairs, making damage a money sink.
     // Station crews patch you up for free while you're aboard.
     w.with_ship(pid, |s| Ship { body: Body { vel: Vec3::ZERO, spin: Vec3::ZERO, ..s.body }, controls: Controls::default(), hull: s.stats().hull, flux: 0.0, overload: 0.0, venting: false, subsys: [1.0; 4], ..s })
-        .with_view(|v| View { mode: Mode::Docked { station: st.id, tab: Tab::Market }, autopilot: false, cruise: false, ..v })
+        .with_view(|v| View { mode: Mode::Docked { station: st.id, tab: Tab::Market }, autopilot: false, ..v })
         .with_player(|p| Player { home: st.id, ..p })
         .note(format!("Docked at {} ({}).", st.name, st.kind.name()), INFO)
         .pipe(|w| missions::on_dock(w, st.id))
@@ -133,7 +133,7 @@ fn plot(w: World, to: SysId) -> World {
             let name = w.sys(to).name.clone();
             let raiders = r.iter().map(|s| w.sys(*s).owner).find(|&o| o.is_pirate() && hostile_to_player(&w, o));
             let risky = raiders.is_some();
-            w.with_view(|v| View { route: r, autopilot: true, mode: if v.mode == Mode::Map { Mode::Flight } else { v.mode }, ..v })
+            w.with_view(|v| View { route: r, autopilot: true, heading: None, keep: None, engage: false, ..v })
                 .note(format!("Route to {} plotted: {} jump{}. Autopilot engaged.", name, n, if n == 1 { "" } else { "s" }), INFO)
                 .pipe_if(risky, |w| {
                     let who = raiders.map(|f| f.name()).unwrap_or_default();
@@ -165,10 +165,30 @@ fn approach(w: World, t: Target, fight: bool) -> World {
         halt: false,
         dock_on_arrival: false,
         route: vec![],
-        mode: if v.mode == Mode::Map { Mode::Flight } else { v.mode },
         ..v
     })
     .note(format!("Autopilot: {verb} {name}."), INFO)
+}
+
+// DECISION warp-to [deliberate]: Warp-to lands on the near side of the target at the chosen range from its surface (stations never closer than their own radius plus 200 m), and leaves the autopilot off: you arrive and decide.
+//   why: EVE's warp-to-within; landing on the near side keeps the path clear of the thing itself.
+fn warp_to(w: World, t: Target, range: f32) -> World {
+    let Some(me) = w.player_ship().cloned() else { return w };
+    let (Some(sys), Some(tp)) = (w.target_system(t), w.target_pos(t)) else { return w };
+    if sys != me.system {
+        return w.note("Warp: that's in another system. Plot a route on the map.", WARN);
+    }
+    let r = w.target_radius(t) + if matches!(t, Target::Station(_)) { range.max(200.0) } else { range };
+    let to = tp + (me.body.pos - tp).normalize_or(Vec3::Z) * r;
+    match crate::sim::flight::start_warp(&w, me.id, to) {
+        Ok(s) => {
+            let name = w.target_name(t);
+            World { ships: crate::fp::MapExt::update(w.ships.clone(), me.id, s), ..w }
+                .with_view(|v| View { target: Some(t), autopilot: false, heading: None, engage: false, keep: None, halt: false, dock_on_arrival: false, route: vec![], ..v })
+                .note(format!("Aligning to warp: {name}."), INFO)
+        }
+        Err(e) => w.note(e, WARN),
+    }
 }
 
 /// Orbit the target, or hold a range off it.
@@ -190,7 +210,6 @@ fn keep_on(w: World, t: Target, k: Keep) -> World {
         halt: false,
         dock_on_arrival: false,
         route: vec![],
-        mode: if v.mode == Mode::Map { Mode::Flight } else { v.mode },
         ..v
     })
     .note(format!("Autopilot: {what}."), INFO)
@@ -238,7 +257,7 @@ fn trade(w: World, item: Commodity, qty: i64) -> World {
 pub fn update(w: World, msg: Msg) -> World {
     match msg {
         Msg::Dock => match w.view.mode {
-            Mode::Flight => dock(w),
+            Mode::Flight | Mode::Map => dock(w),
             _ => w,
         },
         Msg::Undock => undock(w),
@@ -264,10 +283,6 @@ pub fn update(w: World, msg: Msg) -> World {
             None => w,
         },
         Msg::StripModule(i) => shipyard::strip_module(w, i as usize),
-        Msg::ToggleCruise => {
-            let on = !w.view.cruise;
-            w.with_view(|v| View { cruise: on, ..v }).note(if on { "Cruise drive engaged." } else { "Cruise drive off." }, INFO)
-        }
         Msg::ToggleAutopilot => {
             let on = !w.view.autopilot && (w.view.target.is_some() || !w.view.route.is_empty());
             let w = w.with_view(|v| View { autopilot: on, heading: None, engage: false, keep: None, halt: false, ..v });
@@ -365,11 +380,20 @@ pub fn update(w: World, msg: Msg) -> World {
         }
         Msg::Stop => {
             let pid = w.player.ship;
-            w.with_view(|v| View { autopilot: false, heading: None, engage: false, keep: None, dock_on_arrival: false, halt: true, cruise: false, route: vec![], radial: None, ..v })
-                .with_ship(pid, |s| Ship { controls: Controls { shield: s.controls.shield, brake: true, ..Controls::default() }, ..s })
+            w.with_view(|v| View { autopilot: false, heading: None, engage: false, keep: None, dock_on_arrival: false, halt: true, route: vec![], radial: None, ..v })
+                .with_ship(pid, |s| Ship { controls: Controls { shield: s.controls.shield, brake: true, ..Controls::default() }, warp: s.warp.filter(|wp| wp.stage != WarpStage::Align), ..s })
                 .note("All stop.", INFO)
         }
         Msg::Orbit(t, r) => keep_on(w, t, Keep::Orbit(r)),
+        Msg::WarpTo(t, r) => warp_to(w, t, r),
+        Msg::Activate(n) => {
+            let Some(me) = w.player_ship() else { return w };
+            match crate::sim::modules::hotbar(me).get(n as usize) {
+                Some(&a) => crate::sim::modules::activate(w.clone(), me.id, a, w.view.target),
+                None => w,
+            }
+        }
+        Msg::OverviewTab(i) => w.with_view(|v| View { overview: i, ..v }),
         Msg::KeepRange(t, r) => keep_on(w, t, Keep::Range(r)),
         Msg::DockAt(t) => match t {
             Target::Station(id) if nearest_station(&w).is_some_and(|s| s.id == id) => update(w, Msg::Dock),
@@ -397,7 +421,7 @@ pub fn update(w: World, msg: Msg) -> World {
             let o = v.cam.orbit;
             View { cam: Camera { orbit: glam::Vec2::new(o.x - d.x * 0.005, (o.y - d.y * 0.005).clamp(-1.45, 1.45)), ..v.cam }, ..v }
         }),
-        Msg::MapScope(_) | Msg::MapSelect(_) | Msg::MapShow(_) | Msg::MapFocus | Msg::MapHome | Msg::MapOrbit(_) | Msg::MapPan(_) | Msg::MapZoom(_) => super::map::update(w, msg),
+        Msg::MapScope(_) | Msg::MapSelect(_) | Msg::MapShow(_) | Msg::MapFocus | Msg::MapHome | Msg::MapOrbit(_) | Msg::MapPan(_) | Msg::MapLift(_) | Msg::MapZoom(_) => super::map::update(w, msg),
         Msg::UiScale(d) => w.with_view(|v| View { ui_scale: (v.ui_scale + d).clamp(-3, 4), ..v }),
     }
 }

@@ -95,7 +95,7 @@ fn the_map_opens_switches_scope_and_plots_routes() {
     let w = update(w, Msg::MapShow(to));
     assert_eq!((w.view.map.scope, w.view.map.sys), (MapScope::System, to));
     let w = update(w, Msg::PlotRoute(to));
-    assert_eq!(w.view.mode, Mode::Flight);
+    assert_eq!(w.view.mode, Mode::Map, "plotting a route leaves the map open");
     assert!(w.view.autopilot && !w.view.route.is_empty());
 }
 
@@ -106,7 +106,7 @@ fn approaching_something_in_another_system_routes_there() {
     let st = w.stations.values().find(|s| s.system != here && w.galaxy.hops(here, s.system) == 1).unwrap().clone();
     let w = update(w, Msg::ToggleMap);
     let w = update(w, Msg::Approach(Target::Station(st.id)));
-    assert_eq!(w.view.mode, Mode::Flight);
+    assert_eq!(w.view.mode, Mode::Map, "orders from the map leave it open");
     let w = (0..30).fold(w, |w, _| if w.here() == st.system { w } else { tick(w, 10.0) });
     assert_eq!(w.here(), st.system, "autopilot never jumped to the station's system");
 }
@@ -210,8 +210,12 @@ fn a_radial_menu_opens_unfolds_and_orders() {
     let n = items.len() as f32;
     let dir = |a: f32| Vec2::new(a.cos(), a.sin());
     let a = -std::f32::consts::FRAC_PI_2 + orbit as f32 * std::f32::consts::TAU / n;
-    // Letting go where you pressed keeps it open.
-    assert!(radial::release(&w, &sc, at, true).is_empty());
+    // Letting go where you pressed is a click: it selects; twice, it flies there.
+    assert_eq!(radial::release(&w, &sc, at, false), vec![Msg::RadialClose, Msg::SetTarget(t)]);
+    assert_eq!(radial::release(&w, &sc, at, true), vec![Msg::RadialClose, Msg::Approach(t)]);
+    // Letting go on ORBIT itself takes its default range.
+    let on_orbit = at + dir(a) * 30.0 * sc.s;
+    assert!(matches!(radial::release(&w, &sc, on_orbit, false).first(), Some(Msg::Orbit(x, _)) if *x == t));
     // Hovering ORBIT unfolds its ring of ranges.
     let inner = at + dir(a) * 30.0 * sc.s;
     let m = radial::hover(&w, &sc, inner).expect("hover expands");
@@ -266,4 +270,93 @@ fn the_map_follows_a_focused_ship() {
     let w = (0..120).fold(w, |w, _| driftlight::ui::map::animate(step::step(w, 1.0 / 60.0), 1.0 / 60.0));
     let gap = w.view.map.shown.focus.distance(w.ships[&id].body.pos);
     assert!(gap < 5.0, "the view lagged {gap:.1} m behind the ship");
+}
+
+#[test]
+fn pulling_back_brakes_and_never_reverses() {
+    let w = peace(update(gen::new_world(54), Msg::Undock));
+    let w = at_rest(w.clone(), open_space(&w));
+    let pid = w.player.ship;
+    let w = w.with_ship(pid, |s| Ship { controls: Controls { thrust: Vec3::Z, ..Controls::default() }, ..s });
+    let w = (0..120).fold(w, |w, _| step::step(w, 1.0 / 60.0));
+    assert!(me(&w).body.vel.length() < 0.5, "reverse thrust moved the ship: {:?}", me(&w).body.vel);
+    // Drifting tail-first bleeds away too.
+    let w = w.with_ship(pid, |s| Ship { body: Body { vel: Vec3::Z * 50.0, ..s.body }, controls: Controls::default(), ..s });
+    let w = (0..240).fold(w, |w, _| step::step(w, 1.0 / 60.0));
+    assert!(me(&w).body.vel.length() < 1.0, "still drifting backwards: {:?}", me(&w).body.vel);
+}
+
+#[test]
+fn warp_to_aligns_crosses_and_lands_at_range() {
+    let w = peace(update(gen::new_world(55), Msg::Undock));
+    let sys = w.here();
+    let t = Target::Planet(sys, 0);
+    let w = update(w, Msg::WarpTo(t, 10_000.0));
+    assert!(me(&w).warp.is_some(), "no warp started");
+    let start = w.time;
+    let w = (0..120).fold(w, |w, _| if me(&w).warp.is_some() { tick(w, 0.5) } else { w });
+    assert!(me(&w).warp.is_none(), "still in warp after a minute");
+    assert!(w.time - start < 45.0, "the warp took {:.0} s", w.time - start);
+    let pl = w.planet(sys, 0).unwrap();
+    let d = pl.pos(w.time).distance(me(&w).body.pos) - pl.radius;
+    assert!((6_000.0..14_000.0).contains(&d), "landed {d:.0} m off the surface, wanted 10 km");
+}
+
+#[test]
+fn far_approaches_warp_on_their_own() {
+    let w = peace(update(gen::new_world(56), Msg::Undock));
+    let sys = w.here();
+    let t = Target::Planet(sys, 1);
+    let w = update(w, Msg::Approach(t));
+    let w = tick(w, 1.0);
+    assert!(me(&w).warp.is_some(), "the autopilot should warp a long leg");
+}
+
+#[test]
+fn hotbar_afterburner_and_web() {
+    use driftlight::sim::modules;
+    let w = peace(update(gen::new_world(57), Msg::Undock));
+    let w = at_rest(w.clone(), open_space(&w));
+    let pid = w.player.ship;
+    let bar = modules::hotbar(me(&w));
+    let burner = bar.iter().position(|&a| modules::module_of(me(&w), a) == Some(ModuleKind::Afterburner)).expect("the starter has an afterburner");
+    let top = me(&w).stats().speed;
+    let fly = |w: World| w.with_ship(pid, |s| Ship { controls: Controls { thrust: Vec3::NEG_Z, ..Controls::default() }, ..s });
+    let w = update(w, Msg::Activate(burner as u8));
+    assert!(modules::is_on(me(&w), bar[burner]));
+    let w = (0..600).fold(w, |w, _| step::step(fly(w), 1.0 / 60.0));
+    assert!(me(&w).body.vel.length() > top * 1.6, "afterburner: {:.0} vs top {top:.0}", me(&w).body.vel.length());
+    let w = update(w, Msg::Activate(burner as u8));
+    assert!(!modules::is_on(me(&w), bar[burner]));
+    // A web on the player (from a ship riding alongside) halves its top speed.
+    let other = w.ships.values().find(|s| !s.is_player() && s.system == w.here()).unwrap().id;
+    let w = w.with_ship(other, |s| Ship { modules: vec![ModuleKind::StasisWebifier], active: vec![(Ability::Module(0), Some(Target::Ship(pid)))], brain: Brain::Player, ..s });
+    let alongside = |w: World| {
+        let p = me(&w).body.pos + Vec3::X * 800.0;
+        w.with_ship(other, |s| Ship { body: Body { pos: p, vel: Vec3::ZERO, ..s.body }, flux: 0.0, ..s })
+    };
+    let w = (0..600).fold(w, |w, _| step::step(fly(alongside(w)), 1.0 / 60.0));
+    assert!(me(&w).webbed < 1.0, "the web never took");
+    let v = me(&w).body.vel.length();
+    assert!(v < top * 0.6, "webbed ship still makes {v:.0} of {top:.0}");
+}
+
+#[test]
+fn hotbar_guns_fire_at_a_locked_target() {
+    use driftlight::sim::modules;
+    let w = peace(update(gen::new_world(58), Msg::Undock));
+    let here = open_space(&w);
+    let w = at_rest(w, here);
+    let other = w.ships.values().find(|s| !s.is_player() && s.system == w.here()).unwrap().id;
+    // Parked 600 m ahead and 20 degrees off the nose: guns track it.
+    let at = here + Quat::from_rotation_y(0.35) * Vec3::NEG_Z * 600.0;
+    let w = w.with_ship(other, |s| Ship { body: Body { pos: at, rot: Quat::IDENTITY, vel: Vec3::ZERO, spin: Vec3::ZERO }, brain: Brain::Player, ..s });
+    let w = update(w, Msg::SetTarget(Target::Ship(other)));
+    let guns = modules::hotbar(me(&w)).iter().position(|&a| a == Ability::Guns).unwrap();
+    let w = update(w, Msg::Activate(guns as u8));
+    assert!(modules::is_on(me(&w), Ability::Guns));
+    let before = w.ships[&other].hull + w.ships[&other].flux;
+    let w = tick(w, 3.0);
+    let o = &w.ships[&other];
+    assert!(o.hull + o.flux != before, "the locked target took no fire");
 }

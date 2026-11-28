@@ -16,7 +16,6 @@ pub enum Msg {
     Strip(u8),
     FitModule(ModuleKind),
     StripModule(u8),
-    ToggleCruise,
     ToggleAutopilot,
     /// Direct control: the right button is held on space (true) or let go.
     Direct(bool),
@@ -59,6 +58,12 @@ pub enum Msg {
     Orbit(Target, f32),
     /// Autopilot: hold this range off the target.
     KeepRange(Target, f32),
+    /// Warp to within this range of the target's surface.
+    WarpTo(Target, f32),
+    /// Press hotbar slot `n` (0-based) with the current target.
+    Activate(u8),
+    /// Show this overview tab.
+    OverviewTab(u8),
     /// Fly to a station and dock there.
     DockAt(Target),
     /// Swing the command camera round to look at it.
@@ -87,6 +92,8 @@ pub enum Msg {
     /// Map camera: rotate (pixels), pan (pixels), zoom (wheel notches).
     MapOrbit(glam::Vec2),
     MapPan(glam::Vec2),
+    /// Map camera: raise or lower the focus off the plane (pixels; up is up).
+    MapLift(f32),
     MapZoom(f32),
     UiScale(i8),
 }

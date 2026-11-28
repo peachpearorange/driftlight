@@ -3,7 +3,7 @@
 use crate::geom::noise::fbm3;
 use crate::geom::Shape;
 use crate::gfx::materials::Mat::{self, *};
-use crate::gfx::model::{glow, part, GlowKind::*, Model, Part};
+use crate::gfx::model::{glow, mesh_part, part, GlowKind::*, Mesh, Model, Part};
 use crate::rng::Gen;
 use crate::sim::data::{Commodity, FacilityKind, FactionId, StationKind};
 use crate::sim::world::CacheKind;
@@ -123,9 +123,10 @@ pub fn facility(kind: FacilityKind) -> Model {
     .glow(glow(Blink, vec3(0.0, 8.0, 0.0), Vec3::new(0.4, 1.0, 0.6), 2.5))
 }
 
-// DECISION asteroid-shapes [inferred]: Asteroids are one to three noise-displaced lumps fused together, in rock, ore rock, ice or crystal by what they hold.
-//   why: you can tell what a rock holds by looking at it.
-/// Unit-radius asteroid; one to three lumpy hulls fused together.
+// DECISION asteroid-shapes [deliberate]: Asteroids are real meshes, not hulls: a sphere subdivided to 5,120 triangles, pushed out into one to three fused lumps, with ridged noise for rubbly relief, 6 to 13 craters (bowls with raised rims) and fine grit, then stretched. Hollows bake darker occlusion. Rock, ore rock, ice or crystal by what they hold.
+//   why: the player found the rocks ugly up close; convex hulls of noisy points had no craters or hollows, only big flat facets.
+//   alt: noise-displaced convex hulls (the previous rocks).
+/// Unit-radius asteroid.
 pub fn asteroid(variant: u8, ore: Commodity) -> Model {
     let mut g = Gen::seeded(variant as u64 * 7 + 1);
     let mat = match ore {
@@ -135,17 +136,91 @@ pub fn asteroid(variant: u8, ore: Commodity) -> Model {
         _ => Rock,
     };
     let seed = variant as u64;
-    let lumps = 1 + (variant % 3) as usize;
-    let parts: Vec<Part> = (0..lumps)
-        .map(|i| {
-            let r = if i == 0 { 1.0 } else { g.range(0.4, 0.7) };
-            let off = if i == 0 { Vec3::ZERO } else { g.unit_vec3() * 0.6 };
-            let stretch = vec3(g.range(0.8, 1.3), g.range(0.6, 1.0), g.range(0.8, 1.3));
-            let shape = Shape::sphere(160, r).displace(|n| (fbm3(n * 2.0, 4, seed + i as u64) - 0.5) * 0.7 + (fbm3(n * 6.0, 2, seed + 50) - 0.5) * 0.12);
-            part(shape.jitter(&mut g, 0.02 * r).scale(stretch).at(off), mat).uv(14.0).soft()
+    let (verts, tris) = icosphere(4);
+    // Extra lumps fused on, as bulges toward their directions.
+    let lumps: Vec<(Vec3, f32)> = (0..(variant % 3) as usize).map(|_| (g.unit_vec3(), g.range(0.25, 0.45))).collect();
+    let craters: Vec<(Vec3, f32, f32)> = (0..6 + (variant as usize * 5) % 8)
+        .map(|_| {
+            let a = g.range(0.12, 0.5);
+            (g.unit_vec3(), a, a * g.range(0.18, 0.32))
         })
         .collect();
-    Model::new().with_all(parts)
+    let stretch = vec3(g.range(0.85, 1.25), g.range(0.6, 0.95), g.range(0.85, 1.25));
+    // Height at a direction, and how hollow it is there.
+    let height = |n: Vec3| -> (f32, f32) {
+        let base = (fbm3(n * 1.3, 3, seed) - 0.5) * 0.45;
+        let bulge: f32 = lumps.iter().map(|&(d, w)| w * n.dot(d).max(0.0).powi(4)).sum();
+        let ridged = {
+            let r = 1.0 - (fbm3(n * 3.2, 3, seed + 7) * 2.0 - 1.0).abs();
+            r * r * 0.09
+        };
+        let grit = (fbm3(n * 11.0, 2, seed + 13) - 0.5) * 0.035;
+        let mut crater = 0.0;
+        let mut hollow = 0.0f32;
+        for &(c, a, depth) in &craters {
+            let t = n.dot(c).clamp(-1.0, 1.0).acos() / a;
+            if t < 1.0 {
+                crater += depth * (t * t - 1.0);
+                hollow = hollow.max(1.0 - t * t);
+            }
+            let rim = 1.0 - ((t - 1.05) / 0.3).powi(2);
+            if rim > 0.0 {
+                crater += depth * 0.35 * rim;
+            }
+        }
+        (1.0 + base + bulge + ridged + grit + crater, hollow)
+    };
+    let shaped: Vec<(Vec3, f32)> = verts.iter().map(|&n| {
+        let (h, hollow) = height(n);
+        (n * h * stretch, hollow)
+    }).collect();
+    let r = shaped.iter().map(|(p, _)| p.length()).fold(0.0f32, f32::max);
+    let pos: Vec<Vec3> = shaped.iter().map(|(p, _)| *p / r).collect();
+    // Smooth normals, area-weighted.
+    let mut normals = vec![Vec3::ZERO; pos.len()];
+    for t in &tris {
+        let [a, b, c] = t.map(|i| pos[i as usize]);
+        let n = (b - a).cross(c - a);
+        for &i in t {
+            normals[i as usize] += n;
+        }
+    }
+    let normals: Vec<Vec3> = normals.into_iter().map(|n| n.normalize_or_zero()).collect();
+    // Hollows: crater floors and anything sunk below its neighbours.
+    let mean = pos.iter().map(|p| p.length()).sum::<f32>() / pos.len() as f32;
+    let ao: Vec<f32> = shaped.iter().zip(&pos).map(|((_, hollow), p)| {
+        let low = ((mean - p.length()) / 0.15).clamp(0.0, 1.0);
+        (1.0 - 0.35 * hollow - 0.3 * low).clamp(0.35, 1.0)
+    }).collect();
+    let mesh = Mesh { verts: pos, normals, tris, ao };
+    // Fine texture: its painted pits and veins read as grain under the
+    // mesh's own craters.
+    Model::new().with(mesh_part(mesh, mat).uv(42.0))
+}
+
+/// A unit icosphere subdivided `level` times: (vertices, triangles).
+fn icosphere(level: u32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    let t = (1.0 + 5f32.sqrt()) / 2.0;
+    let mut v: Vec<Vec3> = [(-1.0, t, 0.0), (1.0, t, 0.0), (-1.0, -t, 0.0), (1.0, -t, 0.0), (0.0, -1.0, t), (0.0, 1.0, t), (0.0, -1.0, -t), (0.0, 1.0, -t), (t, 0.0, -1.0), (t, 0.0, 1.0), (-t, 0.0, -1.0), (-t, 0.0, 1.0)]
+        .iter()
+        .map(|&(x, y, z)| vec3(x, y, z).normalize())
+        .collect();
+    let mut f: Vec<[u32; 3]> = vec![
+        [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+        [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+    ];
+    for _ in 0..level {
+        let mut mid: std::collections::HashMap<(u32, u32), u32> = std::collections::HashMap::new();
+        let mut split = |a: u32, b: u32, v: &mut Vec<Vec3>| *mid.entry((a.min(b), a.max(b))).or_insert_with(|| {
+            v.push(((v[a as usize] + v[b as usize]) * 0.5).normalize());
+            v.len() as u32 - 1
+        });
+        f = f.iter().flat_map(|&[a, b, c]| {
+            let (ab, bc, ca) = (split(a, b, &mut v), split(b, c, &mut v), split(c, a, &mut v));
+            [[a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]]
+        }).collect();
+    }
+    (v, f)
 }
 
 // DECISION debris-scenery [deliberate]: Asteroid fields are filled out with clusters of 44 small rocks baked into one model each; they're scenery only and can't be mined.

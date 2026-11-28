@@ -4,7 +4,7 @@
 //! `ui::frame(world, input, msgs, steps, dt)`. Everything else is pure.
 
 use driftlight::render::Renderer;
-use driftlight::sim::world::{Mode, Subject};
+use driftlight::sim::world::{Mode, Radial, Subject, View};
 use driftlight::sim::{gen, World};
 use driftlight::ui::{self, camera::camera, input::Input, msg::Msg, radial, view::view, widgets};
 use glam::Vec2;
@@ -35,6 +35,9 @@ struct App {
     radial_press: bool,
     /// Messages from the event handlers, for the next frame.
     pending: Vec<Msg>,
+    /// The last click on a thing, and when: a second one soon after is a
+    /// double-click.
+    last_tap: Option<(Subject, f64)>,
     widgets: Vec<widgets::Widget>,
     cursor: CursorIcon,
     last: f64,
@@ -63,6 +66,7 @@ impl App {
             radial_hold: false,
             radial_press: false,
             pending: vec![],
+            last_tap: None,
             widgets: vec![],
             cursor: CursorIcon::Default,
             last: date::now(),
@@ -97,20 +101,34 @@ impl App {
         }
     }
 
-    /// What holding the left button at `p` would open a menu on, and how
-    /// long it must be held: things quickly, open space (in flight) only
-    /// after a longer, deliberate hold, so a pause before a drag doesn't.
+    /// The thing under `p` that pressing on opens a menu for, at once.
+    fn press_subject(&self, p: Vec2) -> Option<Subject> {
+        if widgets::hit(&self.widgets, p).is_some() {
+            return None;
+        }
+        widgets::hot(&self.widgets, p).and_then(radial::subject_of)
+    }
+
+    /// Open space (in flight) opens its menu only after a longer,
+    /// deliberate hold, so a pause before a drag doesn't.
     fn hold_subject(&self, p: Vec2) -> Option<(Subject, f64)> {
         let w = self.world.as_ref()?;
-        if let Some(subject) = widgets::hot(&self.widgets, p).and_then(radial::subject_of) {
-            return Some((subject, radial::HOLD));
-        }
         if w.view.mode != Mode::Flight || w.view.showroom.is_some() || widgets::over_any(&self.widgets, p) {
             return None;
         }
         let sc = self.screen();
         let cam = camera(w, sc.w / sc.h);
         Some((Subject::Space(cam.ray(p, sc.size())), radial::HOLD * 2.0))
+    }
+}
+
+impl App {
+    /// Where to centre a menu opened at `p`: kept far enough in that the
+    /// whole ring and its labels are on screen.
+    fn menu_at(&self, p: Vec2) -> Vec2 {
+        let sc = self.screen();
+        let m = Vec2::new(110.0, 95.0) * sc.s;
+        p.clamp(m, (sc.size() - m).max(m))
     }
 }
 
@@ -141,10 +159,7 @@ impl EventHandler for App {
                 self.hold = None;
             } else if let Some((subject, wait)) = self.hold_subject(p) {
                 if now - t0 >= wait {
-                    // Keep the whole ring (and its labels) on screen.
-                    let m = Vec2::new(110.0, 95.0) * sc.s;
-                    let at = p.clamp(m, (sc.size() - m).max(m));
-                    self.pending.push(Msg::RadialOpen(at, subject));
+                    self.pending.push(Msg::RadialOpen(self.menu_at(p), subject));
                     self.radial_hold = true;
                     self.hold = None;
                 }
@@ -201,6 +216,13 @@ impl EventHandler for App {
         match b {
             // An open radial menu has the left button to itself.
             MouseButton::Left if menu => self.radial_press = true,
+            // Pressing on a thing opens its menu straight away.
+            MouseButton::Left if !self.input.buttons[1] && self.press_subject(p).is_some() => {
+                let subject = self.press_subject(p).expect("subject");
+                self.pending.push(Msg::RadialOpen(self.menu_at(p), subject));
+                self.radial_hold = true;
+                self.hold = None;
+            }
             MouseButton::Left => {
                 self.clicks.push(p);
                 self.input.buttons[0] = !over_ui;
@@ -231,11 +253,35 @@ impl EventHandler for App {
         if b == MouseButton::Left {
             self.hold = None;
             if self.radial_hold || self.radial_press {
-                let first = self.radial_hold;
                 (self.radial_hold, self.radial_press) = (false, false);
+                // The menu may only be queued (opened this frame): read it
+                // from the queue if so.
+                let queued = self.pending.iter().rev().find_map(|m| match m {
+                    Msg::RadialOpen(at, subject) => Some(Radial { at: *at, subject: *subject, age: 0.0, expanded: None }),
+                    _ => None,
+                });
                 if let Some(w) = self.world.as_ref() {
+                    let open = queued.or(w.view.radial);
                     let sc = widgets::Screen { mouse: p, ..self.screen() };
-                    self.pending.extend(radial::release(w, &sc, p, first));
+                    let now = date::now();
+                    let msgs = match open {
+                        Some(r) => {
+                            let w2 = World { view: View { radial: Some(r), ..w.view.clone() }, ..w.clone() };
+                            // Barely moving since the press is a click, wherever
+                            // the menu ended up (it's kept clear of the edges).
+                            let still = self.press.is_some_and(|(_, moved)| moved <= DRAG_PX);
+                            let centre = still || radial::hit(&w2, &sc, &r, p) == radial::Hit::Centre;
+                            let double = centre && self.last_tap.is_some_and(|(s, t)| s == r.subject && now - t < radial::DOUBLE);
+                            self.last_tap = if centre && !double { Some((r.subject, now)) } else { None };
+                            if centre {
+                                std::iter::once(Msg::RadialClose).chain(radial::click(r.subject, double)).collect()
+                            } else {
+                                radial::release(&w2, &sc, p, false)
+                            }
+                        }
+                        None => vec![],
+                    };
+                    self.pending.extend(msgs);
                 }
             } else if !self.input.dragging {
                 self.releases.push(p);

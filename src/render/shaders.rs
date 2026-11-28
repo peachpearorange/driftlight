@@ -678,13 +678,6 @@ varying vec2 v_uv;
 varying vec4 v_color;
 void main() {
     float r = length(v_uv);
-    if (v_color.a > 1.5) {
-        // Shield bubble: a bright rim with a faint fill.
-        float inside = 1.0 - smoothstep(0.98, 1.0, r);
-        float rim = smoothstep(0.72, 0.98, r) * inside;
-        gl_FragColor = vec4(v_color.rgb * (rim * rim * 0.5 + inside * 0.025), 1.0);
-        return;
-    }
     float a = max(1.0 - r, 0.0);
     a = a * a * (0.6 + 0.4 * a);
     float core = smoothstep(0.22, 0.05, r) * 1.2;

@@ -492,8 +492,11 @@ fn rock(p: Vec2, base: Vec3, seed: u64) -> Texel {
     let bowl = 1.0 - ramp(crater, 0.0, 0.42);
     let rim = ramp(crater, 0.38, 0.5) * (1.0 - ramp(crater, 0.5, 0.68));
     let grit = dither(p, seed + 2) * 0.08;
-    let shade = (0.62 + 0.55 * n + 0.25 * rim - 0.35 * bowl + grit).max(0.2);
+    // Faint pits: the rock meshes carry the real craters, and strong painted
+    // ones tile into a regular pattern.
+    let m = fbm(p, 9, 3, seed + 3);
+    let shade = (0.6 + 0.5 * n + 0.18 * (m - 0.5) + 0.1 * rim - 0.14 * bowl + grit).max(0.2);
     Texel::dielectric(base * shade, 0.9 - 0.1 * rim)
-        .with_height((0.5 + 0.35 * n + 0.3 * rim - 0.45 * bowl).clamp(0.0, 1.0))
-        .with_ao(1.0 - 0.35 * bowl)
+        .with_height((0.5 + 0.35 * n + 0.2 * (m - 0.5) + 0.12 * rim - 0.18 * bowl).clamp(0.0, 1.0))
+        .with_ao(1.0 - 0.15 * bowl)
 }
