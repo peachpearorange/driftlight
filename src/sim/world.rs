@@ -1,14 +1,15 @@
-//! The world: one immutable value.
+//! The world: one value, passed by ownership.
 //!
-//! Collections are persistent (`im`), so "copying" a world is O(1) and every
-//! system can take a `World` by value and return the next one, sharing all
-//! untouched structure. Static, never-changing data (the galaxy layout) lives
-//! behind an `Rc`.
+//! Every system takes a `World` by value and returns the next one. Owning it,
+//! a system may change it in place; nothing else can see it meanwhile. The
+//! collections are plain std ones (`BTreeMap` for deterministic order), and
+//! `fp` adds consuming edits (`update`, `without`, `upsert`) so changes chain.
+//! Static, never-changing data (the galaxy layout) lives behind an `Rc`.
 
 use super::data::*;
 use crate::rng::Rng;
 use glam::{Quat, Vec2, Vec3};
-use im::{OrdMap, OrdSet, Vector};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 pub type Id = u32;
@@ -64,10 +65,13 @@ pub struct Controls {
     pub aim: Vec3,
 }
 
+// DECISION gimbal-8-degrees [deliberate]: Gun mounts and the mining beam swivel up to 0.14 rad (8 degrees) off the nose toward `Controls::aim`. Only the player sets an aim, from the cursor in pilot mode.
+//   why: the hit lands where the cursor is rather than where the lagging nose is; 8 degrees is enough for that without making turning pointless.
+//   alt: gimbal NPC guns too (would change the combat balance).
 /// How far (radians) gun mounts swivel off the nose toward `Controls::aim`.
 pub const GIMBAL: f32 = 0.14;
 
-pub type Cargo = OrdMap<Commodity, u32>;
+pub type Cargo = BTreeMap<Commodity, u32>;
 
 pub fn cargo_total(c: &Cargo) -> u32 {
     c.values().sum()
@@ -87,6 +91,8 @@ pub enum MineStage {
     Sell { at: Id },
 }
 
+// DECISION brains-are-data [deliberate]: An NPC's whole mind is a plain value stored in its ship: trader, miner, patrol, pirate, escort, guard, assault flagship or raider, each with its current stage.
+//   why: AI state can be inspected, saved and tested like anything else.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Brain {
     Player,
@@ -121,9 +127,9 @@ pub struct Ship {
     pub overload: f32,
     /// Dumping flux fast, defenceless.
     pub venting: bool,
-    pub mounts: Vector<Mount>,
+    pub mounts: Vec<Mount>,
     /// Utility modules in the mid and low slots.
-    pub modules: Vector<ModuleKind>,
+    pub modules: Vec<ModuleKind>,
     /// Working numbers of this hull with this fit (see `Ship::refit`).
     pub fit: ShipStats,
     pub cargo: Cargo,
@@ -171,6 +177,8 @@ impl Subsystem {
             Subsystem::Reactor => "REACTOR",
         }
     }
+    // DECISION subsystem-exposure [inferred]: In TACS, engines are the easiest subsystem to hit after shields, weapons are harder, and the reactor hardest, at half the base chance.
+    //   why: the reactor is the high-value shot (1.5x damage taken), so it should be the hard one.
     /// How hard it is to hit (multiplies the base chance).
     pub fn exposure(self) -> f32 {
         match self {
@@ -182,6 +190,7 @@ impl Subsystem {
     }
 }
 
+// DECISION legendary-effect-pool [inferred]: Six legendary effects: Twinned, Vampiric, Explosive, Overcharged (+35% damage, +30% flux), Rapid (30% faster) and Lucky.
 /// What makes a legendary weapon legendary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LegendFx {
@@ -230,6 +239,8 @@ pub struct Legend {
     pub mutated: bool,
 }
 
+// DECISION weapon-tunes [inferred]: Each weapon takes one workshop tune: long barrel (+40% range), capacitor (+20% damage), coolant (-35% flux), loader (-25% cycle) or gyro (no spread, +10% damage), each built from salvaged components.
+//   why: one tune per gun keeps choices meaningful and stats readable.
 /// Workshop modifications, one per weapon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Tune {
@@ -277,6 +288,8 @@ impl Tune {
     }
 }
 
+// DECISION components-weightless [inferred]: Salvaged components are kept in the workshop's lockers and weigh nothing; they never compete with cargo for hold space.
+//   why: salvage shouldn't punish traders, and component counts are small.
 /// Salvaged components: what wrecks, caches and junk break down into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Scrap {
@@ -302,7 +315,7 @@ impl Scrap {
     }
 }
 
-pub type Parts = OrdMap<Scrap, u32>;
+pub type Parts = BTreeMap<Scrap, u32>;
 
 /// An item in the player's stash.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -369,7 +382,7 @@ impl Mount {
     }
 }
 
-pub fn mounts(kinds: impl IntoIterator<Item = WeaponKind>) -> Vector<Mount> {
+pub fn mounts(kinds: impl IntoIterator<Item = WeaponKind>) -> Vec<Mount> {
     kinds.into_iter().map(Mount::new).collect()
 }
 
@@ -416,9 +429,10 @@ pub struct Station {
     pub system: SysId,
     pub pos: Vec3,
     pub rot: Quat,
-    pub stock: OrdMap<Commodity, f32>,
+    pub stock: BTreeMap<Commodity, f32>,
 }
 
+// DECISION interaction-ranges [default]: You can dock within 420 m of a station and jump within 260 m of a gate.
 pub const STATION_RADIUS: f32 = 110.0;
 pub const DOCK_RANGE: f32 = 420.0;
 pub const GATE_RANGE: f32 = 260.0;
@@ -477,6 +491,7 @@ pub struct Facility {
     pub sold_total: i64,
     /// 0..1; a wrecked facility produces nothing until repaired.
     pub health: f32,
+    // DECISION facility-defence [inferred]: A facility can be fortified with up to three point-defence turrets.
     /// Point-defence turrets built (0..=3).
     pub defense: u8,
 }
@@ -485,6 +500,8 @@ pub const FACILITY_HP: f32 = 400.0;
 
 // ---- exploration ---------------------------------------------------------------
 
+// DECISION site-kinds [deliberate]: Four kinds of site: pirate hideouts and battle wreckage are anomalies anyone can see; pirate bases and ancient ruins are signatures that must be scanned down. Bases have three deadspace pockets, ruins one.
+//   why: an EVE-style exploration loop: see some content for free, earn the rest by scanning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SiteKind {
     /// A pirate hideout in plain sight (a combat anomaly).
@@ -546,6 +563,8 @@ pub struct Site {
     pub expires: f64,
 }
 
+// DECISION deadspace-pockets [inferred]: A site's pockets lie far out in deadspace, 30 km apart, each reached by an acceleration gate from the last.
+//   why: pockets are separate arenas without needing separate systems.
 pub const POCKET_GAP: f32 = 30_000.0;
 pub const ACCEL_RANGE: f32 = 220.0;
 
@@ -566,6 +585,7 @@ impl Site {
     }
 }
 
+// DECISION cache-kinds [inferred]: Four kinds of container: relic caches (slow, yield exotics and legendaries), data cores (credits and circuits), pirate strongboxes, and derelict hulks to cut apart. Cracking wears down security, and if integrity hits zero the contents are lost.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CacheKind {
     /// Relic: ancient hardware; cracked slowly, yields exotics and legendaries.
@@ -635,6 +655,8 @@ pub struct Wingman {
     pub wage: i64,
 }
 
+// DECISION wingman-personas [deliberate]: Wingmen have one of three personas with opinions about how you play: the Mercenary likes bounties and pay, the Idealist likes standing by allies and hunting pirates, the Scavenger likes salvage and caches. At full affinity their perk wakes.
+//   why: borrowed from Fallout 4's companions: they react to your choices, which makes play style matter.
 /// What a wingman cares about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Persona {
@@ -663,6 +685,7 @@ impl Persona {
     }
 }
 
+// DECISION wingman-orders [inferred]: Wingmen take just two orders: form up (and fight back when you do) or engage your target.
 /// Wingman orders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Orders {
@@ -700,7 +723,7 @@ pub struct Pod {
     pub ttl: f32,
     /// Components and stash items, scooped along with the cargo.
     pub scrap: Parts,
-    pub items: Vector<Loot>,
+    pub items: Vec<Loot>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -786,6 +809,8 @@ pub struct Planet {
 }
 
 impl Planet {
+    // DECISION planets-on-rails [deliberate]: Planets orbit slowly on fixed rails; their position is a pure function of time.
+    //   why: the sky moves, at no simulation cost.
     /// Planets are on rails: position is a pure function of time.
     pub fn pos(&self, t: f64) -> Vec3 {
         let a = self.phase + (t as f32) * self.speed;
@@ -859,6 +884,7 @@ impl Galaxy {
         self.factions.iter().copied().filter(move |f| f.ethos() == e)
     }
 
+    // DECISION nearest-den-raids [inferred]: The pirates who prey on a system are whichever faction owns the nearest den system on the map.
     /// The raiders who prey on `sys`: whoever owns the nearest den system.
     pub fn pirates_near(&self, sys: SysId) -> FactionId {
         let here = self.sys(sys).map;
@@ -875,6 +901,8 @@ impl Galaxy {
         &self.systems[id.0 as usize]
     }
 
+    // DECISION shortest-hop-routes [default]: Routes take the fewest jumps, ignoring danger, faction ownership and distance within systems.
+    //   alt: let the player prefer safe routes.
     /// Breadth-first route between systems (excluding `from`, including `to`).
     pub fn route(&self, from: SysId, to: SysId) -> Option<Vec<SysId>> {
         if from == to {
@@ -910,6 +938,7 @@ impl Galaxy {
 
 // ---- the player & their affairs ----------------------------------------------------
 
+// DECISION mission-kinds [inferred]: Three kinds of contract: deliver sealed cargo, procure goods yourself, or kill a marked ship.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MissionKind {
     /// Carry a sealed consignment (already in your hold) to `to`.
@@ -945,21 +974,21 @@ pub struct Player {
     /// Salvaged components (weightless, kept in the workshop's lockers).
     pub scrap: Parts,
     /// Weapons waiting in storage.
-    pub stash: Vector<Loot>,
+    pub stash: Vec<Loot>,
     /// Targeting-computer action points (0..100).
     pub ap: f32,
-    pub wingmen: Vector<Wingman>,
+    pub wingmen: Vec<Wingman>,
     pub orders: Orders,
     /// The cache being cracked.
     pub cracking: Option<Id>,
     pub ship: Id,
     pub credits: i64,
-    pub crew: Vector<CrewMember>,
-    pub missions: Vector<Mission>,
-    pub rep: OrdMap<FactionId, f32>,
+    pub crew: Vec<CrewMember>,
+    pub missions: Vec<Mission>,
+    pub rep: BTreeMap<FactionId, f32>,
     pub kills: u32,
     /// Offers already taken: (station, day, slot). Keeps boards honest.
-    pub taken: OrdSet<(Id, u32, u8)>,
+    pub taken: BTreeSet<(Id, u32, u8)>,
     pub home: Id,
     pub earned: i64,
 }
@@ -980,6 +1009,8 @@ impl Player {
     }
 }
 
+// DECISION ui-in-world [deliberate]: UI state (mode, target, camera, log, toggles) is part of the `World` value too.
+//   why: the whole frame is one value, so UI flows are tested the same way as gameplay.
 // ---- view state (UI is part of the world, too) ------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1098,13 +1129,12 @@ pub struct View {
     pub target: Option<Target>,
     pub autopilot: bool,
     pub route: Vec<SysId>,
-    pub notes: Vector<Note>,
+    pub notes: Vec<Note>,
     pub help: bool,
     pub cruise: bool,
     /// The player's shield toggle.
     pub shields: bool,
     pub mouse_steer: bool,
-    pub pixel: u8,
     pub zoom: f32,
     /// Model viewer: index into `content::gallery`.
     pub showroom: Option<usize>,
@@ -1130,6 +1160,8 @@ pub struct Tacs {
     pub queue: Vec<Subsystem>,
 }
 
+// DECISION tacs-cost [inferred]: TACS slows the sim to 6% speed, and each queued shot costs 25 of 100 action points, so a full bar buys four shots.
+//   why: VATS-like: a powerful burst you can't use constantly.
 /// Action points per queued TACS shot.
 pub const TACS_COST: f32 = 25.0;
 /// Sim speed while TACS is up.
@@ -1143,18 +1175,18 @@ pub struct World {
     pub rng: Rng,
     pub next_id: Id,
     pub galaxy: Rc<Galaxy>,
-    pub ships: OrdMap<Id, Ship>,
-    pub stations: OrdMap<Id, Station>,
-    pub gates: OrdMap<Id, Gate>,
-    pub asteroids: OrdMap<Id, Asteroid>,
-    pub creatures: OrdMap<Id, Creature>,
-    pub facilities: OrdMap<Id, Facility>,
-    pub projectiles: Vector<Projectile>,
-    pub pods: OrdMap<Id, Pod>,
-    pub sites: OrdMap<Id, Site>,
-    pub caches: OrdMap<Id, Cache>,
-    pub battles: OrdMap<Id, Battle>,
-    pub fx: Vector<Fx>,
+    pub ships: BTreeMap<Id, Ship>,
+    pub stations: BTreeMap<Id, Station>,
+    pub gates: BTreeMap<Id, Gate>,
+    pub asteroids: BTreeMap<Id, Asteroid>,
+    pub creatures: BTreeMap<Id, Creature>,
+    pub facilities: BTreeMap<Id, Facility>,
+    pub projectiles: Vec<Projectile>,
+    pub pods: BTreeMap<Id, Pod>,
+    pub sites: BTreeMap<Id, Site>,
+    pub caches: BTreeMap<Id, Cache>,
+    pub battles: BTreeMap<Id, Battle>,
+    pub fx: Vec<Fx>,
     pub player: Player,
     pub view: View,
     pub timers: Timers,
@@ -1171,6 +1203,7 @@ pub struct Timers {
     pub raid: f32,
 }
 
+// DECISION game-time [default]: The economy ticks every 3 s, and a game day is 5 real minutes.
 pub const ECON_TICK: f32 = 3.0;
 pub const DAY_LENGTH: f64 = 300.0;
 
@@ -1212,9 +1245,10 @@ impl World {
     /// Append a message to the player's log.
     pub fn note(self, text: impl Into<Rc<str>>, color: Vec3) -> World {
         let mut notes = self.view.notes.clone();
-        notes.push_back(Note { t: self.time, text: text.into(), color });
+        notes.push(Note { t: self.time, text: text.into(), color });
+        // DECISION log-length [default]: The message log keeps the last 40 notes.
         while notes.len() > 40 {
-            notes.pop_front();
+            notes.remove(0);
         }
         World { view: View { notes, ..self.view }, ..self }
     }
@@ -1230,12 +1264,12 @@ impl World {
     }
 
     pub fn with_ship(self, id: Id, f: impl FnOnce(Ship) -> Ship) -> World {
-        let ships = crate::fp::update(self.ships.clone(), &id, f);
+        let ships = crate::fp::update(self.ships, &id, f);
         World { ships, ..self }
     }
 
     pub fn with_station(self, id: Id, f: impl FnOnce(Station) -> Station) -> World {
-        let stations = crate::fp::update(self.stations.clone(), &id, f);
+        let stations = crate::fp::update(self.stations, &id, f);
         World { stations, ..self }
     }
 

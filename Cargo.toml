@@ -2,7 +2,7 @@
 name = "driftlight"
 version = "0.1.0"
 edition = "2021"
-description = "A sandbox space sim. Pure world-in, world-out simulation; convex-hull models; pixel PBR."
+description = "A sandbox space sim. Pure world-in, world-out simulation; convex-hull models; PBR."
 
 [lib]
 path = "src/lib.rs"
@@ -14,7 +14,6 @@ path = "src/main.rs"
 [dependencies]
 miniquad = "0.4.11"
 glam = "0.34"
-im = "15.1"
 
 [profile.dev]
 opt-level = 1

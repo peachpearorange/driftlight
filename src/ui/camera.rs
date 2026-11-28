@@ -5,6 +5,8 @@
 use crate::sim::world::{MapCam, World};
 use glam::{Mat4, Vec2, Vec3, Vec4Swizzles};
 
+// DECISION camera-relative [deliberate]: Rendering is camera-relative, with the eye at the origin, a 66-degree vertical field of view and a 400 km far plane.
+//   why: coordinates far from the origin keep their precision near the viewer.
 pub const FOV_Y: f32 = 1.15;
 pub const NEAR: f32 = 0.5;
 pub const FAR: f32 = 400_000.0;

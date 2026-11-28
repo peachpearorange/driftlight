@@ -18,6 +18,7 @@ pub enum Mat {
     LampAmber,
     LampRed,
     LampWhite,
+    // DECISION swappable-liveries [deliberate]: Liveries are baked as masks (shade, trim, bare metal), and the mesh shader mixes in each faction's own paint colours, so any faction can wear any livery.
     /// Paint-swappable livery pattern `k`: the hull colours come from the
     /// part (see `Part::paint`), so any faction can wear any pattern.
     Livery(u8),
@@ -147,7 +148,7 @@ impl Mat {
             ),
             Chrome => d(
                 Box::new(|p| {
-                    let streak = steps(vnoise(Vec2::new(p.x * 0.2, p.y * 3.0), 4, 3), 4.0);
+                    let streak = vnoise(Vec2::new(p.x * 0.2, p.y * 3.0), 4, 3);
                     Texel::metal(hex(0xd9dde2) * (0.9 + 0.1 * streak), 0.1 + 0.06 * streak)
                 }),
                 0.0,
@@ -206,7 +207,7 @@ impl Mat {
                 Box::new(|p| {
                     let r = fbm(p, 4, 4, 55);
                     let metal = Texel::metal(hex(0x6c6f73), 0.5);
-                    let rust = Texel::dielectric(hex(0x8a4a24).lerp(hex(0xb5652b), steps(dither(p, 3), 3.0)), 0.92);
+                    let rust = Texel::dielectric(hex(0x8a4a24).lerp(hex(0xb5652b), fbm(p, 8, 3, 3)), 0.92);
                     metal.pick(rust, r > 0.45)
                 }),
                 0.0,
@@ -242,7 +243,7 @@ impl Mat {
                 Box::new(|p| {
                     let tile = p.x.rem_euclid(8.0) < 1.0 || p.y.rem_euclid(8.0) < 1.0;
                     let dirt = fbm(p, 4, 3, 16);
-                    Texel::dielectric(hex(0xe6e2d8) * (1.0 - 0.25 * steps(dirt, 3.0)), 0.6).pick(Texel::dielectric(hex(0x8d8a84), 0.9).with_ao(0.6), tile)
+                    Texel::dielectric(hex(0xe6e2d8) * (1.0 - 0.25 * dirt), 0.6).pick(Texel::dielectric(hex(0x8d8a84), 0.9).with_ao(0.6), tile)
                 }),
                 0.0,
                 5.0,
@@ -250,7 +251,7 @@ impl Mat {
             GateCore => d(
                 Box::new(|p| {
                     let swirl = fbm(p + Vec2::new(p.y * 0.5, 0.0), 4, 3, 17);
-                    Texel::glow(hex(0x5a2ccf).lerp(hex(0x8ee3ff), steps(swirl, 4.0)), 0.5 + 0.5 * steps(swirl, 3.0))
+                    Texel::glow(hex(0x5a2ccf).lerp(hex(0x8ee3ff), swirl), 0.5 + 0.5 * swirl)
                 }),
                 1.1,
                 2.0,
@@ -269,7 +270,7 @@ impl Mat {
             IceRock => d(
                 Box::new(|p| {
                     let (crack, _) = worley(p, 4, 22);
-                    let frost = steps(fbm(p, 4, 3, 23), 4.0);
+                    let frost = fbm(p, 4, 3, 23);
                     Texel::dielectric(hex(0x8fb4c6).lerp(hex(0xc9dde6), frost), 0.2 + 0.45 * frost).with_height(0.4 + 0.4 * frost).pick(Texel::dielectric(hex(0x41708c), 0.25).with_height(0.1), crack > 0.9)
                 }),
                 0.0,
@@ -291,13 +292,13 @@ impl Mat {
                 Box::new(|p| {
                     // Granulation: bright cells with darker lanes between.
                     let (c, _) = worley(p, 6, 25);
-                    let lane = steps((c * 1.4).min(1.0), 4.0);
+                    let lane = (c * 1.4).min(1.0);
                     Texel::glow(Vec3::splat(1.0 - 0.45 * lane), 1.0 - 0.35 * lane)
                 }),
                 9.0,
                 0.25,
             ),
-            PlanetRock => d(Box::new(|p| Texel::dielectric(Vec3::splat(0.85 + 0.15 * steps(fbm(p, 4, 4, 26), 4.0)), 0.85)), 0.0, 0.05),
+            PlanetRock => d(Box::new(|p| Texel::dielectric(Vec3::splat(0.85 + 0.15 * fbm(p, 4, 4, 26)), 0.85)), 0.0, 0.05),
             PlanetGas => d(
                 Box::new(|p| {
                     // Colour comes from the planet's field; this is only fine haze.
@@ -316,7 +317,7 @@ impl Mat {
             ),
             Skin => d(
                 Box::new(|p| {
-                    let mottle = steps(fbm(p, 4, 3, 30), 4.0);
+                    let mottle = fbm(p, 4, 3, 30);
                     let spot = dot_grid(p, 8.0, 1.5) && hash_cell(p, 8.0, 8.0, 31) > 0.5;
                     Texel::dielectric(hex(0x3a2d5c).lerp(hex(0x5b4c8a), mottle), 0.55).pick(Texel::glow(hex(0x7ff7ff), 1.0), spot)
                 }),
@@ -326,7 +327,7 @@ impl Mat {
             Chitin => d(
                 Box::new(|p| {
                     let pl = panels(p, 2, 4, 32);
-                    let sheen = steps(pl.local.y / pl.size.y, 3.0);
+                    let sheen = pl.local.y / pl.size.y;
                     Texel::dielectric(hex(0x1b2a2a).lerp(hex(0x2e5a50), sheen), 0.2).pick(Texel::dielectric(hex(0x0b0f0f), 0.6), pl.edge < 1.0)
                 }),
                 0.0,
@@ -340,7 +341,7 @@ impl Mat {
                 1.5,
                 2.0,
             ),
-            Biolume => d(Box::new(|p| Texel::glow(hex(0x8ffcff).lerp(hex(0xffffff), steps(fbm(p, 4, 2, 34), 3.0)), 1.0)), 4.0, 3.0),
+            Biolume => d(Box::new(|p| Texel::glow(hex(0x8ffcff).lerp(hex(0xffffff), fbm(p, 4, 2, 34)), 1.0)), 4.0, 3.0),
         }
     }
 }
@@ -355,7 +356,7 @@ fn plating(p: Vec2, base: Vec3, rough: f32, metal: f32, seed: u64) -> Texel {
     let big = p.y < 16.0;
     let pl = if big { panels(p, 1, 1, seed) } else { panels(p, 2, 1, seed + 5) };
     let tone = 0.9 + 0.1 * steps(pl.id, 3.0);
-    let grime = steps(fbm(p, 4, 3, seed + 1), 3.0);
+    let grime = fbm(p, 4, 3, seed + 1);
     let seam = pl.edge < 1.0 || (p.y as i32 == 16);
     let corner = (pl.local.x - 2.5).abs() < 0.6 && (pl.local.y - 2.5).abs() < 0.6;
     let greeble = !big && (p.y - 22.0).abs() < 1.5 && (p.x as i32 % 6) < 3;
@@ -388,7 +389,7 @@ fn hull_plate(p: Vec2, base: Vec3, seed: u64) -> Texel {
 
 /// A light fitting: bright lens, faint bands.
 fn lamp(p: Vec2, c: Vec3) -> Texel {
-    Texel::glow(c * (0.85 + 0.15 * steps(vnoise(p, 4, 3), 3.0)), 1.0)
+    Texel::glow(c * (0.85 + 0.15 * vnoise(p, 4, 3)), 1.0)
 }
 
 /// Painted metal with chipped edges revealing bare metal underneath.
@@ -403,6 +404,8 @@ fn painted(p: Vec2, paint: Vec3, seed: u64) -> Texel {
 
 // ---- procedural liveries ------------------------------------------------------------
 
+// DECISION no-painted-motifs [deliberate]: Liveries carry no painted motifs; bold markings go on whole parts via paint layers instead.
+//   why: motifs tiled into a texture read as wallpaper.
 /// A faction's paint job, generated from its seed within its temperament.
 /// No painted motifs: tiled into the texture they read as wallpaper. Bold
 /// markings belong on whole parts (see `Layer::paint`).
@@ -448,6 +451,8 @@ pub fn livery(k: u8) -> Livery {
     }
 }
 
+// DECISION painted-armour-not-plastic [deliberate]: Livery reads as painted metal armour: colour barely varies between panels, but the finish does (satin, matte, the odd bare-metal plate), edges wear back to metal, grime streaks run down the hull, and there are no rivets.
+//   why: the sun breaks up across a hull without it looking like a toy; rivets at hull scale look toy-like.
 /// Paint over plating, baked as *masks* so the colours can be swapped per
 /// faction: albedo r = shade, g = trim mask, b = bare-metal mask; the mesh
 /// shader mixes the part's two paint colours and gunmetal by them.

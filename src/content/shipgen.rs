@@ -37,6 +37,11 @@
 //! detail that only resolves up close. Stations grow by the same rule,
 //! upright and radial.
 
+// DECISION genome-not-types [deliberate]: There are no ship types or hand-made hulls. Every hull grows from an 18-number genome by one rule (body, grow, recurse, dress), and stations grow by the same rule.
+//   why: endless variety from one system; needles, saucers, catamarans and blooms all fall out of the numbers.
+//   alt: hand-authored hull classes with procedural variation on top.
+// DECISION beauty-by-constraint [deliberate]: Good looks come from the rule's constraints rather than from filtering results: a clear size hierarchy, strict symmetry, children parallel or perpendicular to their parents, a 60/30/10 palette, and detail that only resolves up close.
+//   alt: generate freely and reject or score ugly hulls.
 use super::greeble::{greeble_all, Greebles, Kit};
 use crate::fp::{lerp, smoothstep};
 use crate::geom::{convex_hull, Shape};
@@ -50,6 +55,8 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 // ---- palette -------------------------------------------------------------------------
 
+// DECISION palette-60-30-10 [deliberate]: A hull uses faction paint on the big masses, one structural material on struts and machinery, and trim only on small accents (nose bands, stripes, blade tips), plus metal fittings.
+//   why: restraint reads as designed; more materials read as noise.
 /// The few materials a hull may use.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Palette {
@@ -70,12 +77,17 @@ pub(super) struct Palette {
 pub(super) fn palette(f: &Faction, bare: bool) -> Palette {
     let g = f.language.genome;
     let x = |i| g.get(i);
+    // DECISION materials-from-genome [inferred]: A faction's structural material (brushed, titanium, gunmetal, dark plate, hull or rust) is picked from its asymmetry, squareness and roundness genes, and its metal (chrome, brushed, gunmetal, brass) from its metal taste and facet count.
+    //   why: the materials should feel like part of the same design language as the shapes.
+    // DECISION engine-glow-hot-cold [default]: Engines glow one of two colours, hot orange or cold cyan, set per faction.
+    //   alt: a continuous range of engine colours.
     let structure = [Brushed, Titanium, Gunmetal, DarkPlate, Hull, Rust];
     let k = (x(ASYM) * 0.45 + x(SQUARE) * 0.35 + (1.0 - x(ROUND)) * 0.2).clamp(0.0, 0.999);
     let metals = [Chrome, Brushed, Gunmetal, Brass];
     let m = ((f.language.metal * 0.5 + (1.0 - x(FACETS)) * 0.5) * 3.999) as usize;
     let hot = f.language.hot_engines;
     Palette {
+        // DECISION bare-metal-hulls [inferred]: Designs with the Chrome motif (from factions with some taste for metal) go unpainted: brushed metal on round hulls, titanium on the rest.
         hull: if bare { if x(ROUND) > 0.5 { Brushed } else { Titanium } } else { Livery(f.pattern) },
         second: structure[(k * structure.len() as f32) as usize],
         trim: Trim(f.pattern),
@@ -171,6 +183,8 @@ pub(super) fn beam(a: Vec3, b: Vec3, r: f32) -> Shape {
 /// hull: the crown narrows into a deck (more on rounder sections), the belly
 /// into a keel (more on flatter ones). Unless the hull is round, the section
 /// changes along it: a knife-edged prow opening into a boxier stern.
+// DECISION section-shape [deliberate]: Cross-sections are superellipses: from diamond through ellipse to box by the squareness gene, with 4 to 16 facets. The crown narrows into a deck and the belly into a keel, and unless the hull is round the section runs from a knife-edged prow to a boxier stern.
+//   why: top and bottom that differ, and a section that changes along the hull, read as a real vessel rather than an extrusion.
 fn section_outline(gn: &Genome, w: f32, h: f32, t: f32) -> Vec<Vec2> {
     let n = 4 + 2 * (gn.get(FACETS) * 6.0).round() as usize;
     let e0 = lerp(1.1, 7.0, gn.get(SQUARE).powf(1.4));
@@ -234,6 +248,7 @@ impl Node {
     }
 }
 
+// DECISION taper-and-neck [deliberate]: Width along a body follows the nose, bulge and tail genes, and long hulls pinch in at a neck between the prow and a broad stern, more so the further the bulge sits from the middle.
 /// Width factor along a body, nose (t = 0) to tail (t = 1). Long hulls
 /// pinch in at a neck between a prow and a broad stern, more the further
 /// the bulge gene sits from the middle.
@@ -254,6 +269,8 @@ fn taper(gn: &Genome, t: f32) -> f32 {
 /// Where the lofted sections of a body sit.
 const STATIONS: [f32; 7] = [0.0, 0.08, 0.24, 0.44, 0.64, 0.84, 1.0];
 
+// DECISION profile-offset [deliberate]: Height swells a little ahead of or behind width along the body.
+//   why: so the side profile and the plan view don't simply scale together.
 /// A body's section at `t`: (local z, width, height).
 /// Height swells a little ahead of or behind width, so the profile and
 /// the plan view don't simply scale together.
@@ -264,6 +281,7 @@ fn body_section(n: &Node, gn: &Genome, t: f32) -> (f32, f32, f32) {
     (-n.len * 0.5 + t * n.len, n.wid * k, n.hgt * kh.powf(0.8))
 }
 
+// DECISION sheer-and-rake [deliberate]: A ship's core has a sheer line: blunt bows ride up like a ship's, fine ones droop like a beak, and long hulls arch or sag along their length. The bow is raked forward or back by the sweep gene. Pods, stations and radial hulls stay straight.
 /// The sheer of a ship's core: how far its centreline rises or droops at
 /// `t`. Blunt bows ride up like a ship's; fine ones droop like a beak. Long
 /// hulls also arch along their whole length, humped or swaybacked.
@@ -369,6 +387,12 @@ fn rotate_part(p: Part, q: Quat, pivot: Vec3) -> Part {
 
 // ---- growing -------------------------------------------------------------------------
 
+// DECISION armour-shells [deliberate]: Big bodies are a dark chassis under a few long armour shells, each running unbroken over several sections and meeting at the neck (and once more on detailed hulls). Square genomes shingle the shells, each skirt flaring over the next; others part them over a trench where the chassis shows, braced by ribs. Shells split at the waist, and down the spine on wide hulls.
+//   why: a few long plates read as big and armoured; a slice per section reads as a model kit.
+// DECISION plated-bodies [default]: Plating applies to the core and to bodies over 35% of the core's length, or over 20% on detailed genomes. Smaller bodies are a single skin.
+// DECISION truss-bay [deliberate]: On detailed, somewhat asymmetric genomes, one aft segment of the core opens into a truss bay: four X-braced longerons round one or two long tanks.
+// DECISION forked-bow [deliberate]: A wide, spread core may fork at the bow into two prongs (three on very spread genomes), deep enough on very spread ones to leave daylight through the slot.
+// DECISION keel-fin [deliberate]: Deep cores grow a stepped armoured keel fin along the belly.
 /// Loft a body. Small ones are one skin; big ones are a dark chassis
 /// wrapped in armour. The armour is a few long shells, not a slice per
 /// station: each runs unbroken over several stations, and they meet at the
@@ -535,6 +559,8 @@ fn body(c: &Ctx, n: &Node, core: bool) -> (Vec<Part>, Vec<Solid>) {
                 continue;
             }
             let top = split[0][j].1;
+            // DECISION shell-colour-blocking [deliberate]: On some genomes the lower shells take a darker shade of the paint, and angular hulls get accent rims on their decks.
+            // DECISION hull-markings [deliberate]: Each plated body gets one marking: a trim collar just behind the bow, a deck of lit windows just above the waist on crewed hulls, or a racing stripe along the upper flank of rounder hulls.
             // Colour blocking by shell: on some genomes the lower shells take
             // a darker shade of the paint, and angular ones rim their decks.
             let p = part(loft(&ring_j), c.pal.hull).tone(if top || !plated { 1.0 } else { belly });
@@ -604,6 +630,7 @@ fn truss_bay(c: &Ctx, n: &Node, a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)
     out
 }
 
+// DECISION blade-shape [deliberate]: Blades are slender fins with a trim tip, seated in a fairing of structural material. Low sweep genes sweep them forward like pincers. On blade-heavy genomes side blades crank at an elbow into a gull (up) or inverted gull (down), with a knuckle over the joint.
 /// A blade from its root out to the tip, chord running aft, tip in trim,
 /// seated in a fairing of the structural material. Low sweep genes sweep it
 /// forward like a pincer; on blade-heavy genomes a side blade cranks at an
@@ -660,6 +687,7 @@ fn blade_part(c: &Ctx, n: &Node) -> (Vec<Part>, Vec3) {
     (out, tip)
 }
 
+// DECISION engine-style [deliberate]: Engines are bells set into a block of structure with the hot core recessed inside; square genomes get square ducts with vanes instead. Big multi-engine bodies get armoured cowls running past the nozzles so they sit in a shadowed bay.
 /// Engines on the aft cap of a body: bells set into a block of structure,
 /// hot cores recessed inside them, and on big bodies a pair of armoured
 /// cowls running aft past the nozzles so they sit in a shadowed bay. Square
@@ -714,6 +742,7 @@ fn engines(c: &Ctx, n: &Node, count: usize) -> Piece {
     pc
 }
 
+// DECISION engine-count-by-role [default]: Fighters and couriers get 1 or 2 engines, gunships and miners 2, haulers 2 or 3, capitals 3 or 4, with a gene deciding the odd one.
 fn engine_count(c: &Ctx) -> usize {
     match c.role {
         Role::Fighter | Role::Courier => 1 + (c.x(DETAIL) > 0.5) as usize,
@@ -732,6 +761,7 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
         Kind::Body => {
             let (parts, solids) = body(c, &n, core);
             pc.parts.extend(parts);
+            // DECISION engines-by-function [deliberate]: Engines go wherever a body faces aft: the core and any pod over 30% of its length. Nothing is placed by ship type.
             // Bodies running fore-and-aft carry engines: the core and big pods.
             let aft_facing = !c.station && n.f.dot(Vec3::NEG_Z) > 0.9;
             if aft_facing && (core || n.len > c.scale * 0.3) {
@@ -741,6 +771,8 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
         }
         Kind::Blade => {
             let (ps, tip) = blade_part(c, &n);
+            // DECISION nav-lights [deliberate]: Main wingtips carry blinking nav lights, red to port and green to starboard.
+            //   why: a real-world convention that makes scale and orientation readable at a glance.
             // Nav lights on the main wingtips only, red to port, green to starboard.
             if n.depth == 1 && n.len > c.scale * 0.12 && tip.x.abs() > c.scale * 0.05 {
                 pc.glows.push(glow(Blink, tip, if tip.x < 0.0 { vec3(1.0, 0.2, 0.18) } else { vec3(0.2, 1.0, 0.4) }, 0.3 * (c.scale / 20.0).max(1.0).sqrt()));
@@ -750,12 +782,15 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
             vec![s]
         }
     };
+    // DECISION growth-limits [default]: Growth recurses up to 1 to 3 levels deep by the depth gene (one more for stations), within a budget of 26 parts for ships and 40 for stations.
     let max_depth = 1 + (c.x(DEPTH) * 2.4) as u8 + c.station as u8;
+    // DECISION fins-end-clean [deliberate]: Nothing grows on dorsal or ventral fins.
     // Dorsal and ventral fins end clean: nothing perches on their tips.
     let fin = n.kind == Kind::Blade && !c.station && n.f.y.abs() > 0.7;
     if n.depth >= max_depth || *budget == 0 || fin {
         return pc;
     }
+    // DECISION branch-sites [inferred]: The branch gene sets how many things grow off a body, thinning by 40% each level down. The core always grows at least one.
     // How many sites: the branch gene, thinning with depth.
     let base = (c.x(BRANCH) * 3.2 + 0.4).floor();
     let sites = (base * (1.0 - 0.4 * n.depth as f32)).round().max(if core { 1.0 } else { 0.0 }) as usize;
@@ -765,6 +800,7 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
         if *budget == 0 {
             break;
         }
+        // DECISION site-placement [inferred]: Children attach between 25% and 85% along a body, leaning aft with the sweep gene, mostly on the sides with the odd dorsal, ventral or diagonal site. Blades carry children only near their tips.
         // Where: along the body, leaning aft with the sweep gene.
         let t = match n.kind {
             Kind::Body => lerp(0.25, 0.85, (g.f32() * 0.55 + c.x(SWEEP) * 0.45).clamp(0.0, 1.0)),
@@ -773,6 +809,7 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
         // Around: sides mostly, the odd dorsal or ventral site.
         let theta = if radial { s as f32 * 0.6 } else { *g.pick(&[0.0, 0.0, 0.0, 0.5, -0.5, FRAC_PI_2, -FRAC_PI_2]) };
         let on_plane = !radial && (theta.abs() - FRAC_PI_2).abs() < 0.01;
+        // DECISION pod-or-blade [inferred]: Each child is a blade with probability from the splay gene, otherwise a pod. Only bodies grow blades.
         let is_blade = g.f32() < c.x(SPLAY).powf(0.8) && n.kind == Kind::Body;
         let (centre, out) = match n.kind {
             Kind::Body => {
@@ -785,6 +822,8 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
         };
         let decay = lerp(0.3, 0.58, c.x(DECAY)) * g.range(0.85, 1.1);
         let child = if is_blade {
+            // DECISION blade-proportions [inferred]: Blade span scales with the body (its height for dorsal and ventral blades, its width for side ones) and the decay gene. Small ships get 1.5x longer spans.
+            //   why: fighters read better with prominent wings.
             // Blades stay slender: a modest chord, a span scaled to the body.
             // Dorsal and ventral blades scale with the body's height, side ones with its width.
             let reach = if out.dot(n.u).abs() > 0.7 { n.hgt.min(n.wid) * 0.9 } else { n.wid.max(n.hgt) };
@@ -795,6 +834,7 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
             let u = if u == Vec3::ZERO { n.u } else if u.dot(n.u) < 0.0 { -u } else { u };
             Node { o: centre - out * n.wid * 0.04 + out * span * 0.5, f: out, u, len: span, wid: chord, hgt: thick, kind: Kind::Blade, depth: n.depth + 1 }
         } else {
+            // DECISION pods-parallel [deliberate]: Pods always run parallel to the ship. On spread genomes they stand off the hull, joined by a pylon.
             // Pods run parallel to the ship; blade tips carry them too.
             let ship_f = if c.station { Vec3::Y } else { Vec3::NEG_Z };
             let len = if n.kind == Kind::Blade { n.wid * 1.6 } else { n.len * decay };
@@ -803,6 +843,7 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
             let hgt = wid * lerp(0.7, 1.0, c.x(FLAT));
             let stand = if c.x(SPREAD) > 0.45 { c.x(SPREAD) * n.wid.max(n.hgt) * 0.9 } else { 0.0 };
             let r = if out.dot(n.u).abs() > 0.7 { hgt } else { wid } * 0.5;
+            // DECISION mandibles [deliberate]: On low-sweep cores, forward pods thrust out past the bow like mandibles, toed in slightly.
             // Low-sweep cores thrust their forward pods out past the bow
             // like mandibles, toed in a touch.
             let mandible = core && !c.station && n.kind == Kind::Body && c.x(SWEEP) < 0.35 && t < 0.55 && out.y.abs() < 0.7;
@@ -813,6 +854,7 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
         };
         *budget = budget.saturating_sub(if radial { fold } else if on_plane { 1 } else { 2 });
         let mut sub = grow(c, g, child, budget);
+        // DECISION pylons [deliberate]: Children that stand off the hull are held by one deep, tapered web of structure, its root chord longer than its tip.
         // A pylon to children that stand off the hull: one deep, tapered web
         // in the structural material, its root chord longer than its tip.
         if child.kind == Kind::Body {
@@ -825,6 +867,7 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
                 sub.parts.push(part(web, c.pal.second).sharp());
             }
         }
+        // DECISION symmetry [deliberate]: Hulls are mirror-symmetric, or radially symmetric (3 to 5 fold) when the symmetry gene is above 0.62.
         // Symmetry: radial copies round the core, or a mirror image.
         if radial {
             for k in 0..fold {
@@ -834,6 +877,8 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
         } else if on_plane || n.o.x.abs() > 1e-3 {
             pc.add(sub);
         } else {
+            // DECISION lopsided-never-core [deliberate]: Asymmetric genomes sometimes leave off a mirror image, but never on the core.
+            //   why: a missing main wing reads as damage.
             // Lopsided builders sometimes leave the mirror image off, but
             // never on the core: a missing main wing reads as damage.
             let lopsided = g.f32() < c.x(ASYM).powi(2) * 0.6 && !core;
@@ -886,6 +931,7 @@ fn dress(c: &Ctx, core: &Node, pc: &mut Piece) {
         cast(&core_parts, core.at(vec3(x, sheer(c, core, t), z)), core.u * up)
     };
     let l = c.scale;
+    // DECISION cockpit-or-bridge [deliberate]: Fighters and couriers get a canopy faceted like the hull. Everything else gets a bridge as its landmark: a narrow pedestal under a broad, overhanging command deck with a window slit and a sensor bar with beacons. The genes decide whether it stands fore or aft and whether it sits off the centreline.
     if c.small() {
         // A canopy faceted like the hull, on a coaming of structure.
         let at = top(0.28, 0.0, 1.0);
@@ -917,6 +963,7 @@ fn dress(c: &Ctx, core: &Node, pc: &mut Piece) {
             pc.glows.push(glow(Blink, foot + core.u * bh * 0.85, c.pal.lamp_color, 0.25 * (l / 40.0).max(1.0).sqrt()));
         }
     }
+    // DECISION turrets [inferred]: Turrets come in mirrored pairs along the middle of the hull, alternating top and bottom (all on top for small ships). Their style follows the hull: domes on round genomes, boxes on square ones, wedges otherwise.
     // Guns along the dorsal and ventral lines.
     let style = if c.x(ROUND) > 0.55 { Gun::Dome } else if c.x(SQUARE) > 0.55 { Gun::Box } else { Gun::Wedge };
     let pairs = c.guns.div_ceil(2);
@@ -929,6 +976,8 @@ fn dress(c: &Ctx, core: &Node, pc: &mut Piece) {
         pc.parts.extend(gun.iter().cloned());
         pc.parts.extend(gun.into_iter().map(Part::mirror_x));
     }
+    // DECISION rings [deliberate]: The ring gene grows armoured arcs close round the waist, each held by a pylon: two at the flanks, or one per fold on radial hulls. They are lit with windows on crewed hulls.
+    //   why: arcs hugging the hull look like structure; floating hoops read as decoration.
     // Ring genes on a ship grow armoured arcs hugging the waist, each held
     // by a deep pylon: two at the flanks, or one per fold on radial hulls.
     if c.x(RING) > 0.62 && !c.small() {
@@ -956,6 +1005,7 @@ fn dress(c: &Ctx, core: &Node, pc: &mut Piece) {
             pc.parts.push(part(blade(foot - a * 1.2, foot + a * 1.1, head - a * 0.9, head + a * 0.9, l * 0.01), c.pal.second).sharp());
         }
     }
+    // DECISION miner-dress [deliberate]: Miners are the only role with role-specific parts: a drill for a nose and a claw either side.
     // Miners: a drill for a nose and claws either side.
     if c.role == Role::Miner && !c.station {
         let nose = core.at(vec3(0.0, 0.0, -core.len * 0.5));
@@ -972,6 +1022,8 @@ fn dress(c: &Ctx, core: &Node, pc: &mut Piece) {
     }
 }
 
+// DECISION detail-clustering [deliberate]: Surface detail comes in two scales, clustered on machinery and on the aft half and top of the plated bodies. Forward armour stays clean.
+//   why: big smooth plate reads against busy machinery; detail everywhere is noise.
 /// Two scales of surface detail, in the structural material, clustered
 /// where the machinery is: on the bare chassis, along the aft half and the
 /// top of the plated bodies. Forward armour stays clean, so it reads as big
@@ -997,6 +1049,7 @@ fn detail(c: &Ctx, parts: Vec<Part>) -> Vec<Part> {
 /// Grow a whole hull, its core `c.scale` long.
 fn hull(c: &Ctx) -> Model {
     let l = c.scale;
+    // DECISION core-proportions [inferred]: The core is 1.4 to 5.5 times as long as it is wide (stations squatter), and from 0.28 to 1.6 times as tall as it is wide: flat genomes lie low, deep ones stand tall.
     let elong = lerp(1.4, 5.5, c.x(ELONG).powf(1.2)) * if c.station { 0.6 } else { 1.0 };
     let wid = l / elong;
     let (f, u) = if c.station { (Vec3::Y, Vec3::Z) } else { (Vec3::NEG_Z, Vec3::Y) };
@@ -1012,6 +1065,7 @@ fn hull(c: &Ctx) -> Model {
 
 #[allow(clippy::too_many_arguments)]
 fn context(gn: Genome, pal: Palette, role: Role, tier: u8, guns: usize, seed: u64, scale: f32, station: bool) -> Ctx {
+    // DECISION crewed-ships [inferred]: Only stations, capitals, haulers and upgraded gunships count as crewed, which decides where lit windows appear. Fighters, couriers and miners have none.
     let crewed = station || matches!(role, Role::Capital | Role::Hauler) || (role == Role::Gunship && tier > 0);
     Ctx { gn, pal, role, scale, crewed, guns, rng: Rng::new(seed), station }
 }
@@ -1022,6 +1076,8 @@ pub fn design(key: DesignKey) -> Model {
     let f = Faction::of(key.faction);
     let pal = palette(&f, d.has(Motif::Chrome) && f.language.metal > 0.35);
     let seed = mix64(key.seed as u64 ^ 0x5419_9e11 ^ (key.faction.0 as u64) << 40);
+    // DECISION fit-to-radius [deliberate]: Each hull is grown twice: once to measure, then again scaled so it fits the design's gameplay radius.
+    //   why: what you see matches what you hit.
     // Grow once to measure, then again at the size that fits the hull radius.
     let guns = d.hull.high as usize;
     let first = hull(&context(d.genome, pal, key.role, key.tier, guns, seed, 2.0 * d.hull.radius, false));
@@ -1034,6 +1090,7 @@ pub fn design(key: DesignKey) -> Model {
 /// A station's superstructure, grown by the same rule from the owner's
 /// genome: upright, radial, deeper, standing off on struts. Unliveried.
 pub(super) fn superstructure(f: &Faction, seed: u64, scale: f32) -> Model {
+    // DECISION station-lean [deliberate]: Stations use the owning faction's genome leaned 30% toward more symmetry, branching and depth, so they look like that faction's ships grown upright.
     // Only a light lean toward station habits: the faction's own symmetry,
     // proportions, squareness and blades still shape the silhouette.
     let gn = f.language.genome.lean(&[(SYM, 0.9), (BRANCH, 0.75), (DEPTH, 0.65)], 0.3);
@@ -1041,6 +1098,8 @@ pub(super) fn superstructure(f: &Faction, seed: u64, scale: f32) -> Model {
     bevel_big(hull(&c), scale * 0.04, lerp(0.003, 0.012, c.x(ROUND)) * scale)
 }
 
+// DECISION bevel-budget [deliberate]: Rounded edges are spent on the biggest parts first, within a fixed budget of about 14,000 triangles per hull. Small parts stay sharp, and stubby blocks get a chamfer rather than a cushion.
+//   why: bevels only show on parts big enough to catch the light.
 /// Bevels only show on parts big enough to catch the light, and a rounded
 /// hull costs about 35 triangles per corner. Spend a fixed budget on the
 /// biggest parts first; the rest, and anything smaller than `min`, stay

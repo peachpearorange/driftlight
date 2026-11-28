@@ -54,6 +54,7 @@ fn blinkers(m: Model, n: usize, r: f32, y: f32, color: Vec3) -> Model {
 
 // ---- the superstructure ---------------------------------------------------------------
 
+// DECISION habitat-rings [inferred]: Stations get a turning habitat ring, sized to the superstructure and lined with windows and light strips, when the owner's genome has a ring gene above 0.35 or low symmetry.
 /// A habitat ring that turns (bone 1), sized to the superstructure: one
 /// continuous crisp-edged hull, its sections butted end to end, girdled by
 /// structural frames every few sections.
@@ -77,6 +78,8 @@ fn habitat(s: &Site, r: f32, y: f32) -> Vec<Part> {
     v.into_iter().map(|p| p.on(1)).collect()
 }
 
+// DECISION pirate-dens [deliberate]: Pirate dens aren't grown like other stations: they're a hollowed rock with scrap boxes and spikes welded on, ringed by red blinkers.
+//   why: raiders squat; they don't build.
 /// Pirates: a hollowed rock with scrap welded on.
 fn den(s: &Site, g: &mut Gen) -> Model {
     let junk: Vec<Part> = (0..14)
@@ -103,6 +106,8 @@ fn den(s: &Site, g: &mut Gen) -> Model {
 
 // ---- works: what the station's trade adds -------------------------------------------------
 
+// DECISION station-works [deliberate]: Under the superstructure, each station kind adds the works its trade needs: solar arrays for hubs, tanks for refineries, gantries for shipyards, glass domes for farms, glowing furnaces for foundries, lit modules for outposts.
+//   why: you can tell what a station does from its silhouette.
 fn works(s: &Site, g: &mut Gen) -> Vec<Part> {
     let low = -55.0;
     match s.kind {
@@ -161,6 +166,7 @@ fn works(s: &Site, g: &mut Gen) -> Vec<Part> {
     }
 }
 
+// DECISION docking-arm [inferred]: Every station except a den has a docking arm with a lit approach strip and a hazard-striped collar.
 /// Docking arm along +Z with a lit approach.
 fn dock(s: &Site, scale: f32) -> Model {
     Model::new()

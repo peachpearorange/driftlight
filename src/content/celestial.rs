@@ -18,6 +18,7 @@ pub fn planet(p: &Planet) -> Model {
     Model::new().with(part(Shape::sphere(400, 1.0), mat).smooth())
 }
 
+// DECISION atmosphere-colours [inferred]: Each planet kind has its own air colour and strength: blue on terran and ocean worlds, amber on deserts and toxic worlds, pale blue on ice, red and faint on lava; barren worlds have none.
 /// Rim-light colour and strength of a planet's air, if it has any.
 pub fn atmosphere(kind: PlanetKind) -> Option<(Vec3, f32)> {
     match kind {

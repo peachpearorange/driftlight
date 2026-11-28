@@ -10,7 +10,7 @@ pub const GLYPH_H: f32 = 9.0;
 pub struct Screen {
     pub w: f32,
     pub h: f32,
-    /// Size of one font pixel on screen.
+    /// One UI unit in screen pixels (a character cell is 6 x 9 units).
     pub s: f32,
     /// The pointer, for hover effects.
     pub mouse: Vec2,
@@ -20,11 +20,11 @@ impl Screen {
     pub fn new(w: f32, h: f32) -> Screen {
         Screen::scaled(w, h, 0)
     }
-    /// `bias` steps the UI scale up or down from the size-derived default
-    /// (one font pixel per 480 screen rows).
+    // DECISION ui-scale [deliberate]: The UI is laid out in units of one 520th of the screen height, so it is the same size relative to the screen at any resolution; - and = step it by 12% each way. Glyphs are rasterized for that exact size rather than scaled.
+    //   why: the vector font is sharp at any size, so there is no reason to snap the scale; 520 (was 330) keeps text and the HUD compact and out of the way.
     pub fn scaled(w: f32, h: f32, bias: i8) -> Screen {
-        let base = (h / 480.0).floor().max(1.0);
-        Screen { w, h, s: (base + bias as f32).clamp(1.0, 8.0), mouse: Vec2::splat(-1e4) }
+        let s = (h / 520.0) * 1.12f32.powi(bias as i32);
+        Screen { w, h, s: s.max(0.75), mouse: Vec2::splat(-1e4) }
     }
     pub fn size(&self) -> Vec2 {
         Vec2::new(self.w, self.h)
@@ -57,8 +57,8 @@ impl Rect {
     }
 }
 
-/// Pixel-art pictograms (see `render::icons`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Abstract symbols (see `render::icons`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icon {
     Credits,
     Cargo,
@@ -147,6 +147,7 @@ pub const GOOD: Vec4 = Vec4::new(0.5, 1.0, 0.6, 1.0);
 pub const BAD: Vec4 = Vec4::new(1.0, 0.4, 0.35, 1.0);
 pub const GOLD: Vec4 = Vec4::new(1.0, 0.85, 0.4, 1.0);
 
+// DECISION gradient-text [inferred]: Text and panels are drawn with a vertical gradient, a lit top fading to a deeper base.
 /// The house gradient for a text colour: a lit top fading to a deeper base.
 pub fn shade(c: Vec4) -> (Vec4, Vec4) {
     let top = c.lerp(Vec4::ONE, 0.35).with_w(c.w);

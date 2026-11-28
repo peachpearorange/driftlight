@@ -139,6 +139,8 @@ fn layer_kind(k: LayerKind) -> f32 {
     }
 }
 
+// DECISION contact-shading [deliberate]: Vertices are darkened where a short probe off the surface lands inside another part, so joints, sockets and greeble feet shade as if they meet.
+//   why: parts look attached instead of pasted on.
 /// Every part as a convex solid, bucketed in a coarse grid, to bake contact
 /// occlusion: a vertex goes dark where a short step off its surface lands
 /// inside another part, so joints, sockets and the feet of greebles shade
@@ -267,6 +269,7 @@ pub fn bake_mesh(model: &Model, info: &HashMap<Mat, MatInfo>) -> MeshData {
                 }
                 let (uv, edge, cells) = match face {
                     Some(f) => {
+                        // DECISION plates-on-hull-only [inferred]: Fitted plating only goes on hull and livery materials; machinery and other materials keep their own tile.
                         // Plates only on hull materials; machinery keeps its own tile.
                         let cells = if plated { [f.cells[0], f.cells[1], f.seed + (part.accent && f.n.y > 0.3) as u8 as f32, bevel] } else { [0.0; 4] };
                         ((f.local(p) - f.lo).to_array().map(|c| c * tpu), f.dist(p), cells)

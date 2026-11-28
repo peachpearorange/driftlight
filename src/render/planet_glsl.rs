@@ -13,6 +13,8 @@
 //! at the limb, ring shadows — and adds procedural micro-detail when the
 //! camera is close enough to outrun the texture.
 
+// DECISION baked-planet-surfaces [deliberate]: A planet's surface is a pure function of direction and seed, baked once on the GPU into two 2048x1024 maps with full mips when you arrive in its system, then lit per pixel.
+//   why: rich surfaces at the cost of one bake per system, with nothing stored.
 /// Gradient noise, fbm, ridged multifractal, cells, domain rotation.
 pub const NOISE: &str = r#"
 vec3 hash33(vec3 p) {
@@ -128,6 +130,7 @@ uniform vec4 pal4;
 uniform vec4 pal5;
 "#;
 
+// DECISION planet-recipes [deliberate]: Each planet kind has its own recipe: terran and ocean worlds get warped continents, ridged ranges and biomes from temperature and moisture; deserts strata, dunes and canyons; ice worlds crossing fractures; lava worlds glowing crust cracks; barren worlds maria and craters; giants and toxic worlds banded clouds and a great storm.
 /// `kind.x`: 0 terran, 1 ocean, 2 desert, 3 ice, 4 lava, 5 gas giant,
 /// 6 barren, 7 toxic, 8 ice giant. `kind.y` = 0 bakes `surf`, 1 bakes `aux`.
 /// `shape`: x sea level, y polar ice latitude, z cloud cover, w warp.
@@ -206,6 +209,7 @@ World terran(vec3 n, bool oceanic) {
         c = mix(vec3(0.78, 0.71, 0.52), c, smoothstep(0.0, 0.012, alt));
         o.col = c;
         o.water = 0.0;
+        // DECISION city-lights [inferred]: City lights cluster on temperate coasts and plains, in metro regions, towns within them and a speckle of streets, showing on the night side.
         // City lights cluster on temperate coasts and plains.
         float coast = 1.0 - smoothstep(0.0, 0.12, alt);
         float people = smoothstep(0.15, 0.6, temp) * smoothstep(0.3, 0.6, moist + coast * 0.3) * (1.0 - rock);
@@ -447,6 +451,7 @@ void star_main() {
     vec3 Ng = normalize(mat3(model[0].xyz, model[1].xyz, model[2].xyz) * n);
     vec3 V = normalize(-v_pos);
     float mu = max(dot(Ng, V), 0.0);
+    // DECISION living-star [inferred]: The star's surface boils slowly with granulation and supergranules, sunspots, bright faculae near the limb, and limb darkening.
     // Granulation: convection cells that boil slowly, supergranules over them.
     vec2 c = cells(n * 70.0 + vec3(0.0, t * 0.02, t * 0.015));
     float gran = smoothstep(0.0, 0.5, c.y - c.x);
@@ -473,6 +478,8 @@ void main() {
     vec3 V = normalize(-v_pos);
     vec3 L = normalize(light_pos.xyz - v_pos);
     float dist = length(v_pos);
+    // DECISION planet-micro-relief [deliberate]: Up close, where the camera outruns the baked map, procedural micro-relief fades in.
+    //   why: planets stay detailed at any distance.
     // Footprint of one screen pixel in surface radians.
     float pix = params.z * dist / R / max(dot(Ng, V), 0.15);
     float texel = 2.0 * PI / 2048.0;

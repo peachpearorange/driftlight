@@ -1184,12 +1184,29 @@ var importObject = {
             resize(canvas);
         },
         run_animation_loop: function (blocking) {
+            // Driftlight: under pointer lock clientX/Y freeze, so keep a virtual
+            // cursor moved by movementX/Y and clamped to the canvas, and report
+            // that as the mouse position for moves and clicks.
+            var vmouse = { x: 0, y: 0 };
+            var cursor_position = function (event) {
+                if (document.pointerLockElement === canvas) {
+                    if (event.type === "mousemove") {
+                        vmouse.x = Math.min(Math.max(vmouse.x + event.movementX * dpi_scale(), 0), canvas.width - 1);
+                        vmouse.y = Math.min(Math.max(vmouse.y + event.movementY * dpi_scale(), 0), canvas.height - 1);
+                        // Move the page-overlay reticle right here, in the
+                        // event: it never waits for a game frame.
+                        if (window.driftlight_reticle) window.driftlight_reticle(vmouse.x / dpi_scale(), vmouse.y / dpi_scale());
+                    }
+                } else {
+                    vmouse = mouse_relative_position(event.clientX, event.clientY);
+                }
+                return vmouse;
+            };
             canvas.onmousemove = function (event) {
-                var relative_position = mouse_relative_position(event.clientX, event.clientY);
+                var relative_position = cursor_position(event);
                 var x = relative_position.x;
                 var y = relative_position.y;
 
-                // TODO: do not send mouse_move when cursor is captured
                 wasm_exports.mouse_move(Math.floor(x), Math.floor(y));
 
                 // TODO: check that mouse is captured?
@@ -1198,7 +1215,7 @@ var importObject = {
                 }
             };
             canvas.onmousedown = function (event) {
-                var relative_position = mouse_relative_position(event.clientX, event.clientY);
+                var relative_position = cursor_position(event);
                 var x = relative_position.x;
                 var y = relative_position.y;
 
@@ -1212,7 +1229,7 @@ var importObject = {
                     wasm_exports.mouse_wheel(-event.deltaX, -event.deltaY);
                 });
             canvas.onmouseup = function (event) {
-                var relative_position = mouse_relative_position(event.clientX, event.clientY);
+                var relative_position = cursor_position(event);
                 var x = relative_position.x;
                 var y = relative_position.y;
 
@@ -1434,9 +1451,16 @@ var importObject = {
             delete FS.loaded_files[file_id];
         },
         sapp_set_cursor_grab: function (grab) {
+            // Driftlight: remember whether the game wants the lock, so a
+            // click can (re)take it; a request without a recent user gesture
+            // may be refused, and that's fine.
+            window.driftlight_lock = grab;
             if (grab) {
-                canvas.requestPointerLock();
-            } else {
+                if (document.pointerLockElement !== canvas) {
+                    var r = canvas.requestPointerLock();
+                    if (r && r.catch) r.catch(function () {});
+                }
+            } else if (document.pointerLockElement === canvas) {
                 document.exitPointerLock();
             }
         },

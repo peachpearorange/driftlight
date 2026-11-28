@@ -10,6 +10,8 @@ use driftlight::ui::{self, camera::camera, input::Input, view::view, widgets};
 use glam::Vec2;
 use miniquad::*;
 
+// DECISION fixed-60hz-step [deliberate]: The sim runs at a fixed 60 steps a second, at most 6 per frame, and drops time beyond a quarter second.
+//   why: deterministic physics; a slow machine runs the game in slow motion instead of spiralling.
 const DT: f32 = 1.0 / 60.0;
 /// Pointer travel (pixels) before a held button counts as a drag, not a click.
 const DRAG_PX: f32 = 5.0;
@@ -26,12 +28,16 @@ struct App {
     press: Option<(Vec2, f32)>,
     widgets: Vec<widgets::Widget>,
     cursor: CursorIcon,
+    /// Whether we've asked for pointer lock.
+    grab: bool,
     last: f64,
     acc: f64,
 }
 
 impl App {
     fn new() -> App {
+        // DECISION new-galaxy-every-launch [default]: Each launch generates a fresh galaxy from the clock; there is no saving. The seed and demo stage can only be fixed at build time.
+        //   alt: save and load the `World`, which is a plain value and would serialise easily.
         let seed = (date::now() * 1000.0) as u64 % 1_000_000;
         let seed = option_env!("DRIFTLIGHT_SEED").and_then(|s| s.parse().ok()).unwrap_or(seed);
         let world = gen::new_world(seed);
@@ -48,6 +54,7 @@ impl App {
             press: None,
             widgets: vec![],
             cursor: CursorIcon::Default,
+            grab: false,
             last: date::now(),
             acc: 0.0,
         }
@@ -59,10 +66,18 @@ impl App {
         widgets::Screen { mouse: self.input.mouse, ..widgets::Screen::scaled(w.max(1.0), h.max(1.0), bias) }
     }
 
-    /// The hardware cursor costs no frames of latency, so it *is* the aim
-    /// reticle in pilot mode; a hand over anything clickable.
+    // DECISION pointer-lock-in-pilot-mode [deliberate]: Pointer lock is held only while the mouse flies the ship (pilot mode, in flight). Command mode, the maps, stations and the showroom use the free OS cursor.
+    //   why: steering mustn't hit the screen edge, but clicking on things wants the real cursor, which has no latency at all. Under lock the browser hides the cursor, so `web/index.html` draws a crosshair as a page overlay that `web/gl.js` moves inside the mouse event itself, never waiting on a game frame (a cursor drawn in the WebGL frame trails the mouse by a frame or more, worse when the frame rate dips).
+    //   alt: draw the cursor in the game's own frame (did that; it visibly lagged).
+    /// The OS cursor costs no frames of latency, so it *is* the aim reticle
+    /// in pilot mode; a hand over anything clickable.
     fn update_cursor(&mut self) {
         let Some(w) = self.world.as_ref() else { return };
+        let grab = w.view.mode == Mode::Flight && w.view.mouse_steer && w.view.showroom.is_none();
+        if grab != self.grab {
+            self.grab = grab;
+            window::set_cursor_grab(grab);
+        }
         let p = self.input.mouse;
         let clickable = widgets::over_any(&self.widgets, p) || widgets::hot(&self.widgets, p).is_some();
         let icon = if self.input.dragging {
@@ -187,7 +202,10 @@ fn main() {
         window_title: "Driftlight".to_owned(),
         window_width: 1280,
         window_height: 720,
-        high_dpi: false,
+        // DECISION native-resolution [deliberate]: The game renders at the display's full physical resolution, high-DPI included.
+        //   why: the look is high-definition; nothing is meant to be pixelly.
+        //   alt: render the 3D scene at a fraction of the resolution on slow machines and upscale smoothly.
+        high_dpi: true,
         window_resizable: true,
         platform: conf::Platform { webgl_version: conf::WebGLVersion::WebGL2, ..Default::default() },
         ..Default::default()

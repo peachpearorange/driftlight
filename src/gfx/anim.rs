@@ -33,6 +33,8 @@ impl Pose {
     }
 }
 
+// DECISION rigid-skinning [deliberate]: Each convex part rides exactly one bone; a pose is a rotation and offset per bone, folded parent-first.
+//   why: rigid skinning suits convex pieces, and there are no vertex weights to author.
 /// Skinning matrices: model-space rest → model-space posed, per bone.
 /// Bones are ordered parent-first, so a single left fold suffices.
 pub fn skin(bones: &[Bone], pose: &Pose) -> Vec<Mat4> {

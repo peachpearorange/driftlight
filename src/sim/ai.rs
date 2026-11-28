@@ -37,6 +37,8 @@ pub fn facing(body: &Body, target: Vec3) -> f32 {
     (target - body.pos).normalize_or_zero().dot(body.forward())
 }
 
+// DECISION arrive-braking [inferred]: Autopilots (NPC and player) choose a speed they can always brake from, and only cruise when more than 2 km out, nose on target, with no threat around.
+//   why: no overshooting, and no cruising into a fight.
 /// Fly to `target` and come to rest about `stop` units short of it.
 /// Speed is chosen so we can always brake in time: v = sqrt(2·a·d).
 pub fn arrive(body: &Body, speed: f32, target: Vec3, stop: f32, may_cruise: bool) -> Controls {
@@ -84,6 +86,8 @@ fn gun_speed(s: &Ship) -> f32 {
     s.mounts.iter().map(|m| m.kind.stats()).find(|w| !w.guided).map_or(1200.0, |w| w.speed)
 }
 
+// DECISION npc-dogfighting [deliberate]: NPCs fight by the player's rules: they lead their target, close to between 150 and 450 m and strafe up close, fire only when lined up and under 85% flux, raise shields within 1.8 km, launch missiles at a damaged target, and back off to vent when the enemy is far or overloaded.
+//   why: Starsector-style flux discipline makes NPC fights readable and beatable.
 /// Dogfight: lead the target, keep some distance, shoot when lined up.
 /// Flux discipline, Starsector-style: shields up in the knife fight, hold
 /// fire near the cap, back off and vent when the enemy is far.
@@ -123,10 +127,13 @@ fn attacker<'a>(w: &'a World, s: &Ship) -> Option<&'a Ship> {
 
 // ---- trade planning ---------------------------------------------------------
 
+// DECISION who-docks-where [inferred]: Pirates dock only at dens (or their own stations), and lawful ships never do.
 fn can_dock(s: &Ship, st: &Station) -> bool {
     (st.kind == StationKind::Den) == s.faction.is_pirate() || st.faction == s.faction
 }
 
+// DECISION npc-trade-planning [inferred]: Traders search every buy-and-sell pair within one jump for the best profit after a cost per jump and per distance, and only take runs with a real margin. With nothing worth hauling they drift to a random market and look again.
+//   why: NPC traders move goods along real price gradients, which is what keeps the economy flowing.
 /// Best (buy-at, item, sell-at) within one jump. Pure search over markets.
 fn plan_trade(w: &World, s: &Ship) -> Option<(Id, Commodity, Id)> {
     let reachable: Vec<&Station> = w.stations.values().filter(|st| can_dock(s, st) && w.galaxy.hops(s.system, st.system) <= 1).collect();
@@ -159,6 +166,7 @@ fn idle(s: &Ship, brain: Brain) -> Decision {
     Decision { controls: Controls { turn: Vec3::ZERO, ..Default::default() }, brain, target: s.target, events: vec![] }
 }
 
+// DECISION civilians-flee [inferred]: Traders and miners never fight back: when attacked they boost away with shields up and jink.
 fn trader(w: &World, s: &Ship, stage: &TradeStage) -> Decision {
     if let Some(a) = attacker(w, s) {
         return Decision { controls: flee(s, a.body.pos), brain: Brain::Trader(stage.clone()), target: Some(a.id), events: vec![] };
@@ -216,6 +224,7 @@ fn miner(w: &World, s: &Ship, stage: &MineStage) -> Decision {
                     None => idle(s, Brain::Miner(MineStage::Pick)),
                 };
             }
+            // DECISION npc-mining [inferred]: NPC miners stay in their system, pick a rock by distance and ore value, mine until nearly full, and sell where the price is best locally.
             match min_by_f32(w.asteroids.values().filter(|a| a.system == s.system && a.amount > 10.0), |a| a.pos.distance(s.body.pos) - a.ore.base_price() * 10.0) {
                 Some(a) => idle(s, Brain::Miner(MineStage::Mine { rock: a.id })),
                 None => idle(s, Brain::Miner(MineStage::Pick)),
@@ -260,6 +269,7 @@ fn pick_point(w: &World, s: &Ship, salt: i64) -> Vec3 {
     anchors.get(i.min(anchors.len().saturating_sub(1))).copied().unwrap_or(Vec3::ZERO) + jitter
 }
 
+// DECISION patrols [inferred]: Patrols wander between the system's stations, gates and asteroid fields, attacking anything hostile within 2.2 km.
 fn patrol(w: &World, s: &Ship, waypoint: Vec3, until: f64) -> Decision {
     if let Some(e) = attacker(w, s).or_else(|| nearest_hostile(w, s, 2_200.0)) {
         return Decision { controls: attack(s, e), brain: s.brain.clone(), target: Some(e.id), events: vec![] };
@@ -278,6 +288,8 @@ fn pirate(w: &World, s: &Ship, lurk: Vec3, until: f64) -> Decision {
     if let Some(a) = attacker(w, s).filter(|_| s.hull < st.hull * 0.3) {
         return Decision { controls: flee(s, a.body.pos), brain: s.brain.clone(), target: Some(a.id), events: vec![] };
     }
+    // DECISION pirates-prey-on-soft [inferred]: Pirates lurk near stations, gates and fields, attack hostiles within 2.4 km preferring anything that isn't a patrol, and run below 30% hull.
+    //   why: pirates threaten traders and the player more than they fight the law.
     // Prefer soft targets: whoever's closest, but patrols count double distance.
     let prey = attacker(w, s).or_else(|| {
         min_by_f32(w.ships.values().filter(|o| o.system == s.system && o.id != s.id && hostile(w, s, o) && o.body.pos.distance(s.body.pos) < 2_400.0), |o| {
@@ -298,6 +310,7 @@ fn pirate(w: &World, s: &Ship, lurk: Vec3, until: f64) -> Decision {
     Decision { controls: c, brain: s.brain.clone(), target: None, events: vec![] }
 }
 
+// DECISION formations [deliberate]: Escorts hold a slot off their leader by matching its velocity and closing the gap, boosting or cruising with it, raising shields when it does, and following it through gates.
 /// Hold station at `slot` off a leader: match its velocity, close the
 /// gap, face where it faces; boost or cruise with it to keep up.
 pub fn formation(s: &Ship, leader: &Ship, slot: Vec3) -> Controls {
@@ -315,6 +328,7 @@ pub fn formation(s: &Ship, leader: &Ship, slot: Vec3) -> Controls {
     Controls { thrust, turn: face(&s.body, heading), boost, cruise, shield: leader.controls.shield, ..Controls::default() }
 }
 
+// DECISION escort-targeting [inferred]: Escorts shoot, in order: the player's target (wingmen under Engage), the leader's target, whoever is shooting at them or the leader, then any nearby hostile. Wingmen on Form Up only fight back.
 /// Who an escort should be shooting: the leader's mark, whoever is shooting
 /// at it or us, or any hostile close by.
 fn escort_target<'a>(w: &'a World, s: &Ship, leader: &Ship) -> Option<&'a Ship> {
@@ -330,6 +344,7 @@ fn escort_target<'a>(w: &'a World, s: &Ship, leader: &Ship) -> Option<&'a Ship> 
 
 fn escort(w: &World, s: &Ship, leader_id: Id, slot: Vec3) -> Decision {
     let Some(leader) = w.ships.get(&leader_id).filter(|l| l.system == s.system) else {
+        // DECISION leaderless-escorts [inferred]: An escort that loses its leader becomes a patrol, or a pirate if it is one; a wingman waits to be found.
         // Leaderless: carry on alone — or, for a wingman, wait to be found.
         if s.wing {
             return idle(s, s.brain.clone());
@@ -346,6 +361,7 @@ fn escort(w: &World, s: &Ship, leader_id: Id, slot: Vec3) -> Decision {
     Decision { controls: formation(s, leader, slot), brain: s.brain.clone(), target: None, events }
 }
 
+// DECISION site-guards [inferred]: Site guards hold their post and engage anything hostile within 3.5 km.
 fn guard(w: &World, s: &Ship, post: Vec3) -> Decision {
     if let Some(e) = attacker(w, s).or_else(|| nearest_hostile(w, s, 3_500.0)) {
         return Decision { controls: attack(s, e), brain: s.brain.clone(), target: Some(e.id), events: vec![] };
@@ -365,6 +381,7 @@ fn assault(w: &World, s: &Ship, goal: Vec3) -> Decision {
     Decision { controls: c, brain: s.brain.clone(), target: None, events: vec![] }
 }
 
+// DECISION raiders [inferred]: Raiders fly to their target facility and circle-strafe it from about 400 m, only turning on attackers who come within 2 km.
 fn raider(w: &World, s: &Ship, facility: Id) -> Decision {
     let Some(f) = w.facilities.get(&facility).filter(|f| f.health > 0.0 && f.system == s.system) else {
         return idle(s, Brain::Pirate { lurk: s.body.pos, until: w.time });
@@ -399,6 +416,7 @@ pub fn decide(w: &World, s: &Ship) -> Decision {
 pub fn think(w: World, _dt: f32) -> World {
     let decisions: Vec<(Id, Decision)> = w.ships.values().filter(|s| !s.is_player()).map(|s| (s.id, decide(&w, s))).collect();
     decisions.into_iter().fold(w, |w, (id, d)| {
+        // DECISION npcs-vent-when-calm [inferred]: NPCs not shooting or shielding vent whenever they hold more than 25% flux.
         // Out of a fight, everyone vents what they're carrying.
         let w = w.with_ship(id, |s| {
             let calm = !d.controls.shield && !d.controls.fire;

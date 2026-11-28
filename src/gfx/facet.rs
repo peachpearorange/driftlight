@@ -39,6 +39,8 @@ impl Facet {
     }
 }
 
+// DECISION livery-fitted-to-faces [deliberate]: Every flat face of a part gets its own texture frame along the part's long axis, and each vertex stores its distance to the face's four bounding edges. The shader uses those to lay a whole number of plates edge to edge, rim each face with a border that follows its outline, and wear its edges.
+//   why: livery drawn around the shape instead of stamped through it on a world grid, so seams line up with the hull.
 /// The two longest principal axes of a point cloud. Power iteration starts
 /// from the covariance's own longest column, so mirrored clouds give
 /// mirrored axes.
@@ -182,6 +184,8 @@ pub fn facets(points: &[Vec3], module: Vec2) -> Vec<Facet> {
             };
             let edges = [pick(Vec2::X), pick(Vec2::Y), pick(-Vec2::X), pick(-Vec2::Y)];
             let (plo, phi) = poly.iter().fold((Vec2::MAX, Vec2::MIN), |(a, b), &p| (a.min(p), b.max(p)));
+            // DECISION mirrored-plating [deliberate]: Plate layouts and per-face seeds are mirror-stable, so a symmetric hull's two sides carry identical plating.
+            //   why: symmetric faces should read as designed, not as two random rolls.
             // Quantised, so mirror twins (whose hulls may triangulate a hair
             // differently) never round to different plate counts.
             let size = ((phi - plo) / module * 64.0).round() / 64.0 * module + module * 0.01;

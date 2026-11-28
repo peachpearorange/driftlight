@@ -19,6 +19,8 @@ fn docked_at(w: &World) -> Option<Id> {
     }
 }
 
+// DECISION docking-rights [inferred]: Hostile factions refuse docking. Pirate dens let you in unless your standing with them is below -40.
+//   why: pirate dens are reachable by anyone not openly at war with them, so the outlaw path stays open.
 pub fn may_dock(w: &World, st: &Station) -> Result<(), String> {
     if st.kind == StationKind::Den {
         return if w.player.standing(st.faction) >= -40.0 { Ok(()) } else { Err("The Den's guns track you. Not today.".into()) };
@@ -45,6 +47,8 @@ fn dock(w: World) -> World {
         return w.note(e, WARN);
     }
     let pid = w.player.ship;
+    // DECISION free-repairs [inferred]: Docking is instant within range, and fully repairs your hull, flux and subsystems for free. The last station you docked at becomes your home, where you respawn.
+    //   alt: paid repairs, making damage a money sink.
     // Station crews patch you up for free while you're aboard.
     w.with_ship(pid, |s| Ship { body: Body { vel: Vec3::ZERO, spin: Vec3::ZERO, ..s.body }, controls: Controls::default(), hull: s.stats().hull, flux: 0.0, overload: 0.0, venting: false, subsys: [1.0; 4], ..s })
         .with_view(|v| View { mode: Mode::Docked { station: st.id, tab: Tab::Market }, autopilot: false, cruise: false, ..v })
@@ -120,6 +124,7 @@ fn jump(w: World) -> World {
     }
 }
 
+// DECISION route-warnings [inferred]: Plotting a route engages the autopilot at once and warns you if it crosses space held by pirates who are hostile to you.
 fn plot(w: World, to: SysId) -> World {
     let here = w.here();
     match w.galaxy.route(here, to) {
@@ -166,9 +171,9 @@ fn approach(w: World, t: Target, fight: bool) -> World {
 fn trade(w: World, item: Commodity, qty: i64) -> World {
     let Some(sid) = docked_at(&w) else { return w };
     let pid = w.player.ship;
-    match economy::trade(w.clone(), pid, sid, item, qty) {
+    match economy::trade(w, pid, sid, item, qty) {
         Ok(w) => w,
-        Err(e) => w.note(
+        Err((w, e)) => w.note(
             match e {
                 economy::TradeError::NoFunds => "Not enough credits.",
                 economy::TradeError::NoStock => "The station doesn't have that many.",
@@ -257,7 +262,6 @@ pub fn update(w: World, msg: Msg) -> World {
             None => w,
         },
         Msg::PlotRoute(to) => plot(w, to),
-        Msg::PixelScale => w.with_view(|v| View { pixel: v.pixel % 4 + 1, ..v }),
         Msg::Showroom(step) => {
             let n = crate::content::gallery(&w.galaxy, w.here()).len() as i32;
             let next = w.view.showroom.map_or(0, |i| (i as i32 + step).rem_euclid(n)) as usize;
@@ -319,7 +323,12 @@ pub fn update(w: World, msg: Msg) -> World {
             }
             w.with_view(|v| View { heading: Some(dir), autopilot: true, engage: false, route: vec![], ..v })
         }
-        Msg::Stop => w.with_view(|v| View { autopilot: false, heading: None, engage: false, cruise: false, route: vec![], ..v }).note("All stop.", INFO),
+        Msg::Stop => {
+            let pid = w.player.ship;
+            w.with_view(|v| View { autopilot: false, heading: None, engage: false, cruise: false, route: vec![], ..v })
+                .with_ship(pid, |s| Ship { controls: Controls { shield: s.controls.shield, ..Controls::default() }, ..s })
+                .note("All stop.", INFO)
+        }
         Msg::CamOrbit(d) => w.with_view(|v| {
             let o = v.cam.orbit;
             View { cam: Camera { orbit: glam::Vec2::new(o.x - d.x * 0.005, (o.y - d.y * 0.005).clamp(-1.45, 1.45)), ..v.cam }, ..v }

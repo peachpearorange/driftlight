@@ -23,6 +23,8 @@ pub const LEVELS: u32 = 6;
 
 #[derive(Clone, Copy, Debug)]
 pub struct MatInfo {
+    // DECISION baked-atlases [deliberate]: Every material is baked at startup into two atlases (albedo with an emission mask; roughness, metalness, occlusion and relief), each mip level stored with a one-texel wrapped border.
+    //   why: hardware bilinear filtering still tiles seamlessly, and there are no texture files.
     /// Block origin in atlas pixels.
     pub tile: (u32, u32),
     pub emissive: f32,

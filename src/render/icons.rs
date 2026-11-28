@@ -1,97 +1,90 @@
-//! Multi-colour 9×9 pixel icons, drawn as palette strings.
-//!
-//! Palette: `.` clear, `k` outline, `w` white, `s` silver, `d` dark grey,
-//! `y` yellow, `Y` amber, `o` orange, `r` red, `R` dark red, `g` green,
-//! `G` dark green, `c` cyan, `b` blue, `B` navy, `p` purple, `P` pink,
-//! `n` brown, `t` tan. Monochrome emblems use `w` and are tinted at draw time.
+//! Abstract symbols, written in the font's path language (see
+//! `render::font`) in an 8 x 8 box, drawn in a 9 x 9 cell. Each symbol has
+//! its own colour, multiplied by the widget's tint.
 
+// DECISION abstract-symbols [deliberate]: Icons are abstract monoline symbols in the font's own vector path language, one colour each (commodities keep their identifying colours), multiplied by the widget's tint; faction emblems are white and tinted per faction.
+//   why: they share the typeface's weight and stay sharp at any size, and colour does the identifying.
 use crate::ui::widgets::Icon;
+use glam::{Vec2, Vec4};
 
-pub const SIZE: u32 = 9;
-pub const CELL: u32 = 10;
-pub const PER_ROW: u32 = 9;
+/// Cell size in UI units (the same as the old 9 x 9 icons).
+pub const SIZE: f32 = 9.0;
+/// Symbols are authored in an 8 x 8 box placed here in the cell.
+pub const ORIGIN: Vec2 = Vec2::new(0.5, 0.5);
 
-fn colour(c: char) -> Option<[u8; 4]> {
-    let rgb = match c {
-        'k' => 0x0b0e14,
-        'w' => 0xf4f6fa,
-        's' => 0xa9b3bf,
-        'd' => 0x4b5563,
-        'y' => 0xffd84a,
-        'Y' => 0xd49a1e,
-        'o' => 0xff8a2a,
-        'r' => 0xff4a3d,
-        'R' => 0x9e1c1c,
-        'g' => 0x6be36b,
-        'G' => 0x2e8a43,
-        'c' => 0x5fe6ff,
-        'b' => 0x3d8bff,
-        'B' => 0x22397a,
-        'p' => 0xb46bff,
-        'P' => 0xff7ae0,
-        'n' => 0x8a5a32,
-        't' => 0xd9b98a,
-        _ => return None,
-    };
-    Some([(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255])
-}
-
-pub fn art(i: Icon) -> &'static str {
+pub fn path(i: Icon) -> &'static str {
     use Icon::*;
     match i {
-        Credits => "..kkkkk..|.kyyyyyk.|kyyYkYyyk|kyYyyyYyk|kyyYYYyyk|kyYyyyYyk|kyyYkYyyk|.kyyyyyk.|..kkkkk..",
-        Cargo => "kkkkkkkkk|knnnnnnnk|kntnnntnk|knntnntnk|knnntnnnk|knntnntnk|kntnnntnk|knnnnnnnk|kkkkkkkkk",
-        Shield => ".kkkkkkk.|kccccccck|kcwccccck|kcwccccck|kccccccck|.kccccck.|.kccccck.|..kccck..|...kkk...",
-        Hull => "kkkkkkkkk|ksssssssk|ksdsssdsk|ksssssssk|kdddddddk|ksssssssk|ksdsssdsk|ksssssssk|kkkkkkkkk",
-        Flux => "....kk...|...kpk...|..kpPk...|.kpPPkkk.|kpPPPPPpk|.kkkPPpk.|...kPpk..|...kpk...|...kk....",
-        Laser => ".........|kk.......|kckk.....|kcwckkkkk|kcwwwwwwc|kcwckkkkk|kckk.....|kk.......|.........",
-        Cannon => ".........|.........|kkkkk....|ksssskkkk|kddddsssk|ksssskkkk|kkkkk....|.........|.........",
-        Missile => ".........|.k.......|korkkkkk.|kossssswk|korsssswk|kossssswk|korkkkkk.|.k.......|.........",
-        Mining => "......kk.|.....kyk.|....kyk..|...kyk...|..kkk....|.kssk....|kssk.....|ksk......|kk.......",
-        Ore => "...kkk...|..kndnk..|.kndYdnk.|kndddndnk|kdnYdddnk|kndddYnk.|.kndndk..|..kkkk...|.........",
-        Ice => "....k....|...kwk...|..kcwck..|.kcwccck.|kccwcbcck|.kcbccck.|..kcbck..|...kck...|....k....",
-        Crystal => "...k.k...|..kpkPk..|..kpkPk..|.kpPkPPk.|.kpPkpPk.|kpPPkpPPk|kpPkkkPPk|.kkk.kkk.|.........",
-        Alloy => ".........|.........|..kkkkkk.|.kssswsk.|kssswssk.|kdddddk..|kkkkkkk..|.........|.........",
-        Fuel => "..kkkkk..|..kdddk..|.kooooook|.korrrrok|.koryyrok|.korrrrok|.kooooook|.kkkkkkk.|.........",
-        Food => "....kk...|...kGk...|..kkkkk..|.kgggggk.|kgGgggGgk|kgggGgggk|.kgggggk.|..kkkkk..|.........",
-        Electronics => ".k.k.k.k.|kkkkkkkkk|kGGGGGGGk|kGykkyGGk|kGkGGkGGk|kGykkyGyk|kGGGGGGGk|kkkkkkkkk|.k.k.k.k.",
-        Munitions => "..k...k..|.kYk.kYk.|.kyk.kyk.|.kYk.kYk.|.kYk.kYk.|.kYk.kYk.|.kdk.kdk.|.kkk.kkk.|.........",
-        Biogel => "....k....|...kck...|..kcPck..|.kcPccck.|kccccPcck|kcPcccPck|.kccPcck.|..kkkkk..|.........",
-        Station => "....k....|...kck...|.kkkskkk.|kssswsssk|kdskkksdk|kssswsssk|.kkkskkk.|...kck...|....k....",
-        Gate => "..kkkkk..|.kpdddpk.|kpk...kpk|kd.kck.dk|kd.kck.dk|kd.kck.dk|kpk...kpk|.kpdddpk.|..kkkkk..",
-        Ship => "....k....|...kwk...|...kck...|..kswsk..|.kssssk..|ksskssskk|kdk.k.kdk|kok...kok|.k.....k.",
-        Star => "....y....|...yyy...|.y.ywy.y.|..ywwwy..|yywwwwwyy|..ywwwy..|.y.ywy.y.|...yyy...|....y....",
-        Planet => "...kkk...|.kkbbbkk.|kbbgbbbbk|kbgggbbbk|kbbgbbgbk|kbbbbbggk|.kkbbbkk.|...kkk...|.........",
-        Mission => ".kkkkkk..|.kwwwwwk.|.kwkkwwkk|.kwwwwwyk|.kwkkkwyk|.kwwwwwyk|.kwkkwwk.|.kwwwwwk.|.kkkkkkk.",
-        Crew => "...kkk...|..ktttk..|..ktttk..|...kkk...|.kkbbbkk.|kbbbbbbbk|kbbbbbbbk|kbbbbbbbk|kkkkkkkkk",
-        Factory => ".........|.k....kk.|.kk...kk.|.kdk..kk.|.kddkkskk|kssssssk.|ksysysyk.|kssssssk.|kkkkkkkk.",
-        Warning => "....k....|...kyk...|...kyk...|..kykyk..|..kykyk..|.kyykyyk.|.kyyyyyk.|kyyykyyyk|kkkkkkkkk",
-        Skull => ".kkkkkkk.|kwwwwwwwk|kwkkwkkwk|kwkkwkkwk|kwwwkwwwk|.kwwwwwk.|.kwkwkwk.|..kkkkk..|.........",
-        Route => "kk.......|kgk......|.kgkkkk..|..kggggk.|.....kgk.|....kgk..|...kgk...|..kgggk..|..kkkkk..",
-        Rep => "....k....|...kyk...|kkkkykkkk|kyyyyyyyk|.kyyyyyk.|..kyyyk..|.kyykyyk.|.kyk.kyk.|.kk...kk.",
-        Emblem => "...www...|..wwwww..|.ww.w.ww.|www.w.www|wwwwwwwww|www.w.www|.ww.w.ww.|..wwwww..|...www...",
+        Credits => "O4,4 3.3,3.3 M4,1.6 L4,6.4 M2.6,2.8 L5.4,2.8 M2.6,5.2 L5.4,5.2",
+        Cargo => "M0.8,1.2 L7.2,1.2 L7.2,6.8 L0.8,6.8 Z M0.8,3.4 L7.2,3.4 M3,3.4 L3,5 L5,5 L5,3.4",
+        Shield => "M4,0.4 L7.2,1.7 L7.2,4 Q7.2,6.4 4,7.7 Q0.8,6.4 0.8,4 L0.8,1.7 Z",
+        Hull => "M4,0.3 L7.3,2.2 L7.3,5.8 L4,7.7 L0.7,5.8 L0.7,2.2 Z M4,2.6 L5.2,3.3 L5.2,4.7 L4,5.4 L2.8,4.7 L2.8,3.3 Z",
+        Flux => "F4.9,0.2 L1.4,4.5 L3.7,4.5 L3.1,7.8 L6.6,3.5 L4.3,3.5 Z",
+        Laser => "M0.4,4 L7.6,4 M0.4,1.6 L2.8,4 L0.4,6.4 M5.6,2.2 L7.6,2.2 M5.6,5.8 L7.6,5.8",
+        Cannon => "o5.4,4 1.9,1.9 M0.4,4 L2.6,4 M0.4,2.2 L1.8,2.2 M0.4,5.8 L1.8,5.8",
+        Missile => "F7.8,4 L5,1.4 L5,3 L1.6,3 L1.6,5 L5,5 L5,6.6 Z M0.2,2.6 L0.2,5.4",
+        Mining => "M1,7.2 L5.2,3 M2.6,1.2 Q6.8,1.2 6.8,5.4 M4,0.8 L7.2,4",
+        Ore => "F2,1.4 L5.6,0.9 L7.4,3.8 L6.1,6.9 L2.3,7.3 L0.6,4.4 Z",
+        Ice => "M4,0.3 L4,7.7 M0.8,2.2 L7.2,5.8 M7.2,2.2 L0.8,5.8 M3,1 L4,2 L5,1 M3,7 L4,6 L5,7",
+        Crystal => "M4,0.2 L6.6,3 L4,7.8 L1.4,3 Z M1.4,3 L6.6,3 M4,0.2 L4,7.8",
+        Alloy => "M2.2,2.4 L5.8,2.4 L7.4,6.2 L0.6,6.2 Z M1.4,4.3 L6.6,4.3",
+        Fuel => "M4,0.4 Q7,3.8 7,5 Q7,7.6 4,7.6 Q1,7.6 1,5 Q1,3.8 4,0.4 M2.8,5 Q2.8,6.2 4,6.2",
+        Food => "M1,7 Q1,1 7,1 Q7,7 1,7 M1,7 L4.6,3.4",
+        Electronics => "M2,2 L6,2 L6,6 L2,6 Z o4,4 0.8,0.8 M3,2 L3,0.4 M5,2 L5,0.4 M3,6 L3,7.6 M5,6 L5,7.6 M2,3 L0.4,3 M2,5 L0.4,5 M6,3 L7.6,3 M6,5 L7.6,5",
+        Munitions => "M1.8,7.2 L1.8,3 Q1.8,1.6 2.6,1 M4,7.2 L4,2.2 Q4,0.8 4.8,0.2 M6.2,7.2 L6.2,3 Q6.2,1.6 7,1",
+        Biogel => "O4,4 3.3,3.3 M2.8,3 M5.2,3.6 M3.6,5.4 M5.2,5.6",
+        Station => "O4,4 1.6,1.6 M0.3,4 L2.4,4 M5.6,4 L7.7,4 M4,0.3 L4,2.4 M4,5.6 L4,7.7 M0.3,2.8 L0.3,5.2 M7.7,2.8 L7.7,5.2",
+        Gate => "O4,4 3.4,3.4 O4,4 1.4,1.4",
+        Ship => "M4,0.4 L7.2,7.4 L4,5.6 L0.8,7.4 Z",
+        Star => "F4,0 L4.9,3.1 L8,4 L4.9,4.9 L4,8 L3.1,4.9 L0,4 L3.1,3.1 Z",
+        Planet => "O4,4 2.5,2.5 M0.2,6 Q2,4.6 4,4 Q6,3.4 7.8,2",
+        Mission => "M1.4,7.8 L1.4,0.4 L7,2.4 L1.4,4.4",
+        Crew => "O4,2.2 1.6,1.6 M0.9,7.6 Q0.9,4.8 4,4.8 Q7.1,4.8 7.1,7.6",
+        Factory => "M0.6,7.4 L0.6,3.2 L3,4.6 L3,3.2 L5.4,4.6 L5.4,0.8 L7.4,0.8 L7.4,7.4 Z",
+        Warning => "M4,0.5 L7.6,7.2 L0.4,7.2 Z M4,2.8 L4,4.8 M4,6.1",
+        Skull => "M1.2,5 L1.2,3.6 Q1.2,0.7 4,0.7 Q6.8,0.7 6.8,3.6 L6.8,5 L5.4,5 L5.4,7.2 L2.6,7.2 L2.6,5 Z o2.9,3.4 0.8,0.8 o5.1,3.4 0.8,0.8",
+        Route => "O1.4,6.6 1,1 O6.6,1.4 1,1 M2.4,5.6 L3.4,4.6 M4.6,3.4 L5.6,2.4",
+        Rep => "M0.8,4 L4,1.2 L7.2,4 M0.8,7.2 L4,4.4 L7.2,7.2",
+        Emblem => "O4,4 3.5,3.5 o4,4 2,2",
     }
 }
 
-/// Atlas rows appended below the font: (x, y) of the icon's top-left.
-pub fn cell(i: Icon, base_y: u32) -> (u32, u32) {
-    let k = i as u32;
-    ((k % PER_ROW) * CELL, base_y + (k / PER_ROW) * CELL)
+/// The symbol's own colour (linear UI colour, multiplied by the tint).
+pub fn colour(i: Icon) -> Vec4 {
+    use Icon::*;
+    let hex = |c: u32| Vec4::new(((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, 1.0);
+    hex(match i {
+        Credits | Rep => 0xffd84a,
+        Cargo => 0xd9b98a,
+        Shield | Laser | Ice => 0x5fe6ff,
+        Hull | Cannon | Alloy | Station | Factory => 0xc4ccd6,
+        Flux | Crystal | Gate => 0xc58bff,
+        Missile | Fuel => 0xff9a3c,
+        Mining | Warning | Star => 0xffd84a,
+        Ore => 0xd49a5e,
+        Food | Route => 0x6be36b,
+        Electronics => 0x7fe0a0,
+        Munitions => 0xe8b04a,
+        Biogel => 0xff8ae6,
+        Planet | Crew => 0x6aa8ff,
+        Ship | Mission | Skull | Emblem => 0xf4f6fa,
+    })
 }
 
-pub fn rows() -> u32 {
-    (Icon::ALL.len() as u32).div_ceil(PER_ROW)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::font::{parse, Prim};
 
-/// Paint every icon into an RGBA buffer of width `w`, starting at row `base_y`.
-pub fn paint(px: &mut [u8], w: u32, base_y: u32) {
-    for &i in Icon::ALL {
-        let (x0, y0) = cell(i, base_y);
-        for (y, row) in art(i).split('|').enumerate() {
-            for (x, ch) in row.chars().take(SIZE as usize).enumerate() {
-                if let Some(c) = colour(ch) {
-                    let o = (((y0 + y as u32) * w + x0 + x as u32) * 4) as usize;
-                    px[o..o + 4].copy_from_slice(&c);
+    #[test]
+    fn every_symbol_parses_inside_its_cell() {
+        for &i in Icon::ALL {
+            let prims = parse(path(i), ORIGIN);
+            assert!(!prims.is_empty(), "{i:?}");
+            for p in &prims {
+                let (Prim::Stroke(v) | Prim::Fill(v)) = p;
+                for q in v {
+                    assert!(q.x >= 0.3 && q.x <= 8.7 && q.y >= 0.3 && q.y <= 8.7, "{i:?} leaves its cell at {q}");
                 }
             }
         }

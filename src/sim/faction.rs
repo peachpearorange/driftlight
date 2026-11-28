@@ -13,11 +13,16 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+// DECISION factions-from-ids [deliberate]: Factions are generated, not authored: any 16-bit id grows a complete faction (name, colours, temperament, design language) from the id alone. A galaxy just picks which ones live in it.
+//   why: 65,535 possible factions, and nothing about any of them has to be stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct FactionId(pub u16);
 
+// DECISION independents [inferred]: Faction 0 is the independents, who include the player: neutral to everyone, with fixed colours.
 pub const INDEPENDENT: FactionId = FactionId(0);
 
+// DECISION five-ethoses [deliberate]: Every faction has one of five temperaments (mercantile, industrial, military, pirate, collective), which decides where it settles, what it builds and flies, how belligerent it is, and whom it likes.
+//   why: one value drives behaviour, looks and politics, so they stay consistent.
 /// What a faction is *for*. Drives where it settles, what it builds and flies,
 /// and whom it likes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -90,6 +95,7 @@ fn root(g: &mut Gen) -> String {
     format!("{}{}{}", g.pick(ROOT_A), mid, g.pick(ROOT_C))
 }
 
+// DECISION faction-names [inferred]: Faction names combine a made-up root with a noun that fits the ethos ("Mercantile Guild of Iseen", "Vesar Admiralty"); pirates sometimes get a colour instead ("Ashen Knives").
 fn title(ethos: Ethos, g: &mut Gen) -> String {
     let r = root(g);
     let colour = *g.pick(&["Red", "Black", "Iron", "Ashen", "Grey", "Crimson", "Pale", "Hollow", "Silent", "Broken"]);
@@ -127,6 +133,8 @@ pub fn hsv(h: f32, s: f32, v: f32) -> Vec3 {
 
 fn language(ethos: Ethos, g: &mut Gen) -> Language {
     use super::design::*;
+    // DECISION temperament-leans-genome [deliberate]: A faction's genome is random, pulled 30-60% toward its ethos's taste: navies toward sharp flat hulls, traders toward smooth long ones, miners toward boxy sprawl, raiders toward lopsided junk, collectives toward round radial growths.
+    //   why: you can often guess a faction's temperament from its ships, but not always.
     // Temperaments lean the dice, softly: navies like sharp flat hulls,
     // traders smooth long ones, miners boxy sprawl, raiders lopsided junk,
     // collectives round radial growths. Everything else is chance.
@@ -140,6 +148,8 @@ fn language(ethos: Ethos, g: &mut Gen) -> Language {
     Language { genome: Genome::random(g).lean(prior, g.range(0.3, 0.6)), metal: g.range(0.0, 0.8).powi(2), hot_engines: g.chance(0.5) }
 }
 
+// DECISION muted-paint-bright-trim [deliberate]: Hull paint is muted and mid-to-dark, like painted armour; saturation is spent on the trim, which covers only small areas. Light hulls get deep trim, dark hulls bright trim. Pirates are most often dark, then navies.
+//   why: big areas of saturated colour look toy-like.
 /// Paint and trim (sRGB): a dominant hull colour and a contrasting trim,
 /// light hulls with deep trim or dark hulls with bright trim.
 fn colours(ethos: Ethos, hue: f32, g: &mut Gen) -> (Vec3, Vec3) {
@@ -194,6 +204,7 @@ impl Faction {
         let short: String = name.split(|c: char| !c.is_alphabetic()).filter(|w| w.len() > 2 && *w != "of").flat_map(|w| w.chars().next()).take(3).collect::<String>().to_uppercase();
         let short = if short.len() < 3 { name.chars().filter(|c| c.is_alphabetic()).take(3).collect::<String>().to_uppercase() } else { short };
         // Colour: a hue of its own; temperament decides how it is worn.
+        // DECISION ethos-hues [inferred]: Pirates lean toward red hues and navies toward blue; everyone else picks freely.
         let hue = match ethos {
             Ethos::Pirate if g.chance(0.6) => g.range(-0.04, 0.06),
             Ethos::Military if g.chance(0.5) => g.range(0.55, 0.68),
@@ -202,6 +213,7 @@ impl Faction {
         let (paint, trim) = colours(ethos, hue, &mut g);
         let color = hsv(hue, 0.65, 1.0);
         let lamp = hsv(if g.chance(0.6) { hue } else { g.f32() }, 0.55, 1.0);
+        // DECISION ethos-liveries [inferred]: Each ethos picks its livery from a few that fit: battered plate for raiders, workhorse grime for miners, navy plate for militaries, clean finishes for traders and collectives.
         // Liveries: clean paint for most, battered for raiders and miners.
         let pattern = match ethos {
             Ethos::Pirate => *g.pick(&[2u8, 8]),
@@ -220,6 +232,7 @@ impl Faction {
             trim,
             pattern,
             lamp,
+            // DECISION aggression [default]: Pirates are the most belligerent (0.8 to 1), militaries next (0.4 to 0.8), everyone else 0 to 0.5.
             aggression: match ethos {
                 Ethos::Pirate => g.range(0.8, 1.0),
                 Ethos::Military => g.range(0.4, 0.8),
@@ -243,6 +256,7 @@ impl Faction {
         (start.max(1)..=u16::MAX).chain(1..start.max(1)).map(FactionId).filter(|&f| Faction::ethos_of(f) == ethos).nth(k).unwrap_or(FactionId(1))
     }
 
+    // DECISION who-builds-what [inferred]: Pirates build no haulers or capitals, and industrial factions no capitals; everyone else builds every role.
     /// Which roles this faction builds hulls for.
     pub fn builds(&self, role: Role) -> bool {
         match (self.ethos, role) {
@@ -272,6 +286,9 @@ impl FactionId {
     pub fn is_pirate(self) -> bool {
         self.ethos() == Ethos::Pirate && self != INDEPENDENT
     }
+    // DECISION faction-relations [deliberate]: Relations between factions are fixed, symmetric and computed from the pair: everyone hates pirates (pirates mildly dislike each other), navies distrust navies, navies and traders get along, then a seeded rivalry or friendship of up to 0.3 either way.
+    //   why: politics that are consistent and need no storage, with some surprises.
+    //   alt: relations that drift over time with wars and events.
     /// Standing between NPC factions, in [-1, 1]. Symmetric and pure:
     /// temperaments set the baseline, a seeded rivalry or friendship the rest.
     pub fn relation(self, other: FactionId) -> f32 {

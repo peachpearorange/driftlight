@@ -2,6 +2,8 @@
 //! Plain tables; no behaviour beyond lookups.
 
 
+// DECISION nine-commodities [inferred]: The economy trades nine goods: raw ore, ice and crystal; refined alloy and fuel; food; and high-value electronics, munitions and biogel.
+//   why: enough for a production chain with a few links, few enough to learn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Commodity {
     Ore,
@@ -40,6 +42,7 @@ impl Commodity {
             Commodity::Biogel => "Biogel",
         }
     }
+    // DECISION base-prices [default]: Base prices run from 14 cr (ice) to 240 cr (biogel); refined goods are worth several times their inputs.
     pub fn base_price(self) -> f32 {
         match self {
             Commodity::Ore => 18.0,
@@ -62,6 +65,8 @@ pub use super::faction::{Ethos, Faction, FactionId, INDEPENDENT};
 
 // ---- weapons -----------------------------------------------------------------
 
+// DECISION damage-types [deliberate]: Three damage types: kinetic does 1.6x to shields and 0.6x to hull, energy is even, explosive does 0.5x to shields and 1.7x to hull.
+//   why: strip shields with slugs, then finish with warheads, so loadouts matter.
 /// Damage types trade shield damage against hull damage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DamageType {
@@ -126,6 +131,8 @@ pub struct WeaponStats {
 impl WeaponKind {
     pub const ALL: [WeaponKind; 4] = [WeaponKind::PulseLaser, WeaponKind::Autocannon, WeaponKind::Railgun, WeaponKind::Missiles];
 
+    // DECISION weapon-roster [inferred]: Four weapons: an accurate all-round pulse laser, a fast inaccurate autocannon, a slow long-range railgun with big flux cost, and a guided missile rack that costs no flux but eats Munitions.
+    //   why: each fills a distinct role on the damage-type and range axes.
     pub fn stats(self) -> WeaponStats {
         use DamageType::*;
         #[rustfmt::skip]
@@ -175,6 +182,9 @@ impl StationKind {
         }
     }
 
+    // DECISION production-chain [inferred]: Outposts pull ore and ice from nothing; refineries make alloy (from ore) and fuel (from ice); farms grow food from ice or biogel; foundries make electronics and munitions from alloy. Hubs, shipyards and dens only consume. Every station eats food.
+    //   why: a chain long enough that goods have to move between stations, which is what traders and the player do.
+    //   note: crystal has no producer; it only comes from asteroids.
     pub fn recipes(self) -> &'static [Recipe] {
         match self {
             StationKind::Hub => &[
@@ -213,6 +223,8 @@ impl StationKind {
         }
     }
 
+    // DECISION station-markets [inferred]: What a station sells depends on its kind: shipyards and foundries sell every weapon and module, hubs sell trader gear, dens sell raider gear, outposts and refineries sell mining gear. Shipyards build every hull role; other stations build the roles that fit them.
+    //   why: where you are shapes what you can buy, so travel matters.
     /// Weapons on the outfitting rack.
     pub fn sells_weapons(self) -> &'static [WeaponKind] {
         match self {
@@ -251,6 +263,7 @@ impl StationKind {
 
 // ---- crew & industry ---------------------------------------------------------
 
+// DECISION crew-roles [inferred]: Four crew roles: pilot, gunner, engineer and prospector (see `flight::effective_stats`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CrewRole {
     Pilot,
@@ -299,6 +312,8 @@ impl FacilityKind {
             FacilityKind::FabLab => "Fab Lab",
         }
     }
+    // DECISION facilities [inferred]: The player can build five kinds of facility, each producing one good from nothing: mining rigs and ice harvesters need no standing; hydroponics, smelters and fab labs cost more and need good standing with the system's owner.
+    //   why: a late-game money sink and income that grows with reputation.
     /// (product, units per second, price, standing required)
     pub fn spec(self) -> (Commodity, f32, i64, f32) {
         match self {

@@ -12,6 +12,8 @@ pub mod widgets;
 use crate::fp::Pipe;
 use crate::sim::world::World;
 
+// DECISION elm-ui [deliberate]: The UI is Elm-shaped: input becomes messages, `update` applies each message to the world, `view` draws the world as widgets, and then the sim steps.
+//   why: every screen and every player action is a pure function, testable without a window.
 /// One frame of gameplay: messages, piloting, then `n` fixed sim steps.
 pub fn frame(w: World, input: &input::Input, msgs: Vec<msg::Msg>, steps: usize, dt: f32) -> World {
     let w = w.fold_in(msgs, update::update).pipe(|w| input::pilot(w, input)).pipe(|w| map::animate(w, dt * steps.max(1) as f32));

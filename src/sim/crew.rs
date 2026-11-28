@@ -6,6 +6,7 @@ use super::world::*;
 use crate::rng::Gen;
 use glam::Vec3;
 
+// DECISION bar-candidates [deliberate]: Each station's bar offers three crew candidates a day, a pure function of the station and the day, so nothing is stored until you hire.
 /// Who's drinking in the station bar today. Pure in (station, day).
 pub fn candidates(w: &World, station: Id) -> Vec<CrewMember> {
     let mut g = Gen::seeded(station as u64 * 31 + w.day() as u64 * 1_000_003 + 17);
@@ -18,6 +19,7 @@ pub fn candidates(w: &World, station: Id) -> Vec<CrewMember> {
         .collect()
 }
 
+// DECISION crew-costs [default]: Crew charge a signing fee that grows with the square of their skill (1 to 5), plus a daily wage of 40 cr plus 45 per skill point. Your ship's crew capacity limits how many you can hire.
 pub fn signing_fee(c: &CrewMember) -> i64 {
     c.skill as i64 * c.skill as i64 * 120 + 200
 }
@@ -35,7 +37,7 @@ pub fn hire(w: World, station: Id, name: &str) -> World {
     let msg = format!("{} signs on as {} (skill {}).", c.name, c.role.name(), c.skill);
     w.credit(-fee).with_player(|p| {
         let mut crew = p.crew.clone();
-        crew.push_back(c);
+        crew.push(c);
         Player { crew, ..p }
     })
     .note(msg, Vec3::new(0.6, 0.9, 1.0))
@@ -46,6 +48,8 @@ pub fn dismiss(w: World, name: &str) -> World {
     w.with_player(|p| Player { crew, ..p }).note(format!("{} packs their bag.", name), Vec3::new(0.8, 0.8, 0.8))
 }
 
+// DECISION unpaid-walk [inferred]: Crew and wingmen are paid at the turn of each game day; anyone you can't pay leaves.
+//   why: crew is an ongoing cost, not a one-off purchase.
 /// Pay crew at the turn of each day; unpaid crew walk.
 pub fn wages(w: World, _dt: f32) -> World {
     let day = w.day();

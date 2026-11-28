@@ -6,11 +6,19 @@ use super::flight::effective_stats;
 use super::world::*;
 use crate::fp::{update, Pipe};
 use glam::{Quat, Vec3};
-use im::Vector;
+use crate::fp::MapExt;
 
+// DECISION mining-beam [inferred]: The mining beam locks onto the nearest asteroid within 320 m of its surface and within about 25 degrees of the nose. Ore arrives in whole units at 2.5x the ship's mining stat per second and stops when the hold is full.
+//   why: you have to point at a rock and get close, so mining is a bit of flying, not a menu action.
 pub const MINE_RANGE: f32 = 320.0;
+// DECISION overload [inferred]: Filling the flux bar with shields up drops the shields and locks out firing for 4 s.
+//   why: a hard, readable punishment for tanking too long, and a window for the attacker.
+//   alt: a shorter or longer lockout; drop shields but keep guns; scale it by how far past the cap the hit went.
 /// Overload duration, seconds.
 pub const OVERLOAD: f32 = 4.0;
+// DECISION munitions-ammo [inferred]: Missiles are the only ammo-limited weapon. The player spends one Munitions cargo unit per 4 missiles; NPCs never run out.
+//   why: missiles cost money and hold space, so they're a choice; tracking NPC ammo is bookkeeping nobody sees.
+//   alt: NPCs carry ammo too and can run dry in long fights; missiles use flux like everything else.
 /// Missiles per unit of Munitions.
 pub const SALVO_PER_MUNITION: u32 = 4;
 
@@ -20,6 +28,8 @@ fn muzzle(st: &ShipStats, i: usize, n: usize) -> Vec3 {
     Vec3::new(x, -0.2 * st.radius, -st.radius * 0.9)
 }
 
+// DECISION bolt-colours [inferred]: Each weapon kind has a fixed bolt colour, except pulse lasers, which burn in the firing faction's lamp colour. The player's lasers are always cyan (see `volley`), and legendary shots are tinted gold.
+//   why: tells you at a glance what is shooting, and which shots are yours.
 pub fn bolt_color(f: FactionId, k: WeaponKind) -> Vec3 {
     match k {
         WeaponKind::Autocannon => Vec3::new(1.0, 0.8, 0.45),
@@ -55,6 +65,8 @@ pub fn gimbal(s: &Ship) -> Quat {
 
 fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
     let docked = !matches!(w.view.mode, Mode::Flight | Mode::Map) && s.is_player();
+    // DECISION no-fire-when [inferred]: Guns are locked while cruising, overloaded, venting, with the weapons subsystem broken, or (for the player) while in any menu.
+    //   why: cruise is for travel, not fighting; venting and overload are the price of running out of flux.
     if docked || s.controls.cruise || s.overload > 0.0 || s.venting || s.broken(Subsystem::Weapons) || !(s.controls.fire || s.controls.fire2) {
         return None;
     }
@@ -66,7 +78,11 @@ fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
     let swivel = gimbal(s);
     for (i, m) in s.mounts.iter().enumerate() {
         let ws = m.stats();
+        // DECISION guided-on-fire2 [default]: Guided weapons fire on the secondary trigger, everything else on the primary.
         let trigger = if ws.guided { s.controls.fire2 } else { s.controls.fire };
+        // DECISION shared-flux [inferred]: Firing and shield hits fill the same flux bar. A mount won't fire if its shot would overflow it.
+        //   why: one resource makes attack and defence trade off against each other.
+        //   alt: separate capacitors for guns and shields.
         if !trigger || m.cooldown > 0.0 || flux + ws.flux > st.flux_cap || (ws.guided && ammo == 0) {
             continue;
         }
@@ -76,6 +92,8 @@ fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
             v.munitions += 1;
         }
         let aim = Quat::from_euler(glam::EulerRot::YXZ, g.range(-1.0, 1.0) * ws.spread, g.range(-1.0, 1.0) * ws.spread, 0.0);
+        // DECISION legendary-weapon-fx [inferred]: A legendary mount carries one effect: Lucky (1 shot in 6 does triple damage), Twin (two bolts per shot), Explosive (an extra 40% as explosive damage on hit), Vampiric (heals the shooter by 25% of damage dealt to ships). The last two apply in `projectiles`.
+        //   why: simple effects you can feel and read, without new systems.
         let lucky = m.legend == Some(LegendFx::Lucky) && g.chance(1.0 / 6.0);
         let base_color = if s.is_player() && m.kind == WeaponKind::PulseLaser { Vec3::new(0.4, 1.0, 0.9) } else { bolt_color(s.faction, m.kind) };
         let bolts = if m.legend == Some(LegendFx::Twin) { 2 } else { 1 };
@@ -116,10 +134,9 @@ pub fn fire(w: World, _dt: f32) -> World {
 }
 
 fn apply_volley(w: World, v: Volley) -> World {
-    let mut ps = w.projectiles.clone();
-    ps.extend(v.shots);
+    let mut w = w;
+    w.projectiles.extend(v.shots);
     let fired = v.fired;
-    let w = World { projectiles: ps, ..w };
     w.with_ship(v.ship, |s| Ship {
         flux: s.flux + v.flux,
         mounts: s.mounts.iter().enumerate().map(|(i, m)| if fired.contains(&i) { Mount { cooldown: m.stats().cooldown, ..*m } } else { *m }).collect(),
@@ -135,6 +152,8 @@ fn swept_hit(a: Vec3, b: Vec3, c: Vec3, r: f32) -> bool {
     (a + ab * t).distance_squared(c) <= r * r
 }
 
+// DECISION missile-flight [default]: Missiles launch at 40% speed with an upward kick (see `volley`), then accelerate at 260 m/s^2 up to 900 m/s, lead the target by up to 2 s and turn smoothly. They lose lock if the target leaves the system.
+//   why: the slow launch and climb read as a missile rather than a bolt; leading makes them hard to outrun in a straight line.
 /// Guided munitions turn toward their mark and keep accelerating.
 fn guide(w: &World, p: &Projectile, dt: f32) -> Vec3 {
     let Some(t) = p.seek.and_then(|id| w.ships.get(&id)).filter(|t| t.system == p.system) else { return p.vel };
@@ -145,15 +164,20 @@ fn guide(w: &World, p: &Projectile, dt: f32) -> Vec3 {
     dir * speed
 }
 
+// DECISION shield-bubble [inferred]: Raised shields are a sphere 1.35x the hull radius, and shots hit the sphere, so a shielded ship is a bigger target.
+//   why: shots visibly hit the bubble; the bigger hitbox is a small cost of keeping shields up.
+//   alt: always hit-test the hull and only draw the bubble.
 /// Shields bubble out past the hull.
 pub fn shield_radius(st: &ShipStats) -> f32 {
     st.radius * 1.35
 }
 
 pub fn projectiles(w: World, dt: f32) -> World {
-    let (alive, events): (Vector<Projectile>, Vec<Event>) = w.projectiles.iter().fold((Vector::new(), vec![]), |(mut alive, mut evs), p| {
+    let (alive, events): (Vec<Projectile>, Vec<Event>) = w.projectiles.iter().fold((Vec::new(), vec![]), |(mut alive, mut evs), p| {
         let vel = guide(&w, p, dt);
         let next = p.pos + vel * dt;
+        // DECISION shot-hits-first-found [default]: A shot hits the first thing it touches, checked in this order: ships, creatures, asteroids, facilities. It is not necessarily the nearest along its path. Shots pass through the ship that fired them.
+        //   why: none recorded; it's cheap, and it rarely matters with short steps.
         let victim = w
             .ships
             .values()
@@ -162,6 +186,8 @@ pub fn projectiles(w: World, dt: f32) -> World {
             .map(|s| Victim::Ship(s.id))
             .or_else(|| w.creatures.values().filter(|c| c.system == p.system).find(|c| swept_hit(p.pos, next, c.body.pos, creature_radius(c.kind))).map(|c| Victim::Creature(c.id)))
             .or_else(|| w.asteroids.values().filter(|a| a.system == p.system).find(|a| swept_hit(p.pos, next, a.pos, a.radius)).map(|a| Victim::Asteroid(a.id)))
+            // DECISION facilities-no-friendly-fire [inferred]: Only NPC shots can damage facilities; the player's and wingmen's shots pass through.
+            //   why: facilities are all the player's own, so you can't wreck one by accident.
             .or_else(|| w.facilities.values().filter(|f| f.system == p.system && f.health > 0.0 && w.ships.get(&p.owner).is_some_and(|o| !o.is_player() && !o.wing)).find(|f| swept_hit(p.pos, next, f.pos, 16.0)).map(|f| Victim::Facility(f.id)));
         match victim {
             Some(v) => {
@@ -178,7 +204,7 @@ pub fn projectiles(w: World, dt: f32) -> World {
                 evs.push(fx(p.system, if big { FxKind::Flash } else { FxKind::Spark }, next, -vel * 0.02, if big { 0.5 } else { 0.25 }, if big { 14.0 } else { 4.0 }, p.color));
             }
             None if p.ttl > dt => {
-                alive.push_back(Projectile { pos: next, vel, ttl: p.ttl - dt, ..*p });
+                alive.push(Projectile { pos: next, vel, ttl: p.ttl - dt, ..*p });
                 if p.seek.is_some() && (w.time * 20.0) as i64 % 2 == 0 {
                     evs.push(fx(p.system, FxKind::Smoke, p.pos, Vec3::ZERO, 0.6, 2.5, Vec3::splat(0.5)));
                 }
@@ -197,12 +223,16 @@ pub fn creature_radius(k: CreatureKind) -> f32 {
     }
 }
 
+// DECISION hostility-thresholds [inferred]: A faction attacks the player below -25 standing. Pirates attack unless standing is at least 15.
+//   why: pirates are hostile by default but can be won over; ordinary factions need a real offence.
 /// Does `faction` currently want the player dead?
 pub fn hostile_to_player(w: &World, f: FactionId) -> bool {
     let rep = w.player.standing(f);
     rep < -25.0 || (f.is_pirate() && rep < 15.0)
 }
 
+// DECISION hostility-precedence [inferred]: Who fights whom, in priority order: anyone holding a grudge (see `grudge`); opposite sides of the same fleet battle, even if their factions are friends; the player and wingmen as one side, judged by standing; otherwise factions whose relation is below -0.5.
+//   why: battle lines have to hold for fleet fights to read as two sides.
 pub fn hostile(w: &World, a: &Ship, b: &Ship) -> bool {
     let grudge = |x: &Ship, y: &Ship| x.grudge.is_some_and(|(id, until)| id == y.id && until > w.time);
     if grudge(a, b) || grudge(b, a) {
@@ -234,6 +264,8 @@ fn rep_hit(w: World, f: FactionId, amount: f32) -> World {
     }
 }
 
+// DECISION rep-ripple [inferred]: A standing change spreads to other factions in proportion to their relation with the affected one (times 0.4): its friends like you less, its enemies more. Independents and near-neutral factions are untouched.
+//   why: picking sides should matter beyond one faction.
 /// Standing shifts ripple: the victim's friends frown, its enemies smile.
 pub fn rep_ripple(w: World, f: FactionId, amount: f32) -> World {
     let factions = w.galaxy.factions.clone();
@@ -248,12 +280,18 @@ pub fn damage(w: World, victim: Victim, amount: f32, dtype: DamageType, by: Id, 
     match victim {
         Victim::Ship(id) => {
             let Some(s) = w.ships.get(&id).cloned() else { return w };
+            // DECISION safe-in-menus [inferred]: The player can't be damaged while in a menu (docked tabs and the like), only in flight or on the galaxy map. The map is not a safe place to pause.
             if s.is_player() && !matches!(w.view.mode, Mode::Flight | Mode::Map) {
                 return w;
             }
             let st = s.stats();
             let was_hostile = w.ships.get(&by).is_some_and(|b| hostile(&w, b, &s));
+            // DECISION broken-reactor-vulnerable [default]: A ship with a broken reactor takes 1.5x damage.
+            // DECISION persona-combat-perks [default]: The Idealist persona deals 15% more damage to pirates; the Mercenary earns 25% more bounty (in `destroy`).
             let amount = amount * if s.broken(Subsystem::Reactor) { 1.5 } else { 1.0 } * if by_player && s.faction.is_pirate() && w.player.perk(Persona::Idealist) { 1.15 } else { 1.0 };
+            // DECISION shields-absorb-all [inferred]: While shields are up the hull takes nothing: damage goes into flux instead, scaled by damage type and shield efficiency. The hit that overloads the shields is absorbed in full.
+            //   why: shields are a resource bar rather than damage reduction, which pairs with overload.
+            //   alt: shields soak a percentage; damage bleeds through at high flux.
             let s2 = if s.shielded() {
                 let flux = s.flux + amount * dtype.vs_shield() * st.shield_eff;
                 if flux >= st.flux_cap {
@@ -265,6 +303,8 @@ pub fn damage(w: World, victim: Victim, amount: f32, dtype: DamageType, by: Id, 
                 Ship { hull: s.hull - amount * dtype.vs_hull(), ..s.clone() }
             };
             let overloaded = s2.overload > 0.0 && s.overload <= 0.0;
+            // DECISION legendary-mutation [deliberate]: The first time a legendary ship drops below 45% hull it mutates: +30% hull, flux and overload cleared, subsystems repaired.
+            //   why: a second phase makes legendary fights feel like boss fights.
             // Legendaries shrug off their first brush with death.
             let mutates = s2.legend.is_some_and(|l| !l.mutated) && s2.hull < st.hull * 0.45 && s2.hull > 0.0;
             let s2 = if mutates { Ship { hull: s2.hull + st.hull * 0.3, flux: 0.0, overload: 0.0, venting: false, subsys: [1.0; 4], legend: s2.legend.map(|l| Legend { mutated: true, ..l }), ..s2 } } else { s2 };
@@ -275,6 +315,10 @@ pub fn damage(w: World, victim: Victim, amount: f32, dtype: DamageType, by: Id, 
                 w
             };
             let hull = s2.hull;
+            // DECISION grudge [inferred]: Any hit makes the victim hostile to the shooter for 40 s, whatever their factions think of each other.
+            //   why: ships fight back, so stray fire has consequences.
+            // DECISION rep-cost-of-attack [inferred]: Opening fire on a ship that wasn't hostile costs 1.5 standing with its faction (rippled). The hit gives it a grudge, so further hits within 40 s cost nothing more.
+            //   alt: a cost on every hit; no cost until the kill.
             let s2 = Ship { calm: 0.0, grudge: Some((by, w.time + 40.0)), ..s2 };
             let w = World { ships: w.ships.update(id, s2), ..w }.pipe_if(by_player && !was_hostile && !s.is_player(), |w| rep_ripple(w, s.faction, -1.5));
             let w = if overloaded {
@@ -289,6 +333,7 @@ pub fn damage(w: World, victim: Victim, amount: f32, dtype: DamageType, by: Id, 
             let Some(c) = w.creatures.get(&id).cloned() else { return w };
             let health = c.health - amount;
             if health > 0.0 {
+                // DECISION creature-loot [inferred]: Hurt creatures flee. Killing one gives the player up to 6 biogel, limited by free cargo.
                 return World { creatures: w.creatures.update(id, Creature { health, fear: 12.0, ..c }), ..w };
             }
             let w = explode(w, c.system, c.body.pos, 30.0, Vec3::new(0.5, 1.0, 1.0));
@@ -317,7 +362,9 @@ pub fn damage(w: World, victim: Victim, amount: f32, dtype: DamageType, by: Id, 
         }
         Victim::Asteroid(id) => {
             let _ = at;
-            let asteroids = update(w.asteroids.clone(), &id, |a| Asteroid { amount: (a.amount - amount * 0.2).max(0.0), ..a });
+            // DECISION shooting-rocks [inferred]: Shooting an asteroid destroys ore (20% of the damage) without collecting any; only the mining beam yields ore.
+            //   why: guns shouldn't be a faster way to mine.
+            let asteroids = update(w.asteroids, &id, |a| Asteroid { amount: (a.amount - amount * 0.2).max(0.0), ..a });
             World { asteroids, ..w }
         }
     }
@@ -352,6 +399,10 @@ fn destroy(w: World, id: Id, by: Id, at: Vec3) -> World {
         return w;
     }
     let w = super::fleets::affinity(w, if s.faction.is_pirate() { "pirate" } else if was_hostile { "enemy" } else { "innocent" });
+    // DECISION bounties [inferred]: Only pirates carry bounties: 1/40 of the ship's price, at least 250 cr, times 4 for legendaries.
+    //   why: pirate hunting is the sanctioned way to make money from combat.
+    // DECISION kill-standing [default]: Every player kill costs 12 standing with the victim's faction (rippled), pirates and ships already hostile included.
+    //   alt: no penalty for killing ships that were already hostile.
     let bounty = if s.faction.is_pirate() { (s.stats().price / 40).max(250) * if s.legend.is_some() { 4 } else { 1 } } else { 0 };
     let bounty = if w.player.perk(Persona::Mercenary) { bounty * 5 / 4 } else { bounty };
     let w = World { player: Player { kills: w.player.kills + 1, ..w.player.clone() }, ..w }.pipe(|w| rep_ripple(w, s.faction, -12.0));
@@ -401,6 +452,8 @@ pub fn mining(w: World, dt: f32) -> World {
             let s = Ship { beam: Some(hit), ore_acc: acc - whole, cargo: super::economy::add_cargo(s.cargo, a.ore, whole as i64), ..s };
             let full = s.free_cargo() == 0;
             let remaining = a.amount - took;
+            // DECISION asteroid-depletion [inferred]: Mined asteroids shrink as they empty, to no less than 35% of their size, and burst when less than half a unit is left.
+            //   why: visible progress; a worked-out field looks worked out.
             let shrink = (remaining / (a.radius * a.radius * 0.4)).max(0.0).sqrt().max(0.35);
             let w = World { ships: w.ships.update(id, s), ..w };
             let w = if remaining <= 0.5 {

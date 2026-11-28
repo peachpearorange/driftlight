@@ -2,6 +2,7 @@
 //! `DRIFTLIGHT_DEMO=battle|pocket|tacs|workshop|crew` to begin in the thick
 //! of something. Each is a pure `World -> World`.
 
+use crate::fp::MapExt;
 use super::world::*;
 use super::{fleets, sites, tacs};
 use glam::{Quat, Vec3};
@@ -13,7 +14,7 @@ fn undock(w: World) -> World {
 fn loaded(w: World) -> World {
     w.with_player(|p| Player {
         scrap: Scrap::ALL.iter().map(|&s| (s, 18u32)).collect(),
-        stash: im::vector![
+        stash: vec![
             Loot::Weapon { kind: super::data::WeaponKind::Autocannon, legend: Some(LegendFx::Twin), tune: None },
             Loot::Weapon { kind: super::data::WeaponKind::Railgun, legend: Some(LegendFx::Explosive), tune: Some(Tune::Gyro) },
             Loot::Weapon { kind: super::data::WeaponKind::PulseLaser, legend: None, tune: Some(Tune::Loader) },
@@ -54,7 +55,7 @@ pub fn stage(w: World, name: &str) -> World {
         "pocket" | "tacs" => {
             let w = undock(wing(loaded(w)));
             let Some(id) = w.sites.values().find(|s| s.system == w.here() && s.kind == SiteKind::Base).map(|s| s.id) else { return w };
-            let w = World { sites: crate::fp::update(w.sites.clone(), &id, |s| Site { scan: 1.0, ..s }), ..w };
+            let w = World { sites: crate::fp::update(w.sites, &id, |s| Site { scan: 1.0, ..s }), ..w };
             let site = w.sites[&id].clone();
             let w = sites::accelerate(w, &site, None).with_view(|v| View { help: false, ..v });
             if name == "pocket" {

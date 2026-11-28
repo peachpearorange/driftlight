@@ -1,6 +1,7 @@
 //! Population control: a pure "what's missing?" query, then a fold that
 //! adds it. Keeps every system lively without scripting.
 
+use crate::fp::MapExt;
 use super::data::*;
 use super::design::catalog;
 use super::gen::{new_ship, spawn_asteroid};
@@ -28,6 +29,8 @@ fn role_of(b: &Brain) -> Option<Job> {
     }
 }
 
+// DECISION traffic-quotas [inferred]: Each system keeps a quota of traffic set by its owner: 4 traders (5 under traders, 1 in pirate space), 2 miners per asteroid field, 2 or 3 patrols in lawful space, and 4 pirates in pirate space, 2 in independent space and 1 next to pirate space.
+//   why: the owner's temperament shows in who you meet there.
 fn quota(w: &World, sys: &StarSystem, role: Job) -> usize {
     let near_pirates = sys.lanes.iter().any(|&l| w.sys(l).owner.is_pirate());
     let ethos = if sys.owner == INDEPENDENT { None } else { Some(sys.owner.ethos()) };
@@ -45,6 +48,7 @@ fn quota(w: &World, sys: &StarSystem, role: Job) -> usize {
     }
 }
 
+// DECISION who-flies-where [inferred]: Pirates come from whoever raids that system; traders, miners and patrols fly the owner's flag, except in pirate space (independents) and independent space, where the industrial faction mines.
 fn faction_for(w: &World, sys: &StarSystem, role: Job) -> FactionId {
     match role {
         Job::Pirate => w.galaxy.pirates_near(sys.id),
@@ -65,6 +69,8 @@ fn design_for(g: &mut Gen, role: Job, faction: FactionId, generation: u32) -> De
         Job::Pirate => (*g.pick(&[Role::Fighter, Role::Fighter, Role::Courier, Role::Gunship, Role::Gunship]), *g.pick(&[0u8, 0, 1, 1, 2])),
     };
     let r = if faction.get().builds(r) { r } else { Role::Gunship };
+    // DECISION mixed-generations [inferred]: 70% of new ships fly the current generation's designs and 30% the previous one.
+    //   why: old models fade out gradually rather than vanishing.
     // Mostly this generation's hulls, some from the last one still flying.
     let gen = if g.chance(0.3) { generation.saturating_sub(1) } else { generation };
     *g.pick(&catalog(faction, r, tier, gen, 3))
@@ -79,6 +85,8 @@ fn brain_for(role: Job, at: Vec3, now: f64) -> Brain {
     }
 }
 
+// DECISION spawn-points [inferred]: New lawful ships launch from a station and new pirates from a den, or from a gate if the system has none.
+//   why: ships come from somewhere; nothing pops into existence in open space.
 /// Where do new ships appear? At a station (or a gate, for pirates).
 fn spawn_point(w: &World, sys: SysId, role: Job, g: &mut Gen) -> Vec3 {
     let stations: Vec<Vec3> = w.stations.values().filter(|s| s.system == sys && (role == Job::Pirate) == (s.kind == StationKind::Den)).map(|s| s.pos).collect();
@@ -95,6 +103,7 @@ fn spawn(w: World, sys: SysId, role: Job) -> World {
     let generation = w.generation();
     let ((design, pos, name, yaw), rng) = rng.run(|g| (design_for(g, role, faction, generation), spawn_point(&w, sys, role, g), names::ship(g), g.range(0.0, 6.28)));
     let w = World { rng, ..w };
+    // DECISION squads [inferred]: Patrols always fly with 1 to 3 escorts; half of pirate spawns bring 1 or 2. One pirate in twenty is legendary.
     // Warships travel in squads: a leader and a few escorts in formation.
     let ((escorts, legend), w) = w.roll(|g| {
         let n = match role {
@@ -141,6 +150,7 @@ fn missing(w: &World) -> Vec<(SysId, Job)> {
         .collect()
 }
 
+// DECISION creature-numbers [default]: A system with fauna keeps 6 lumen rays or 3 void eels, living 6 to 10 km from the star.
 fn creature_quota(kind: CreatureKind) -> usize {
     match kind {
         CreatureKind::LumenRay => 6,
@@ -179,6 +189,8 @@ fn regrow_rock(w: World, field: usize) -> World {
     World { asteroids: w.asteroids.update(id, rock), ..w }
 }
 
+// DECISION gentle-repopulation [inferred]: Every 8 s, each system gets at most one new ship per missing role, missing creatures come back, and mined-out rocks regrow, but never in the system the player is in.
+//   why: losses are replaced steadily, and you never see a rock appear.
 /// Fill one missing slot per (system, role) — gentle, continuous repopulation.
 pub fn populate(w: World, dt: f32) -> World {
     let t = w.timers.spawn + dt;

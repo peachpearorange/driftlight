@@ -1,6 +1,7 @@
 //! Command mode (click-to-fly), the 3D maps and gimballed guns, driven
 //! through the same Msg/update path the UI uses.
 
+use driftlight::fp::MapExt;
 use driftlight::sim::data::*;
 use driftlight::sim::world::*;
 use driftlight::sim::{gen, step};

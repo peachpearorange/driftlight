@@ -1,5 +1,6 @@
 //! Player journeys driven through the same Msg/update path the UI uses.
 
+use driftlight::fp::MapExt;
 use driftlight::sim::data::*;
 use driftlight::sim::world::*;
 use driftlight::sim::{gen, step};
@@ -172,7 +173,7 @@ fn outfitting_swaps_weapons_for_credits() {
     let w = gen::new_world(22);
     let station = match w.view.mode { Mode::Docked { station, .. } => station, _ => panic!() };
     // Find a rack that sells something other than what we carry.
-    let w = World { stations: w.stations.update(station, Station { kind: StationKind::Shipyard, ..w.stations[&station].clone() }), ..w };
+    let w = w.with_station(station, |s| Station { kind: StationKind::Shipyard, ..s });
     let w = w.credit(50_000);
     let before = w.player.credits;
     let old = w.player_ship().unwrap().mounts[0].kind;

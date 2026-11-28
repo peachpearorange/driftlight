@@ -36,6 +36,7 @@ impl Input {
     }
 }
 
+// DECISION key-bindings [inferred]: Controls follow common space-sim habits: WASD to thrust and strafe, Space and Ctrl to lift, Q/E to roll, Shift to boost, C for cruise, Tab/T to target, G for autopilot, F to dock or interact, J to jump, M for the map, Z for shields, X to vent, B to scan, V for TACS, number keys for station tabs.
 pub fn key_msg(mode: Mode, k: KeyCode) -> Option<Msg> {
     use KeyCode::*;
     let flying = matches!(mode, Mode::Flight);
@@ -54,7 +55,6 @@ pub fn key_msg(mode: Mode, k: KeyCode) -> Option<Msg> {
         V if flying => Msg::Tacs,
         N => Msg::ToggleMouseSteer,
         K => Msg::Showroom(0),
-        P => Msg::PixelScale,
         Escape if matches!(mode, Mode::Map) => Msg::ToggleMap,
         Escape | Enter if matches!(mode, Mode::Docked { .. }) => Msg::Undock,
         Key1 if !flying => Msg::Tab(crate::sim::world::Tab::Market),
@@ -73,7 +73,6 @@ fn showroom_msg(k: KeyCode) -> Option<Msg> {
         KeyCode::K | KeyCode::Escape => Some(Msg::CloseShowroom),
         KeyCode::RightBracket | KeyCode::Period | KeyCode::Right => Some(Msg::Showroom(1)),
         KeyCode::LeftBracket | KeyCode::Comma | KeyCode::Left => Some(Msg::Showroom(-1)),
-        KeyCode::P => Some(Msg::PixelScale),
         _ => None,
     }
 }
@@ -99,7 +98,6 @@ fn map_messages(w: &World, input: &Input) -> Vec<Msg> {
             F => Some(Msg::MapFocus),
             C | Home => Some(Msg::MapHome),
             H | F1 => Some(Msg::ToggleHelp),
-            P => Some(Msg::PixelScale),
             k => ui_scale_msg(k),
         })
         .collect();
@@ -152,6 +150,8 @@ pub fn messages(w: &World, input: &Input) -> Vec<Msg> {
     let keys = input.pressed.iter().filter_map(|&k| key_msg(w.view.mode, k).or_else(|| ui_scale_msg(k)));
     let zoom = (input.wheel != 0.0).then(|| Msg::Zoom(-input.wheel.signum() * 0.12));
     let mut out: Vec<Msg> = keys.chain(zoom).collect();
+    // DECISION command-mode [deliberate]: Command mode is the mouse-only way to fly: click a marker to approach it, click empty space to hold that heading, drag to look round a camera hung in world space, and use the ATTACK / MINE / DOCK / JUMP / STOP buttons. Esc stops.
+    //   why: the player asked to fly with just the mouse by clicking where to go; the camera holds still so a click lands where you aimed even as the ship turns.
     // Command mode: the pointer gives orders. Click space to head that way,
     // drag to look around.
     if w.view.mode == Mode::Flight && !w.view.mouse_steer && input.screen.y > 0.0 {
@@ -169,6 +169,8 @@ pub fn messages(w: &World, input: &Input) -> Vec<Msg> {
     out
 }
 
+// DECISION cursor-aim [deliberate]: In pilot mode the guns aim along the ray under the cursor, out to the target's range if the ray passes within about 14 degrees of it, else 900 m; mounts swivel up to `GIMBAL` toward that.
+//   why: what's under the cursor is what gets hit, so the aim never waits on the ship (or the camera) to finish turning.
 /// Where the pointer aims the guns in pilot mode: along the ray under the
 /// cursor, out to the target if the ray passes near it, else a set range.
 fn cursor_aim(w: &World, me: &Ship, input: &Input) -> Vec3 {
@@ -196,17 +198,25 @@ pub fn pilot(w: World, input: &Input) -> World {
     let mut turn = Vec3::new(input.axis(Down, Up), input.axis(Right, Left), input.axis(E, Q));
     let pilot_mode = w.view.mouse_steer;
     let aim = if pilot_mode && !input.over_ui && input.screen.y > 0.0 { cursor_aim(&w, &me, input) } else { Vec3::ZERO };
+    // DECISION mouse-steering [deliberate]: By default the mouse steers like a virtual joystick: the offset from screen centre sets the turn rate. Full rate is reached 45% of the screen height from centre, past a dead zone of 5% of that, along an expo curve (25% linear, 75% cubic). N toggles to command mode, where the cursor is free and clicks give orders (arrow keys still steer).
+    //   why: the earlier linear curve, saturating at 32% of the height, made small nudges hard turns; the cubic part gives fine aim near the centre while keeping full rate at the edge.
     if pilot_mode && !input.over_ui && input.screen.y > 0.0 {
-        let off = (input.mouse - input.screen * 0.5) / (input.screen.y * 0.32);
-        let dead = |x: f32| if x.abs() < 0.06 { 0.0 } else { (x - 0.06 * x.signum()) / 0.94 };
-        turn.y -= dead(off.x).clamp(-1.0, 1.0);
-        turn.x -= dead(off.y).clamp(-1.0, 1.0);
+        let off = (input.mouse - input.screen * 0.5) / (input.screen.y * 0.45);
+        let curve = |x: f32| {
+            let a = ((x.abs() - 0.05) / 0.95).clamp(0.0, 1.0);
+            (0.25 * a + 0.75 * a * a * a) * x.signum()
+        };
+        turn.y -= curve(off.x);
+        turn.x -= curve(off.y);
     }
     let manual = thrust != Vec3::ZERO || input.axis(Down, Up) != 0.0 || input.axis(Right, Left) != 0.0;
     let threat = w.ships.values().any(|o| o.system == me.system && o.body.pos.distance(me.body.pos) < 1_500.0 && hostile(&w, &me, o));
+    // DECISION cruise-cutout [deliberate]: Cruise drops out automatically when a hostile comes within 1.5 km.
+    //   why: you can't be ambushed at nine times speed with no way to react, and you can't skip fights by cruising through them.
     let w = if threat && w.view.cruise { w.with_view(|v| View { cruise: false, ..v }).note("Hostiles near: cruise disengaged.", Vec3::new(1.0, 0.5, 0.4)) } else { w };
+    // DECISION manual-overrides-autopilot [inferred]: Any thrust or keyboard steering cancels the autopilot (and a command-mode heading or engagement).
     let w = if manual && w.view.autopilot { w.with_view(|v| View { autopilot: false, heading: None, engage: false, ..v }) } else { w };
-    // In command mode the left button gives orders rather than firing.
+    // DECISION mouse-buttons [inferred]: In pilot mode left mouse fires guns, right mouse runs the mining beam, middle mouse or R fires missiles; clicks over UI never shoot. In command mode the buttons give orders instead.
     let fire = pilot_mode && input.buttons[0] && !input.over_ui;
     let mine = pilot_mode && input.buttons[1] && !input.over_ui;
     let fire2 = (input.buttons[2] && !input.over_ui) || input.down(R);

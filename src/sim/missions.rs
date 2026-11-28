@@ -3,6 +3,7 @@
 //! Boards are a *pure function* of (station, day) — nothing is stored until
 //! you accept, and `player.taken` remembers which slots you've claimed.
 
+use crate::fp::{MapExt, SetExt};
 use super::data::*;
 use super::economy::{add_cargo, held, price};
 use super::gen::new_ship;
@@ -25,6 +26,8 @@ fn offer_rng(station: Id, day: u32) -> Gen {
     Gen::seeded(r.fork(3).next_u64().0)
 }
 
+// DECISION job-boards [deliberate]: Each station's job board is a pure function of the station and the day: 2 to 4 offers, nothing stored until you accept, and taken slots remembered so they don't come back.
+//   why: endless contracts at no storage cost, and the board is stable within a day.
 /// Today's jobs at a station.
 pub fn offers(w: &World, station: Id) -> Vec<Offer> {
     let Some(st) = w.stations.get(&station) else { return vec![] };
@@ -35,11 +38,13 @@ pub fn offers(w: &World, station: Id) -> Vec<Offer> {
     (0..n as u8)
         .filter_map(|slot| {
             let roll = g.f32();
+            // DECISION mission-mix [inferred]: About a third of offers are bounties (never from pirates or independents), about a third courier runs to a station within 3 jumps, and the rest procurement of whatever this station is shortest of. All have 4 game days to complete.
             let kind_is_bounty = roll < 0.35 && !st.faction.is_pirate() && st.faction != INDEPENDENT;
             let deadline = w.time + DAY_LENGTH * 4.0;
             let m = if kind_is_bounty {
                 let sys = w.galaxy.systems.iter().filter(|s| w.galaxy.hops(st.system, s.id) <= 2).map(|s| s.id).collect::<Vec<_>>();
                 let target_sys = *g.pick(&sys);
+                // DECISION mission-rewards [default]: Bounties pay 1,500 to 4,000 cr plus 400 per jump and +6 standing; courier runs 350 cr plus 450 per jump and 20 per unit, +3 standing plus 1 per jump; procurement pays 1.6x the station's current price for the goods, +3 standing.
                 let reward = 1_500 + g.int(0, 10) as i64 * 250 + 400 * w.galaxy.hops(st.system, target_sys) as i64;
                 let name = names::person(&mut g);
                 Mission {
@@ -96,6 +101,7 @@ pub fn accept(w: World, station: Id, slot: u8) -> World {
             return w.note("Not enough cargo space for the consignment.", Vec3::new(1.0, 0.5, 0.4));
         }
     }
+    // DECISION six-contracts [default]: You can hold at most six contracts at once. Courier contracts load their sealed cargo into your hold on accepting, so you need the space.
     if w.player.missions.len() >= 6 {
         return w.note("You can only juggle six contracts at once.", Vec3::new(1.0, 0.5, 0.4));
     }
@@ -111,12 +117,14 @@ pub fn accept(w: World, station: Id, slot: u8) -> World {
     let title = mission.title.clone();
     w.with_player(|p| {
         let mut ms = p.missions.clone();
-        ms.push_back(mission);
+        ms.push(mission);
         Player { missions: ms, ..p }
     })
     .note(format!("Accepted: {}", title), GOOD)
 }
 
+// DECISION real-bounty-marks [deliberate]: A bounty's mark is a real pirate ship spawned 6 to 9 km out in the target system, flagged as wanted. It lurks there until killed.
+//   why: bounties are found and fought in the world, not abstracted.
 /// Bounty marks are real pirate ships, flagged as wanted.
 fn spawn_mark(w: World, m: Mission, system: SysId) -> (Mission, World) {
     let (id, w) = w.fresh_id();
@@ -140,13 +148,15 @@ fn complete(w: World, m: &Mission) -> World {
         .credit(m.reward)
         .with_player(|p| {
             let missions = p.missions.iter().filter(|x| x.id != m.id).cloned().collect();
-            let rep = p.rep.update(m.faction, (p.standing(m.faction) + m.rep).min(100.0));
+            let v = (p.standing(m.faction) + m.rep).min(100.0);
+            let rep = p.rep.update(m.faction, v);
             Player { missions, rep, ..p }
         })
         .note(format!("Contract complete: {} (+{} cr, +{:.0} {})", m.title, m.reward, m.rep, m.faction.short()), GOOD);
     w
 }
 
+// DECISION hand-in-on-dock [inferred]: Deliveries and procurements complete automatically when you dock at the right station with the goods aboard; delivered goods go into its stock.
 /// Called when the player docks: hand over anything that's due here.
 pub fn on_dock(w: World, station: Id) -> World {
     let due: Vec<Mission> = w
@@ -185,6 +195,8 @@ pub fn on_enter_system(w: World, sys: SysId) -> World {
     w.pipe_if(marks > 0, |w| w.note("Your bounty mark is somewhere in this system. Check the contacts list.", Vec3::new(1.0, 0.8, 0.4)))
 }
 
+// DECISION contract-penalties [inferred]: Letting a contract expire costs 5 standing with its faction; abandoning one costs 3.
+//   why: abandoning honestly is a little better than letting it lapse.
 /// Expire overdue contracts.
 pub fn tick(w: World, _dt: f32) -> World {
     let now = w.time;
@@ -192,7 +204,7 @@ pub fn tick(w: World, _dt: f32) -> World {
     w.fold_in(late, |w, m| {
         w.with_player(|p| Player {
             missions: p.missions.iter().filter(|x| x.id != m.id).cloned().collect(),
-            rep: p.rep.update(m.faction, p.standing(m.faction) - 5.0),
+            rep: { let v = p.standing(m.faction) - 5.0; p.rep.update(m.faction, v) },
             ..p
         })
         .note(format!("Contract expired: {}", m.title), Vec3::new(1.0, 0.45, 0.35))
@@ -203,7 +215,7 @@ pub fn abandon(w: World, mid: Id) -> World {
     let Some(m) = w.player.missions.iter().find(|m| m.id == mid).cloned() else { return w };
     w.with_player(|p| Player {
         missions: p.missions.iter().filter(|x| x.id != mid).cloned().collect(),
-        rep: p.rep.update(m.faction, p.standing(m.faction) - 3.0),
+        rep: { let v = p.standing(m.faction) - 3.0; p.rep.update(m.faction, v) },
         ..p
     })
     .note(format!("Abandoned: {}", m.title), Vec3::new(1.0, 0.6, 0.4))

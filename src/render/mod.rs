@@ -1,10 +1,11 @@
 //! The renderer: the one place that touches the GPU. It reads a `&World`
 //! and a widget list and draws them; it never changes game state.
 //!
-//! Passes: (1) offscreen (optionally low-resolution for a pixel-art look) —
-//! sky, PBR hull meshes, additive glows; (2) upscale to the window; (3) UI.
+//! Passes: (1) offscreen HDR — sky, PBR hull meshes, additive glows;
+//! (2) bloom and grade to the window; (3) UI.
 
 pub mod font;
+pub mod glyphs;
 pub mod icons;
 pub mod planet_glsl;
 pub mod planets;
@@ -18,11 +19,14 @@ use crate::gfx::mesh::bake_mesh;
 use crate::gfx::model::{Bone, Glow, GlowKind};
 use crate::sim::world::*;
 use crate::ui::camera::{camera, CamMats};
-use crate::ui::widgets::{Rect, Screen, Widget, GLYPH_H, GLYPH_W};
+use crate::ui::widgets::{Rect, Screen, Widget, GLYPH_W};
+use glyphs::{GlyphAtlas, Key};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use miniquad::*;
 use std::collections::HashMap;
 
+// DECISION render-passes [deliberate]: The scene renders in linear HDR into an offscreen target at the window's full resolution, then is bloomed and graded onto the window, with the UI drawn on top.
+//   why: post-processing needs the HDR scene; full resolution keeps everything sharp.
 const MAX_BONES: usize = 16;
 const SHADOW_SIZE: u32 = 2048;
 const BLOOM_LEVELS: usize = 6;
@@ -57,7 +61,7 @@ struct SkyBakeUniforms {
 
 #[repr(C)]
 struct SkyUniforms {
-    inv_view_proj: Mat4,
+    sky_basis: Mat4,
     sky_axis: [f32; 4],
     sun_dir: [f32; 4],
     sun_color: [f32; 4],
@@ -181,8 +185,7 @@ pub struct Renderer {
     albedo: TextureId,
     surface: TextureId,
     font: TextureId,
-    font_size: (f32, f32),
-    icon_base: u32,
+    glyphs: GlyphAtlas,
     info: HashMap<Mat, MatInfo>,
     atlas_px: (f32, f32),
     models: HashMap<ModelKey, Gpu>,
@@ -229,6 +232,7 @@ fn mesh_attributes() -> Vec<VertexAttribute> {
         .collect()
 }
 
+// DECISION grading [default]: The look is graded by a handful of numbers kept together: sky light strength, sun strength 6, exposure 1.1, bloom threshold 1.1 and strength 0.55, saturation 1.08, vignette 0.55.
 /// Tunables for the look. Kept together so grading is one place.
 mod look {
     /// Diffuse and specular strength of the baked-sky environment light.
@@ -255,11 +259,8 @@ impl Renderer {
         };
         let albedo = tex(c, &atlas.albedo);
         let surface = tex(c, &atlas.surface);
-        let (fw, fh0, mut fpx) = font::atlas();
-        let fh = fh0 + icons::rows() * icons::CELL;
-        fpx.resize((fw * fh * 4) as usize, 0);
-        icons::paint(&mut fpx, fw, fh0);
-        let font = c.new_texture_from_rgba8(fw as u16, fh as u16, &fpx);
+        let glyphs = GlyphAtlas::build(Default::default());
+        let font = c.new_texture_from_rgba8(glyphs.width as u16, glyphs.height as u16, &glyphs.rgba);
         c.texture_set_filter(font, FilterMode::Nearest, MipmapFilterMode::None);
 
         let mesh_fs = shaders::mesh_fs();
@@ -293,6 +294,8 @@ impl Renderer {
             &[],
             vec![UniformDesc::new("view_proj", UniformType::Mat4), UniformDesc::new("bones", UniformType::Mat4).array(MAX_BONES)],
         );
+        // DECISION shadow-map [deliberate]: One orthographic 2048 shadow map from the sun, centred on whatever the camera is looking at (420 m around the player in flight), snapped to whole texels so shadows don't crawl, rendering back faces only, with 3x3 soft filtering.
+        //   why: crisp shadows where you're looking, at a fixed cost.
         // Back faces only: closed convex hulls then never shadow their own lit side.
         let shadow = c.new_pipeline(
             &[BufferLayout::default()],
@@ -309,7 +312,7 @@ impl Renderer {
             shaders::SKY_VS,
             &sky_fs,
             &["sky_tex"],
-            vec![UniformDesc::new("inv_view_proj", UniformType::Mat4), f4("sky_axis"), f4("sun_dir"), f4("sun_color"), f4("sky_params")],
+            vec![UniformDesc::new("sky_basis", UniformType::Mat4), f4("sky_axis"), f4("sun_dir"), f4("sun_color"), f4("sky_params")],
         );
         let sky = c.new_pipeline(&[BufferLayout::default()], &quad_attr, sky_shader, PipelineParams::default());
         let bake_fs = shaders::sky_bake_fs();
@@ -363,8 +366,7 @@ impl Renderer {
             albedo,
             surface,
             font,
-            font_size: (fw as f32, fh as f32),
-            icon_base: fh0,
+            glyphs,
             info: atlas.info,
             atlas_px: (atlas.width as f32, atlas.height as f32),
             models: HashMap::new(),
@@ -434,8 +436,7 @@ impl Renderer {
     }
 
     pub fn draw(&mut self, w: &World, widgets: &[Widget], sc: &Screen, mouse: Vec2) {
-        let px = w.view.pixel.max(1) as f32;
-        let (tw, th) = (((sc.w / px).ceil() as u32).max(1), ((sc.h / px).ceil() as u32).max(1));
+        let (tw, th) = ((sc.w.ceil() as u32).max(1), (sc.h.ceil() as u32).max(1));
         self.ensure_frame(tw, th);
         let cam = camera(w, sc.w / sc.h);
         let sys = w.sys(w.here()).clone();
@@ -459,7 +460,7 @@ impl Renderer {
 
         let scene = self.frame.as_ref().unwrap().scene.pass;
         self.ctx.begin_pass(Some(scene), PassAction::clear_color(0.0, 0.0, 0.0, 1.0));
-        self.draw_sky(&cam, &sys, th as f32);
+        self.draw_sky(&cam, &sys);
         let pix = 2.0 * (crate::ui::camera::FOV_Y * 0.5).tan() / th as f32;
         let sun_color = sys.star.color * look::SUN;
         let env_lo = self.sky_maps.as_ref().unwrap().lo.color;
@@ -472,7 +473,7 @@ impl Renderer {
 
         self.draw_bloom();
         self.ctx.begin_default_pass(PassAction::clear_color(0.0, 0.0, 0.0, 1.0));
-        self.draw_composite(px > 1.0);
+        self.draw_composite();
         self.draw_ui(widgets, sc, mouse);
         self.ctx.end_render_pass();
         self.ctx.commit_frame();
@@ -535,15 +536,20 @@ impl Renderer {
         self.ctx.end_render_pass();
     }
 
-    fn draw_sky(&mut self, cam: &CamMats, sys: &StarSystem, target_h: f32) {
+    fn draw_sky(&mut self, cam: &CamMats, sys: &StarSystem) {
         let sun = (-cam.eye).normalize_or_zero();
+        // DECISION sky-dir-from-rotation [deliberate]: The sky's view direction per pixel comes from the camera rotation and lens scale, not from inverting the view-projection.
+        //   why: with a 400 km far plane the inverse loses so much precision that the sky warped by up to ~17 px and wobbled as the camera turned.
+        // Screen corner (x, y) -> world direction: rotation * (x * tan * aspect, y * tan, -1).
+        let lens = Vec3::new(1.0 / cam.proj.x_axis.x, 1.0 / cam.proj.y_axis.y, 1.0);
         let u = SkyUniforms {
-            inv_view_proj: cam.view_proj.inverse(),
+            sky_basis: cam.view.transpose() * Mat4::from_scale(lens),
             sky_axis: v4(sys.sky.axis, sys.sky.seed),
             sun_dir: v4(sun, 0.0),
             sun_color: v4(sys.star.color, 1.0),
-            // Angular size of one target pixel, so stars stay pixel-sized.
-            sky_params: [2.0 * (crate::ui::camera::FOV_Y * 0.5).tan() / target_h, 0.0, 0.0, 0.0],
+            // DECISION point-stars [deliberate]: Background stars are drawn each frame as soft round points of a fixed angular size (one pixel on a 900-line screen), not baked into the sky texture.
+            //   why: they stay sharp at any resolution, and keep the same apparent size on high-DPI screens instead of shrinking to specks.
+            sky_params: [2.0 * (crate::ui::camera::FOV_Y * 0.5).tan() / 900.0, 0.0, 0.0, 0.0],
         };
         let hi = self.sky_maps.as_ref().unwrap().hi.color;
         self.ctx.apply_pipeline(&self.sky);
@@ -603,11 +609,11 @@ impl Renderer {
         }
     }
 
-    fn draw_composite(&mut self, snap: bool) {
+    fn draw_composite(&mut self) {
         let f = self.frame.as_ref().unwrap();
         let (scene, bloom, size) = (f.scene.color, f.bloom[0].color, f.scene.size);
         let u = CompositeUniforms {
-            params: [size.0 as f32, size.1 as f32, if snap { 1.0 } else { 0.0 }, look::EXPOSURE],
+            params: [size.0 as f32, size.1 as f32, 0.0, look::EXPOSURE],
             grade: [look::BLOOM, look::SATURATION, look::VIGNETTE, 0.0],
         };
         self.ctx.apply_pipeline(&self.composite);
@@ -625,6 +631,7 @@ impl Renderer {
             .flat_map(|s| match *s {
                 Sprite::Point { pos, size, color } | Sprite::Bubble { pos, size, color } => {
                     let (r, u) = (right * size, up * size);
+                    // DECISION near-glow-fade [inferred]: Glows fade out as the camera reaches them, so a light in front of the lens never floods the frame.
                     // A point light right in front of the lens would flood the
                     // frame; fade lights out as the camera reaches them.
                     let fade = match s {
@@ -657,8 +664,28 @@ impl Renderer {
         self.ctx.draw(0, (n * 6) as i32, 1);
     }
 
+    /// Make sure every glyph size this frame's widgets use is in the atlas.
+    fn ensure_glyphs(&mut self, widgets: &[Widget], sc: &Screen) {
+        let need: std::collections::BTreeSet<u32> = widgets
+            .iter()
+            .filter_map(|w| match w {
+                Widget::Text { scale, .. } | Widget::Icon { scale, .. } => Some(glyphs::quant(sc.s * scale)),
+                Widget::Button { .. } => Some(glyphs::quant(sc.s)),
+                _ => None,
+            })
+            .collect();
+        if need.is_subset(&self.glyphs.scales) {
+            return;
+        }
+        self.glyphs = GlyphAtlas::build(need);
+        self.ctx.delete_texture(self.font);
+        self.font = self.ctx.new_texture_from_rgba8(self.glyphs.width as u16, self.glyphs.height as u16, &self.glyphs.rgba);
+        self.ctx.texture_set_filter(self.font, FilterMode::Nearest, MipmapFilterMode::None);
+    }
+
     fn draw_ui(&mut self, widgets: &[Widget], sc: &Screen, mouse: Vec2) {
-        let mut q = UiQuads { verts: vec![], font: self.font_size, icon_base: self.icon_base, s: sc.s };
+        self.ensure_glyphs(widgets, sc);
+        let mut q = UiQuads { verts: vec![], atlas: &self.glyphs, s: sc.s };
         for wd in widgets {
             q.widget(wd, mouse);
         }
@@ -735,6 +762,7 @@ fn ortho(l: f32, r: f32, b: f32, t: f32, n: f32, f: f32) -> Mat4 {
     )
 }
 
+// DECISION showroom-key-light [inferred]: In flight the only light is the system's star; the showroom uses a studio key light from high on the left.
 /// Where the light comes from (camera-relative). In flight that's the star;
 /// the showroom uses a studio key light from high on the left.
 fn sun_position(w: &World, cam: &CamMats, focus: Option<Vec3>) -> Vec3 {
@@ -863,6 +891,8 @@ fn effects(w: &World, cam: &CamMats, here: SysId) -> Vec<Sprite> {
             Sprite::Beam { a: rel(muzzle), b: rel(hit), width: 1.6 + (w.time as f32 * 30.0).sin() * 0.4, color: Vec3::new(1.0, 0.7, 0.3) }
         })
     }));
+    // DECISION legendary-halo [inferred]: Legendary ships carry a pulsing gold halo above them.
+    //   why: you can spot one across a fight.
     // Legendaries burn with a golden halo.
     v.extend(w.ships.values().filter(|s| s.system == here && s.legend.is_some()).map(|s| {
         let pulse = 0.7 + 0.3 * (w.time as f32 * 3.0 + s.id as f32).sin();
@@ -870,6 +900,8 @@ fn effects(w: &World, cam: &CamMats, here: SysId) -> Vec<Sprite> {
     }));
     v.extend(w.ships.values().filter(|s| s.system == here && s.shielded()).map(|s| {
         let k = s.flux_frac();
+        // DECISION shield-colour [inferred]: Shield bubbles shift from blue to violet and brighten as flux rises; your own bubble stays faint until it's under load.
+        //   why: you can read a ship's flux state from its shield, and yours doesn't hide the view.
         // Your own bubble wraps the camera's view; keep it faint until it's working.
         let own = if s.is_player() { 0.25 + 0.75 * k } else { 1.0 };
         let color = Vec3::new(0.3, 0.75, 1.0).lerp(Vec3::new(0.85, 0.45, 1.0), k) * (0.55 + 0.6 * k) * own;
@@ -890,14 +922,13 @@ fn effects(w: &World, cam: &CamMats, here: SysId) -> Vec<Sprite> {
 
 // ---- UI tessellation -------------------------------------------------------------
 
-struct UiQuads {
+struct UiQuads<'a> {
     verts: Vec<UiVertex>,
-    font: (f32, f32),
-    icon_base: u32,
+    atlas: &'a GlyphAtlas,
     s: f32,
 }
 
-impl UiQuads {
+impl UiQuads<'_> {
     fn quad(&mut self, r: Rect, uv: [f32; 4], c: Vec4) {
         self.quad2(r, uv, c, c);
     }
@@ -914,19 +945,31 @@ impl UiQuads {
         ]);
     }
 
+    /// Draw a rasterized glyph or symbol whose box starts at `at`, with
+    /// `k` pixels per unit. The raster has a one-pixel margin and is drawn
+    /// 1:1 on whole pixels so it stays sharp.
+    fn sprite(&mut self, key: Key, at: Vec2, k: f32, top: Vec4, bottom: Vec4) {
+        let Some(g) = self.atlas.get(k, key) else { return };
+        let (aw, ah) = (self.atlas.width as f32, self.atlas.height as f32);
+        let uv = [g.x as f32 / aw, g.y as f32 / ah, (g.x + g.w) as f32 / aw, (g.y + g.h) as f32 / ah];
+        let o = at.round() - Vec2::ONE;
+        self.quad2(Rect::new(o.x, o.y, g.w as f32, g.h as f32), uv, top, bottom);
+    }
+
+    /// The drop shadow offset for glyphs drawn at `k` pixels per unit.
+    fn shadow_off(k: f32) -> Vec2 {
+        Vec2::splat((k * 0.6).round().max(1.0))
+    }
+
     fn icon(&mut self, at: Vec2, i: crate::ui::widgets::Icon, tint: Vec4, scale: f32) {
         let k = self.s * scale;
-        let (x, y) = icons::cell(i, self.icon_base);
-        let n = icons::SIZE as f32;
-        let uv = [x as f32 / self.font.0, y as f32 / self.font.1, (x as f32 + n) / self.font.0, (y as f32 + n) / self.font.1];
-        self.quad(Rect::new(at.x + k, at.y + k, n * k, n * k), uv, Vec4::new(0.0, 0.0, 0.0, 0.6 * tint.w));
-        self.quad(Rect::new(at.x, at.y, n * k, n * k), uv, tint);
+        let c = icons::colour(i) * tint;
+        self.sprite(Key::Icon(i), at + Self::shadow_off(k), k, Vec4::new(0.0, 0.0, 0.0, 0.6 * c.w), Vec4::new(0.0, 0.0, 0.0, 0.6 * c.w));
+        self.sprite(Key::Icon(i), at, k, c, c);
     }
 
     fn solid_uv(&self) -> [f32; 4] {
-        let (cx, cy) = font::cell(font::SOLID);
-        let u = (cx as f32 * font::CELL_W as f32 + 3.0) / self.font.0;
-        let v = (cy as f32 * font::CELL_H as f32 + 4.0) / self.font.1;
+        let (u, v) = (glyphs::SOLID.0 / self.atlas.width as f32, glyphs::SOLID.1 / self.atlas.height as f32);
         [u, v, u, v]
     }
 
@@ -936,7 +979,7 @@ impl UiQuads {
     }
 
     fn frame(&mut self, r: Rect, c: Vec4) {
-        let t = (self.s * 0.5).max(1.0);
+        let t = (self.s * 0.4).round().max(1.0);
         self.fill(Rect::new(r.x, r.y, r.w, t), c);
         self.fill(Rect::new(r.x, r.y + r.h - t, r.w, t), c);
         self.fill(Rect::new(r.x, r.y, t, r.h), c);
@@ -945,17 +988,12 @@ impl UiQuads {
 
     fn text(&mut self, at: Vec2, t: &str, c: Vec4, c2: Vec4, scale: f32) {
         let k = self.s * scale;
-        let (cw, ch) = (font::CELL_W as f32, font::CELL_H as f32);
-        for pass in [true, false] {
-            let shadow = Vec4::new(0.0, 0.0, 0.0, 0.7 * c.w);
-            let (off, top, bottom) = if pass { (Vec2::splat(k), shadow, shadow) } else { (Vec2::ZERO, c, c2) };
-            for (i, ch_) in t.chars().enumerate() {
-                if ch_ == ' ' {
-                    continue;
+        let shadow = Vec4::new(0.0, 0.0, 0.0, 0.7 * c.w);
+        for (off, top, bottom) in [(Self::shadow_off(k), shadow, shadow), (Vec2::ZERO, c, c2)] {
+            for (i, ch) in t.chars().enumerate() {
+                if ch != ' ' {
+                    self.sprite(Key::Char(font::glyph(ch)), at + off + Vec2::new(i as f32 * GLYPH_W * k, 0.0), k, top, bottom);
                 }
-                let (cx, cy) = font::cell(ch_);
-                let uv = [cx as f32 * cw / self.font.0, cy as f32 * ch / self.font.1, (cx as f32 + 1.0) * cw / self.font.0, (cy as f32 + 1.0) * ch / self.font.1];
-                self.quad2(Rect::new(at.x + off.x + i as f32 * GLYPH_W * k, at.y + off.y, cw * k, ch * k), uv, top, bottom);
             }
         }
     }
@@ -968,7 +1006,7 @@ impl UiQuads {
                 self.quad2(*r, uv, *top, *bottom)
             }
             Widget::Frame { r, c } => self.frame(*r, *c),
-            Widget::Text { at, text, c, c2, scale } => self.text(*at, &text.to_uppercase(), *c, *c2, *scale),
+            Widget::Text { at, text, c, c2, scale } => self.text(*at, text, *c, *c2, *scale),
             Widget::Icon { at, icon, tint, scale } => self.icon(*at, *icon, *tint, *scale),
             Widget::Button { r, label, enabled, .. } => {
                 let hot = *enabled && r.contains(mouse);
@@ -976,10 +1014,10 @@ impl UiQuads {
                 let uv = self.solid_uv();
                 self.quad2(*r, uv, bt, bb);
                 self.frame(*r, if *enabled { Vec4::new(0.35, 0.75, 0.9, 0.8) } else { Vec4::new(0.3, 0.3, 0.3, 0.6) });
-                let ty = r.y + (r.h - GLYPH_H * self.s) * 0.5 + self.s * 0.5;
+                let ty = r.y + (r.h - crate::ui::widgets::GLYPH_H * self.s) * 0.5 + self.s * 0.5;
                 let c = if *enabled { Vec4::new(0.9, 0.97, 1.0, 1.0) } else { Vec4::new(0.45, 0.48, 0.5, 1.0) };
                 let (c, c2) = crate::ui::widgets::shade(c);
-                self.text(Vec2::new(r.x + 3.0 * self.s, ty), &label.to_uppercase(), c, c2, 1.0);
+                self.text(Vec2::new(r.x + 3.0 * self.s, ty), label, c, c2, 1.0);
             }
             Widget::Hot { .. } => {}
             Widget::Disc { at, r, inner, outer } => {

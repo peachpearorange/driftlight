@@ -32,7 +32,6 @@ pub enum Msg {
     Dismiss(Rc<str>),
     Build(FacilityKind),
     PlotRoute(SysId),
-    PixelScale,
     Zoom(f32),
     Showroom(i32),
     CloseShowroom,

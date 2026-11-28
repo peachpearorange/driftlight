@@ -6,6 +6,7 @@ const START: &[&str] = &["Ka", "Ve", "Or", "Tal", "Su", "Mir", "Dra", "El", "Ny"
 const MID: &[&str] = &["ra", "ne", "li", "ssa", "dor", "ve", "mo", "the", "ri", "ka", "lu", "ze", "an", "o", "ti"];
 const END: &[&str] = &["n", "s", "x", "th", "ra", "ion", "is", "ar", "el", "um", "ae", "or", "ys", ""];
 
+// DECISION syllable-names [inferred]: Places are named from made-up syllables, people get a short given name and a syllable surname, and ships two evocative words ("Patient Lantern", "Salt Debt").
 pub fn place(g: &mut Gen) -> String {
     let mid = if g.chance(0.5) { *g.pick(MID) } else { "" };
     format!("{}{}{}", g.pick(START), mid, g.pick(END))

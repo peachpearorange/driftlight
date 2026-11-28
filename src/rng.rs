@@ -5,6 +5,8 @@
 //! textures) `Rng::run` offers an ST-monad flavoured escape hatch: mutation is
 //! confined to a closure and the advanced generator is handed back.
 
+// DECISION pure-rng [deliberate]: Randomness is a pure, splittable generator value: drawing returns the number and the next generator. Dense generation code uses a closure where mutation is confined and the advanced generator is handed back.
+//   why: everything seeded is reproducible, and the world's randomness lives in the world value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rng(u64);
 

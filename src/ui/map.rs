@@ -15,6 +15,11 @@ use crate::sim::world::*;
 use glam::{Quat, Vec2, Vec3, Vec4};
 use std::f32::consts::{PI, TAU};
 
+// DECISION holographic-maps [deliberate]: The maps are 3D holograms drawn with UI widgets through their own orbit camera, over a near-opaque veil on the flight scene: lit discs for planets, glows for stars, stalks down to the reference plane for height, and a procedural spiral of dust round a distant core for the galaxy.
+//   why: cheap (no extra GPU passes), legible at any zoom, and the stalks make 3D positions readable.
+//   alt: render real models through the 3D pipeline with a second camera.
+// DECISION map-annotations [inferred]: The galaxy map marks systems with your contracts, hostile pirate space and battles, previews the route to the selected system and pulses along a plotted route; the system map shows orbits, stations, gates (with dashed lanes outward), found sites, your facilities, battles, and, in your own system only, traffic and your autopilot's course.
+//   why: the map is where you plan, so it shows what matters for planning; other systems' traffic is out of sensor range.
 const GRID: Vec4 = Vec4::new(0.3, 0.7, 0.9, 1.0);
 const ROUTE_C: Vec4 = Vec4::new(0.8, 0.6, 1.0, 1.0);
 const SITE_C: Vec4 = Vec4::new(0.85, 0.6, 1.0, 1.0);

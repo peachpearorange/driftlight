@@ -1,11 +1,13 @@
 //! Player-owned production: build a facility, it fills, it sells.
 
+use crate::fp::MapExt;
 use super::data::*;
 use super::economy::{adjust, bid};
 use super::world::*;
 use crate::fp::map_vals;
 use glam::Vec3;
 
+// DECISION facilities-orbit-stations [inferred]: Facilities are built at a station and spiral out around it, each further out than the last.
 pub fn build(w: World, station: Id, kind: FacilityKind) -> World {
     let Some(st) = w.stations.get(&station).cloned() else { return w };
     let (_, _, cost, rep) = kind.spec();
@@ -25,9 +27,12 @@ pub fn build(w: World, station: Id, kind: FacilityKind) -> World {
         .note(format!("Construction complete: {} at {}.", kind.name(), st.name), Vec3::new(0.5, 1.0, 0.6))
 }
 
+// DECISION facility-income [inferred]: Facilities produce continuously and sell everything to their station once a minute at its buying price, with the income credited automatically.
+//   why: passive income without managing logistics; selling into the station's stock also lowers its price.
+//   alt: let the player haul facility output to better markets.
 /// Accumulate output continuously; sell to the parent station every minute.
 pub fn run(w: World, dt: f32) -> World {
-    let facilities = map_vals(w.facilities.clone(), |_, f| Facility { stock: f.stock + f.kind.spec().1 * dt, ..f });
+    let facilities = map_vals(w.facilities, |_, f| Facility { stock: f.stock + f.kind.spec().1 * dt, ..f });
     let t = w.timers.facility_sale + dt;
     let w = World { facilities, timers: Timers { facility_sale: t, ..w.timers }, ..w };
     if t < 60.0 {
@@ -56,7 +61,7 @@ trait FacilityExt {
 
 impl FacilityExt for World {
     fn pipe_facility(self, id: Id, f: impl FnOnce(Facility) -> Facility) -> World {
-        let facilities = crate::fp::update(self.facilities.clone(), &id, f);
+        let facilities = crate::fp::update(self.facilities, &id, f);
         World { facilities, ..self }
     }
 }

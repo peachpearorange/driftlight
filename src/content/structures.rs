@@ -10,6 +10,7 @@ use crate::sim::world::CacheKind;
 use glam::{vec3, Vec3};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
+// DECISION lamp-palette [default]: A faction's running-light colour is snapped to one of four lamp materials (white, amber, red, cyan) for station lights.
 /// The lamp material closest to a faction's running-light colour.
 pub fn lamp(f: FactionId) -> Mat {
     let c = f.get().lamp;
@@ -36,6 +37,8 @@ trait PipeModel: Sized {
 }
 impl PipeModel for Model {}
 
+// DECISION fixed-props [inferred]: Gates, acceleration gates, caches, facilities and cargo pods are hand-built props, the same in every galaxy.
+//   why: they're interface landmarks and should read the same everywhere.
 pub fn gate() -> Model {
     Model::new()
         .bone(0, Vec3::ZERO)
@@ -120,6 +123,8 @@ pub fn facility(kind: FacilityKind) -> Model {
     .glow(glow(Blink, vec3(0.0, 8.0, 0.0), Vec3::new(0.4, 1.0, 0.6), 2.5))
 }
 
+// DECISION asteroid-shapes [inferred]: Asteroids are one to three noise-displaced lumps fused together, in rock, ore rock, ice or crystal by what they hold.
+//   why: you can tell what a rock holds by looking at it.
 /// Unit-radius asteroid; one to three lumpy hulls fused together.
 pub fn asteroid(variant: u8, ore: Commodity) -> Model {
     let mut g = Gen::seeded(variant as u64 * 7 + 1);
@@ -143,6 +148,8 @@ pub fn asteroid(variant: u8, ore: Commodity) -> Model {
     Model::new().with_all(parts)
 }
 
+// DECISION debris-scenery [deliberate]: Asteroid fields are filled out with clusters of 44 small rocks baked into one model each; they're scenery only and can't be mined.
+//   why: a dense field without a draw call per pebble.
 /// A drifting cluster of small rocks and gravel, baked as one model so an
 /// asteroid field can be dense without a draw call per pebble. Purely
 /// scenery: the minable asteroids are separate.
