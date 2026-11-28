@@ -80,6 +80,7 @@ pub fn contacts(w: &World) -> Vec<(Target, f32)> {
         .chain(w.pods.values().filter(|f| f.system == sys).map(|f| (Target::Pod(f.id), f.pos.distance(p))))
         .chain(w.sites.values().filter(|s| s.system == sys && s.found() && s.cleared == 0).map(|s| (Target::Site(s.id), w.site_waypoint(s).distance(p))))
         .chain(w.caches.values().filter(|c| c.system == sys && c.pos.distance(p) < 20_000.0).map(|c| (Target::Cache(c.id), c.pos.distance(p))))
+        .chain(w.sys(sys).planets.iter().enumerate().map(|(i, pl)| (Target::Planet(sys, i as u8), (pl.pos(w.time).distance(p) - pl.radius).max(0.0))))
         .collect();
     v.sort_by(|a, b| a.1.total_cmp(&b.1));
     v
@@ -138,6 +139,30 @@ fn plot(w: World, to: SysId) -> World {
     }
 }
 
+/// Target `t` and hand the helm to the autopilot: park by it, or (`fight`)
+/// fight it or mine it.
+fn approach(w: World, t: Target, fight: bool) -> World {
+    if w.player_ship().is_none() || w.target_pos(t).is_none() {
+        return w;
+    }
+    let name = w.target_name(t);
+    let verb = match t {
+        Target::Ship(_) if fight => "attacking",
+        Target::Asteroid(_) if fight => "mining",
+        _ => "approaching",
+    };
+    w.with_view(|v| View {
+        target: Some(t),
+        autopilot: true,
+        engage: fight,
+        heading: None,
+        route: vec![],
+        mode: if v.mode == Mode::Map { Mode::Flight } else { v.mode },
+        ..v
+    })
+    .note(format!("Autopilot: {verb} {name}."), INFO)
+}
+
 fn trade(w: World, item: Commodity, qty: i64) -> World {
     let Some(sid) = docked_at(&w) else { return w };
     let pid = w.player.ship;
@@ -164,14 +189,11 @@ pub fn update(w: World, msg: Msg) -> World {
         Msg::Undock => undock(w),
         Msg::Jump if w.view.mode == Mode::Flight => jump(w),
         Msg::Jump => w,
-        Msg::ToggleMap => w.with_view(|v| View {
-            mode: match v.mode {
-                Mode::Flight => Mode::Map,
-                Mode::Map => Mode::Flight,
-                m => m,
-            },
-            ..v
-        }),
+        Msg::ToggleMap => match w.view.mode {
+            Mode::Flight => super::map::open(w),
+            Mode::Map => w.with_view(|v| View { mode: Mode::Flight, ..v }),
+            _ => w,
+        },
         Msg::ToggleHelp => w.with_view(|v| View { help: !v.help, ..v }),
         Msg::ToggleShields => {
             let on = !w.view.shields;
@@ -193,12 +215,19 @@ pub fn update(w: World, msg: Msg) -> World {
         }
         Msg::ToggleAutopilot => {
             let on = !w.view.autopilot && (w.view.target.is_some() || !w.view.route.is_empty());
-            let w = w.with_view(|v| View { autopilot: on, ..v });
+            let w = w.with_view(|v| View { autopilot: on, heading: None, engage: false, ..v });
             if on { w.note("Autopilot engaged.", INFO) } else { w.note("Autopilot off. (Select a target or plot a route on the map first.)", INFO) }
         }
         Msg::ToggleMouseSteer => {
             let on = !w.view.mouse_steer;
-            w.with_view(|v| View { mouse_steer: on, ..v }).note(if on { "Mouse steering on." } else { "Mouse steering off (arrow keys steer)." }, INFO)
+            // Command mode's camera hangs in world space: start it where the
+            // chase camera is looking now.
+            let f = w.view.cam.rot * Vec3::NEG_Z;
+            let orbit = if on { glam::Vec2::ZERO } else { glam::Vec2::new((-f.x).atan2(-f.z), f.y.clamp(-1.0, 1.0).asin().clamp(-1.4, 1.4)) };
+            w.with_view(|v| View { mouse_steer: on, cam: Camera { orbit, ..v.cam }, ..v }).note(
+                if on { "Pilot mode: the mouse flies the ship. LMB fire, RMB mine. [N] for command mode." } else { "Command mode: click to fly to things, drag to look around. [N] for pilot mode." },
+                INFO,
+            )
         }
         Msg::CycleTarget => cycle_target(w),
         Msg::TargetAhead => target_ahead(w),
@@ -278,5 +307,24 @@ pub fn update(w: World, msg: Msg) -> World {
             None => w,
         },
         Msg::DismissWing(name) => fleets::dismiss(w, &name),
+        Msg::Approach(t) => approach(w, t, false),
+        Msg::Engage(t) => {
+            let fight = matches!(t, Target::Ship(_) | Target::Asteroid(_));
+            approach(w, t, fight)
+        }
+        Msg::FlyToward(dir) => {
+            let dir = dir.normalize_or_zero();
+            if dir == Vec3::ZERO || !matches!(w.view.mode, Mode::Flight) {
+                return w;
+            }
+            w.with_view(|v| View { heading: Some(dir), autopilot: true, engage: false, route: vec![], ..v })
+        }
+        Msg::Stop => w.with_view(|v| View { autopilot: false, heading: None, engage: false, cruise: false, route: vec![], ..v }).note("All stop.", INFO),
+        Msg::CamOrbit(d) => w.with_view(|v| {
+            let o = v.cam.orbit;
+            View { cam: Camera { orbit: glam::Vec2::new(o.x - d.x * 0.005, (o.y - d.y * 0.005).clamp(-1.45, 1.45)), ..v.cam }, ..v }
+        }),
+        Msg::MapScope(_) | Msg::MapSelect(_) | Msg::MapShow(_) | Msg::MapFocus | Msg::MapHome | Msg::MapOrbit(_) | Msg::MapPan(_) | Msg::MapZoom(_) => super::map::update(w, msg),
+        Msg::UiScale(d) => w.with_view(|v| View { ui_scale: (v.ui_scale + d).clamp(-3, 4), ..v }),
     }
 }

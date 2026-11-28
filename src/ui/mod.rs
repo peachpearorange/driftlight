@@ -3,6 +3,7 @@
 
 pub mod camera;
 pub mod input;
+pub mod map;
 pub mod msg;
 pub mod update;
 pub mod view;
@@ -13,7 +14,7 @@ use crate::sim::world::World;
 
 /// One frame of gameplay: messages, piloting, then `n` fixed sim steps.
 pub fn frame(w: World, input: &input::Input, msgs: Vec<msg::Msg>, steps: usize, dt: f32) -> World {
-    let w = w.fold_in(msgs, update::update).pipe(|w| input::pilot(w, input));
+    let w = w.fold_in(msgs, update::update).pipe(|w| input::pilot(w, input)).pipe(|w| map::animate(w, dt * steps.max(1) as f32));
     // The targeting computer slows time to a crawl.
     let dt = if w.view.tacs.is_some() { dt * crate::sim::world::TACS_TIME } else { dt };
     (0..steps).fold(w, |w, _| crate::sim::step::step(w, dt))

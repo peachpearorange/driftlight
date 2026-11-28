@@ -1,0 +1,793 @@
+//! The 3D maps: a star system (yours or any other) and the whole galaxy.
+//!
+//! Both are holograms drawn as widgets through an orbit camera of their own
+//! (`MapView::shown`, eased toward `MapView::cam` each frame). Drag to orbit,
+//! right-drag to pan, wheel to zoom; click anything to select it.
+
+use super::camera::{map_camera, CamMats, FOV_Y};
+use super::msg::Msg;
+use super::view::{bracket, clip, fmt_dist, stance_color};
+use super::widgets::*;
+use crate::fp::damp;
+use crate::rng::hash01;
+use crate::sim::combat::{hostile, hostile_to_player};
+use crate::sim::world::*;
+use glam::{Quat, Vec2, Vec3, Vec4};
+use std::f32::consts::{PI, TAU};
+
+const GRID: Vec4 = Vec4::new(0.3, 0.7, 0.9, 1.0);
+const ROUTE_C: Vec4 = Vec4::new(0.8, 0.6, 1.0, 1.0);
+const SITE_C: Vec4 = Vec4::new(0.85, 0.6, 1.0, 1.0);
+const GATE_C: Vec4 = Vec4::new(0.75, 0.55, 1.0, 1.0);
+
+// ---- camera ------------------------------------------------------------------------
+
+fn system_cam(sys: &StarSystem, yaw: f32) -> MapCam {
+    MapCam { yaw, pitch: 0.62, dist: sys.extent() * 2.3, focus: Vec3::ZERO }
+}
+
+fn galaxy_cam(w: &World, yaw: f32) -> MapCam {
+    MapCam { yaw, pitch: 0.85, dist: 150.0, focus: w.sys(w.here()).map3() * 0.4 }
+}
+
+/// Start a camera move from further out and higher up, so the view swoops in.
+fn swoop(c: MapCam) -> MapCam {
+    MapCam { dist: c.dist * 1.9, yaw: c.yaw - 0.7, pitch: (c.pitch + 0.35).min(1.5), ..c }
+}
+
+fn zoom_range(w: &World, mv: &MapView) -> (f32, f32) {
+    match mv.scope {
+        MapScope::System => (1_200.0, w.sys(mv.sys).extent() * 7.0),
+        MapScope::Galaxy => (12.0, 520.0),
+    }
+}
+
+/// Open the map on the system you're in, framing your selection.
+pub fn open(w: World) -> World {
+    let here = w.here();
+    let cam = system_cam(w.sys(here), w.view.map.cam.yaw);
+    let sel = w.view.target.map(MapSel::Object);
+    let map = MapView { scope: MapScope::System, sys: here, cam, shown: swoop(cam), sel };
+    w.with_view(|v| View { mode: Mode::Map, map, ..v })
+}
+
+fn show_system(w: &World, mv: MapView, sys: SysId) -> MapView {
+    let cam = system_cam(w.sys(sys), mv.cam.yaw);
+    let sel = if sys == w.here() { w.view.target.map(MapSel::Object) } else { Some(MapSel::Star(sys)) };
+    MapView { scope: MapScope::System, sys, cam, shown: swoop(cam), sel }
+}
+
+/// Where a selection sits in the current map's space.
+fn sel_pos(w: &World, mv: &MapView, sel: MapSel) -> Option<Vec3> {
+    match (mv.scope, sel) {
+        (MapScope::Galaxy, MapSel::System(s)) => Some(w.sys(s).map3()),
+        (MapScope::System, MapSel::Star(_)) => Some(Vec3::ZERO),
+        (MapScope::System, MapSel::Object(t)) if w.target_system(t) == Some(mv.sys) => w.target_pos(t),
+        _ => None,
+    }
+}
+
+pub fn update(w: World, msg: Msg) -> World {
+    let mv = w.view.map;
+    let c = mv.cam;
+    let mv = match msg {
+        Msg::MapScope(MapScope::Galaxy) if mv.scope != MapScope::Galaxy => {
+            let cam = galaxy_cam(&w, c.yaw);
+            MapView { scope: MapScope::Galaxy, cam, shown: swoop(cam), sel: Some(MapSel::System(mv.sys)), ..mv }
+        }
+        Msg::MapScope(MapScope::System) if mv.scope != MapScope::System => {
+            let sys = match mv.sel {
+                Some(MapSel::System(s)) => s,
+                _ => mv.sys,
+            };
+            show_system(&w, mv, sys)
+        }
+        Msg::MapShow(sys) => show_system(&w, mv, sys),
+        Msg::MapSelect(sel) => MapView { sel, ..mv },
+        Msg::MapFocus => match mv.sel.and_then(|s| sel_pos(&w, &mv, s)) {
+            Some(p) => {
+                let dist = match mv.scope {
+                    MapScope::System => c.dist.min(22_000.0),
+                    MapScope::Galaxy => c.dist.min(60.0),
+                };
+                MapView { cam: MapCam { focus: p, dist, ..c }, ..mv }
+            }
+            None => mv,
+        },
+        Msg::MapHome => match mv.scope {
+            MapScope::System if mv.sys == w.here() => {
+                let p = w.player_ship().map_or(Vec3::ZERO, |s| s.body.pos);
+                MapView { cam: MapCam { focus: p, dist: c.dist.min(25_000.0), ..c }, ..mv }
+            }
+            MapScope::System => show_system(&w, mv, w.here()),
+            MapScope::Galaxy => MapView { cam: MapCam { focus: w.sys(w.here()).map3(), ..c }, ..mv },
+        },
+        Msg::MapOrbit(d) => MapView { cam: MapCam { yaw: c.yaw - d.x * 0.006, pitch: (c.pitch + d.y * 0.005).clamp(-1.3, 1.53), ..c }, ..mv },
+        Msg::MapPan(d) => {
+            let flat = Quat::from_rotation_y(c.yaw);
+            let k = c.dist * 0.0013;
+            let focus = c.focus + (flat * Vec3::NEG_X * d.x + flat * Vec3::NEG_Z * d.y) * k;
+            MapView { cam: MapCam { focus, ..c }, ..mv }
+        }
+        Msg::MapZoom(n) => {
+            let (lo, hi) = zoom_range(&w, &mv);
+            MapView { cam: MapCam { dist: (c.dist * 0.85f32.powf(n)).clamp(lo, hi), ..c }, ..mv }
+        }
+        _ => mv,
+    };
+    w.with_view(|v| View { map: mv, ..v })
+}
+
+/// Ease the map camera toward where it's headed (runs every frame).
+pub fn animate(w: World, dt: f32) -> World {
+    if w.view.mode != Mode::Map {
+        return w;
+    }
+    let mv = w.view.map;
+    let shown = mv.shown.lerp(mv.cam, damp(8.0, dt));
+    w.with_view(|v| View { map: MapView { shown, ..mv }, ..v })
+}
+
+// ---- drawing helpers ---------------------------------------------------------------
+
+struct Pen<'a> {
+    cam: &'a CamMats,
+    sc: &'a Screen,
+    out: Vec<Widget>,
+}
+
+impl Pen<'_> {
+    fn at(&self, p: Vec3) -> Option<Vec2> {
+        self.cam.project(p, self.sc.size())
+    }
+
+    /// Pixels per world unit at `p`.
+    fn scale_at(&self, p: Vec3) -> f32 {
+        self.sc.h / (2.0 * self.cam.depth(p).max(1e-3) * (FOV_Y * 0.8 * 0.5).tan())
+    }
+
+    fn seg(&mut self, a: Vec3, b: Vec3, c: Vec4, width: f32) {
+        if let (Some(pa), Some(pb)) = (self.at(a), self.at(b)) {
+            self.out.push(line(pa, pb, c, width));
+        }
+    }
+
+    /// A circle in 3D: centre, radius, and the rotation of its plane (the
+    /// XZ plane by default).
+    fn circle(&mut self, centre: Vec3, r: f32, q: Quat, c: Vec4, width: f32, n: usize) {
+        let pts: Vec<Vec3> = (0..=n).map(|i| centre + q * Vec3::new((i as f32 / n as f32 * TAU).cos() * r, 0.0, (i as f32 / n as f32 * TAU).sin() * r)).collect();
+        for p in pts.windows(2) {
+            self.seg(p[0], p[1], c, width);
+        }
+    }
+
+    /// Dashes along a segment, marching with `phase` (in dash lengths).
+    fn dashes(&mut self, a: Vec3, b: Vec3, c: Vec4, width: f32, n: usize, phase: f32) {
+        for i in 0..n {
+            let t0 = ((i as f32 + phase.fract()) / n as f32).min(1.0);
+            let t1 = ((i as f32 + phase.fract() + 0.5) / n as f32).min(1.0);
+            self.seg(a.lerp(b, t0), a.lerp(b, t1), c, width);
+        }
+    }
+
+    /// The thin line down to the reference plane, and a ring where it lands:
+    /// it reads height at a glance.
+    fn stalk(&mut self, p: Vec3, c: Vec4, foot: f32) {
+        let base = Vec3::new(p.x, 0.0, p.z);
+        self.seg(p, base, c * Vec4::new(1.0, 1.0, 1.0, 0.35), self.sc.s);
+        if foot > 0.0 {
+            self.circle(base, foot, Quat::IDENTITY, c * Vec4::new(1.0, 1.0, 1.0, 0.45), self.sc.s, 16);
+        }
+    }
+
+    fn label(&mut self, p: Vec2, t: impl Into<String>, c: Vec4) {
+        self.out.push(text(p.x, p.y, t, c));
+    }
+
+    fn centred(&mut self, p: Vec2, t: impl Into<String>, c: Vec4) {
+        let t = t.into();
+        let x = p.x - self.sc.text_w(&t, 1.0) * 0.5;
+        self.out.push(text(x, p.y, t, c));
+    }
+}
+
+/// Something you can click on the map.
+struct Pick {
+    pos: Vec2,
+    depth: f32,
+    r: f32,
+    sel: MapSel,
+}
+
+fn hot_rect(p: &Pick) -> Rect {
+    Rect::new(p.pos.x - p.r, p.pos.y - p.r, p.r * 2.0, p.r * 2.0)
+}
+
+fn fade(c: Vec4, a: f32) -> Vec4 {
+    c * Vec4::new(1.0, 1.0, 1.0, a)
+}
+
+/// A round number near `x` (1, 2 or 5 times a power of ten).
+fn nice(x: f32) -> f32 {
+    let p = 10f32.powf(x.log10().floor());
+    [1.0, 2.0, 5.0, 10.0].into_iter().map(|k| k * p).find(|v| *v >= x).unwrap_or(10.0 * p)
+}
+
+fn fmt_km(d: f32) -> String {
+    if d >= 1000.0 { format!("{:.0}KM", d / 1000.0) } else { format!("{:.0}M", d) }
+}
+
+// ---- the screen ----------------------------------------------------------------------
+
+pub fn view(w: &World, sc: &Screen) -> Vec<Widget> {
+    let mv = &w.view.map;
+    let cam = map_camera(&mv.shown, sc.w / sc.h);
+    let mut pen = Pen { cam: &cam, sc, out: vec![] };
+    let full = Rect::new(0.0, 0.0, sc.w, sc.h);
+    // Nearly opaque: the flight scene only glimmers through.
+    pen.out.push(Widget::Grad { r: full, top: Vec4::new(0.012, 0.022, 0.05, 0.955), bottom: Vec4::new(0.0, 0.006, 0.018, 0.975) });
+    let picks = match mv.scope {
+        MapScope::System => system(w, &mut pen, mv.sys),
+        MapScope::Galaxy => galaxy(w, &mut pen),
+    };
+    let hover = picks.iter().filter(|p| hot_rect(p).contains(sc.mouse)).min_by(|a, b| a.depth.total_cmp(&b.depth)).map(|p| p.sel);
+    let s = sc.s;
+    // Selection and hover brackets.
+    for p in &picks {
+        let pulse = 1.0 + 0.15 * (w.time as f32 * 5.0).sin();
+        if Some(p.sel) == mv.sel {
+            pen.out.extend(bracket(p.pos, (p.r * 0.8 + 3.0 * s) * pulse, ACCENT, s));
+        } else if Some(p.sel) == hover {
+            pen.out.extend(bracket(p.pos, p.r * 0.8 + 2.0 * s, fade(TEXT, 0.7), s));
+        }
+    }
+    // Click targets, far first, so the nearest wins.
+    let mut picks = picks;
+    picks.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+    pen.out.extend(picks.iter().map(|p| Widget::Hot { r: hot_rect(p), msg: Msg::MapSelect(Some(p.sel)) }));
+    let mut v = pen.out;
+    v.extend(chrome(w, sc));
+    v.extend(sel_panel(w, sc));
+    if w.view.help {
+        v.extend(help(sc));
+    }
+    v
+}
+
+/// Title, scope tabs and the control hints.
+fn chrome(w: &World, sc: &Screen) -> Vec<Widget> {
+    let s = sc.s;
+    let l = sc.line();
+    let mv = &w.view.map;
+    let mut v = vec![];
+    let r = Rect::new(8.0 * s, 8.0 * s, 190.0 * s, l * 3.0 + 6.0 * s);
+    v.extend(panel(r));
+    let title = match mv.scope {
+        MapScope::System => format!("{} SYSTEM", w.sys(mv.sys).name),
+        MapScope::Galaxy => "THE GALAXY".to_string(),
+    };
+    v.extend(labelled(r.x + 4.0 * s, r.y + 4.0 * s, s, if mv.scope == MapScope::System { Icon::Star } else { Icon::Route }, title, ACCENT));
+    let sub = match mv.scope {
+        MapScope::System if mv.sys == w.here() => "YOU ARE HERE".to_string(),
+        MapScope::System => match w.galaxy.route(w.here(), mv.sys) {
+            Some(r) => format!("{} JUMP{} AWAY", r.len(), if r.len() == 1 { "" } else { "S" }),
+            None => "NO ROUTE".to_string(),
+        },
+        MapScope::Galaxy => format!("{} SYSTEMS  {} FACTIONS", w.galaxy.systems.len(), w.galaxy.factions.len()),
+    };
+    v.push(text(r.x + 15.0 * s, r.y + 4.0 * s + l, sub, DIM));
+    let bw = 60.0 * s;
+    let by = r.y + 4.0 * s + 2.0 * l - s;
+    v.push(button(Rect::new(r.x + 4.0 * s, by, bw, l), "SYSTEM", Msg::MapScope(MapScope::System), mv.scope != MapScope::System));
+    v.push(button(Rect::new(r.x + 8.0 * s + bw, by, bw, l), "GALAXY", Msg::MapScope(MapScope::Galaxy), mv.scope != MapScope::Galaxy));
+    v.push(button(Rect::new(r.x + 12.0 * s + 2.0 * bw, by, 50.0 * s, l), "CLOSE", Msg::ToggleMap, true));
+    let hint = "DRAG ORBIT  RMB/WASD PAN  WHEEL ZOOM  Q/E R/V TURN  TAB SYSTEM/GALAXY  F FOCUS  C HOME  M CLOSE";
+    let tw = sc.text_w(hint, 1.0);
+    v.push(text((sc.w - tw) * 0.5, sc.h - l - 2.0 * s, hint, fade(DIM, 0.8)));
+    if mv.scope == MapScope::Galaxy {
+        // Faction legend.
+        let n = w.galaxy.factions.len() as f32;
+        let lr = Rect::new(8.0 * s, sc.h - l * (n + 1.0) - 14.0 * s, 170.0 * s, l * (n + 1.0) + 4.0 * s);
+        v.extend(panel(lr));
+        v.push(text(lr.x + 4.0 * s, lr.y + 3.0 * s, "FACTIONS", DIM));
+        for (i, &f) in w.galaxy.factions.iter().enumerate() {
+            let y = lr.y + 3.0 * s + l * (i + 1) as f32;
+            v.push(emblem(lr.x + 4.0 * s, y - s, rgb(f.color())));
+            v.push(text(lr.x + 15.0 * s, y, format!("{} {:+.0}", clip(&f.name(), 20), w.player.standing(f)), rgb(f.color())));
+        }
+    }
+    v
+}
+
+// ---- the system ----------------------------------------------------------------------
+
+fn system(w: &World, pen: &mut Pen, sid: SysId) -> Vec<Pick> {
+    let sys = w.sys(sid);
+    let s = pen.sc.s;
+    let t = w.time as f32;
+    let eye = pen.cam.eye;
+    let extent = sys.extent();
+    let mut picks = vec![];
+    let here = sid == w.here();
+
+    // The ecliptic: range rings, spokes, and their distances.
+    let step = nice(extent / 5.0);
+    let toward = Vec3::new(eye.x, 0.0, eye.z).normalize_or(Vec3::Z);
+    let mut r = step;
+    while r <= extent + step * 0.5 {
+        pen.circle(Vec3::ZERO, r, Quat::IDENTITY, fade(GRID, 0.13), s, 96);
+        if let Some(p) = pen.at(toward * r) {
+            pen.label(p + Vec2::new(2.0 * s, 2.0 * s), fmt_km(r), fade(GRID, 0.4));
+        }
+        r += step;
+    }
+    for i in 0..12 {
+        let a = i as f32 / 12.0 * TAU;
+        let d = Vec3::new(a.cos(), 0.0, a.sin());
+        pen.seg(d * sys.star.radius * 2.0, d * (r - step), fade(GRID, 0.06), s);
+    }
+
+    // Lanes out: each gate points a dashed line toward its neighbour.
+    for g in w.gates.values().filter(|g| g.system == sid) {
+        let out = Vec3::new(g.pos.x, 0.0, g.pos.z).normalize_or_zero();
+        pen.dashes(g.pos, g.pos + out * extent * 0.35, fade(GATE_C, 0.35), s, 6, t * 0.5);
+    }
+
+    // Asteroid fields: the rocks themselves, and a ring round each field.
+    for f in w.galaxy.fields.iter().filter(|f| f.system == sid) {
+        pen.circle(f.center, f.radius * 1.3, Quat::IDENTITY, fade(Vec4::new(0.8, 0.7, 0.55, 1.0), 0.25), s, 32);
+        if let Some(p) = pen.at(f.center + Vec3::Y * f.radius * 1.4) {
+            pen.centred(p, "ASTEROIDS", fade(Vec4::new(0.85, 0.75, 0.6, 1.0), 0.75));
+        }
+    }
+    for a in w.asteroids.values().filter(|a| a.system == sid) {
+        if let Some(p) = pen.at(a.pos) {
+            pen.out.push(Widget::Fill { r: Rect::new(p.x - s * 0.5, p.y - s * 0.5, s.max(1.0), s.max(1.0)), c: Vec4::new(0.75, 0.65, 0.55, 0.8) });
+        }
+    }
+
+    // The star.
+    let sc_star = sys.star.color;
+    if let Some(p) = pen.at(Vec3::ZERO) {
+        let rs = (sys.star.radius * pen.scale_at(Vec3::ZERO)).max(4.0 * s);
+        let c = rgb(sc_star);
+        let flicker = 1.0 + 0.04 * (t * 3.1).sin();
+        pen.out.push(glow(p, rs * 7.0 * flicker, fade(c, 0.12)));
+        pen.out.push(glow(p, rs * 3.0, fade(c, 0.35)));
+        pen.out.push(disc(p, rs, Vec4::new(1.0, 1.0, 0.97, 1.0), c.lerp(Vec4::ONE, 0.3)));
+        pen.centred(p + Vec2::new(0.0, rs + 4.0 * s), sys.star.class.to_uppercase(), fade(c.lerp(Vec4::ONE, 0.4), 0.85));
+        picks.push(Pick { pos: p, depth: pen.cam.depth(Vec3::ZERO), r: rs.max(8.0 * s), sel: MapSel::Star(sid) });
+    }
+
+    // Planets: orbits, lit globes, rings.
+    for (i, pl) in sys.planets.iter().enumerate() {
+        let tint = rgb(pl.kind.tint());
+        let q = Quat::from_rotation_x(pl.incline);
+        pen.circle(Vec3::ZERO, pl.orbit, q, fade(tint.lerp(GRID, 0.5), 0.3), s, 128);
+        let pos = pl.pos(w.time);
+        pen.stalk(pos, tint, 0.0);
+        let Some(p) = pen.at(pos) else { continue };
+        let rp = (pl.radius * pen.scale_at(pos)).max(3.0 * s);
+        let light = pen.cam.view.transform_vector3(-pos.normalize_or_zero());
+        let ring_q = Quat::from_rotation_x(pl.incline + 0.45) * Quat::from_rotation_z(0.2);
+        if pl.ring {
+            // The far half of the ring, behind the globe.
+            ring_arc(pen, pos, pl.radius, ring_q, tint, false);
+        }
+        pen.out.push(Widget::Ball { at: p, r: rp, c: tint, light });
+        if pl.ring {
+            ring_arc(pen, pos, pl.radius, ring_q, tint, true);
+        }
+        let target = Target::Planet(sid, i as u8);
+        let col = if w.view.target == Some(target) { ACCENT } else { fade(tint.lerp(Vec4::ONE, 0.5), 0.9) };
+        pen.centred(p + Vec2::new(0.0, rp + 3.0 * s), pl.name.to_uppercase(), col);
+        pen.centred(p + Vec2::new(0.0, rp + 3.0 * s + pen.sc.line()), pl.kind.name().to_uppercase(), fade(DIM, 0.7));
+        picks.push(Pick { pos: p, depth: pen.cam.depth(pos), r: rp.max(7.0 * s), sel: MapSel::Object(target) });
+    }
+
+    // Sites you've found.
+    for site in w.sites.values().filter(|x| x.system == sid && x.found() && x.cleared == 0) {
+        pen.stalk(site.pos, SITE_C, 300.0);
+        let Some(p) = pen.at(site.pos) else { continue };
+        let k = 4.0 * s;
+        for (a, b) in [(Vec2::new(0.0, -k), Vec2::new(k, 0.0)), (Vec2::new(k, 0.0), Vec2::new(0.0, k)), (Vec2::new(0.0, k), Vec2::new(-k, 0.0)), (Vec2::new(-k, 0.0), Vec2::new(0.0, -k))] {
+            pen.out.push(line(p + a, p + b, SITE_C, s));
+        }
+        pen.label(p + Vec2::new(k + 3.0 * s, -3.0 * s), site.name.to_uppercase(), fade(SITE_C, 0.85));
+        picks.push(Pick { pos: p, depth: pen.cam.depth(site.pos), r: 7.0 * s, sel: MapSel::Object(Target::Site(site.id)) });
+    }
+
+    // Gates.
+    for g in w.gates.values().filter(|g| g.system == sid) {
+        pen.stalk(g.pos, GATE_C, 400.0);
+        let Some(p) = pen.at(g.pos) else { continue };
+        pen.out.push(glow(p, 9.0 * s, fade(GATE_C, 0.25)));
+        pen.out.push(Widget::Icon { at: p - Vec2::splat(4.5 * s), icon: Icon::Gate, tint: Vec4::ONE, scale: 1.0 });
+        let on_route = w.view.route.first() == Some(&g.to) && here;
+        pen.label(p + Vec2::new(7.0 * s, -3.0 * s), format!("> {}", w.sys(g.to).name), if on_route { ROUTE_C } else { fade(GATE_C, 0.85) });
+        picks.push(Pick { pos: p, depth: pen.cam.depth(g.pos), r: 7.0 * s, sel: MapSel::Object(Target::Gate(g.id)) });
+    }
+
+    // Stations and your facilities.
+    for st in w.stations.values().filter(|st| st.system == sid) {
+        let c = rgb(st.faction.color());
+        pen.stalk(st.pos, c, 400.0);
+        let Some(p) = pen.at(st.pos) else { continue };
+        pen.out.push(glow(p, 10.0 * s, fade(c, 0.3)));
+        pen.out.push(Widget::Icon { at: p - Vec2::splat(4.5 * s), icon: Icon::Station, tint: Vec4::ONE, scale: 1.0 });
+        let col = if hostile_to_player(w, st.faction) { BAD } else { c.lerp(Vec4::ONE, 0.35) };
+        pen.label(p + Vec2::new(7.0 * s, -3.0 * s), st.name.to_uppercase(), col);
+        pen.label(p + Vec2::new(7.0 * s, -3.0 * s + pen.sc.line()), st.kind.name().to_uppercase(), fade(DIM, 0.7));
+        picks.push(Pick { pos: p, depth: pen.cam.depth(st.pos), r: 7.0 * s, sel: MapSel::Object(Target::Station(st.id)) });
+    }
+    for f in w.facilities.values().filter(|f| f.system == sid) {
+        let Some(p) = pen.at(f.pos) else { continue };
+        pen.out.push(Widget::Icon { at: p - Vec2::splat(4.5 * s), icon: Icon::Factory, tint: Vec4::ONE, scale: 1.0 });
+        picks.push(Pick { pos: p, depth: pen.cam.depth(f.pos), r: 6.0 * s, sel: MapSel::Object(Target::Facility(f.id)) });
+    }
+    for b in w.battles.values().filter(|b| b.system == sid) {
+        if let Some(p) = pen.at(b.pos) {
+            let k = 1.0 + 0.3 * (t * 4.0).sin().abs();
+            pen.out.push(glow(p, 16.0 * s * k, Vec4::new(1.0, 0.5, 0.2, 0.25)));
+            pen.out.extend(labelled(p.x - 4.0 * s, p.y + 8.0 * s, s, Icon::Warning, "BATTLE", Vec4::new(1.0, 0.7, 0.35, 1.0)));
+        }
+    }
+
+    // Traffic: only your own system is on your scope.
+    if here {
+        if let Some(me) = w.player_ship() {
+            for o in w.ships.values().filter(|o| o.system == sid && o.id != me.id) {
+                let Some(p) = pen.at(o.body.pos) else { continue };
+                let c = stance_color(w, me, Target::Ship(o.id));
+                let k = if hostile(w, me, o) { 2.2 } else { 1.6 } * s;
+                pen.out.push(disc(p, k + s, Vec4::new(0.0, 0.0, 0.0, 0.6), Vec4::new(0.0, 0.0, 0.0, 0.0)));
+                pen.out.push(disc(p, k, c, fade(c, 0.6)));
+                if o.legend.is_some() {
+                    pen.label(p + Vec2::new(3.0 * s, -10.0 * s), "*", GOLD);
+                }
+                picks.push(Pick { pos: p, depth: pen.cam.depth(o.body.pos), r: 5.0 * s, sel: MapSel::Object(Target::Ship(o.id)) });
+            }
+            for c in w.creatures.values().filter(|c| c.system == sid) {
+                if let Some(p) = pen.at(c.body.pos) {
+                    pen.out.push(disc(p, 1.5 * s, Vec4::new(0.5, 1.0, 1.0, 0.9), Vec4::new(0.5, 1.0, 1.0, 0.3)));
+                }
+            }
+            course(w, pen, me);
+            // You.
+            pen.stalk(me.body.pos, ACCENT, 250.0);
+            if let Some(p) = pen.at(me.body.pos) {
+                let pulse = 1.0 + 0.25 * (t * 3.0).sin();
+                pen.out.push(glow(p, 12.0 * s * pulse, fade(ACCENT, 0.35)));
+                if let Some(q) = pen.at(me.body.pos + me.body.vel * 30.0 + me.body.forward() * 10.0) {
+                    let d = (q - p).normalize_or_zero();
+                    let tip = p + d * 9.0 * s;
+                    pen.out.push(line(p, tip, ACCENT, s));
+                    pen.out.push(line(tip, tip - d * 3.0 * s + d.perp() * 2.5 * s, ACCENT, s));
+                    pen.out.push(line(tip, tip - d * 3.0 * s - d.perp() * 2.5 * s, ACCENT, s));
+                }
+                pen.out.push(disc(p, 2.5 * s, Vec4::ONE, ACCENT));
+                pen.label(p + Vec2::new(6.0 * s, 4.0 * s), "YOU", ACCENT);
+            }
+        }
+    }
+    picks
+}
+
+/// Half a planetary ring: the near half (in front of the globe) or the far.
+fn ring_arc(pen: &mut Pen, centre: Vec3, radius: f32, q: Quat, tint: Vec4, near: bool) {
+    let s = pen.sc.s;
+    let to_eye = (pen.cam.eye - centre).normalize_or_zero();
+    for (k, a) in [(1.55, 0.55), (1.85, 0.4), (2.15, 0.25)] {
+        let n = 48;
+        for i in 0..n {
+            let a0 = i as f32 / n as f32 * TAU;
+            let a1 = (i + 1) as f32 / n as f32 * TAU;
+            let p0 = q * Vec3::new(a0.cos(), 0.0, a0.sin()) * radius * k;
+            let p1 = q * Vec3::new(a1.cos(), 0.0, a1.sin()) * radius * k;
+            if (p0.dot(to_eye) > 0.0) == near {
+                pen.seg(centre + p0, centre + p1, fade(tint.lerp(Vec4::ONE, 0.3), a), s);
+            }
+        }
+    }
+}
+
+/// Where the autopilot is taking you: a marching dashed line.
+fn course(w: &World, pen: &mut Pen, me: &Ship) {
+    let s = pen.sc.s;
+    let t = w.time as f32;
+    let from = me.body.pos;
+    if !w.view.autopilot {
+        if let Some(p) = w.view.target.filter(|t| w.target_system(*t) == Some(me.system)).and_then(|t| w.target_pos(t)) {
+            pen.seg(from, p, fade(ACCENT, 0.2), s);
+        }
+        return;
+    }
+    let dest = match w.view.heading {
+        Some(dir) => Some(from + dir * w.sys(me.system).extent() * 0.4),
+        None => crate::sim::step::autopilot_goal(w).map(|(sys, pos, _)| if sys == me.system { pos } else { crate::sim::ai::waypoint(w, me.system, sys, pos).0 }),
+    };
+    if let Some(d) = dest {
+        let n = ((d - from).length() / 1500.0).clamp(4.0, 60.0) as usize;
+        pen.dashes(from, d, Vec4::new(0.4, 1.0, 0.75, 0.9), s * 1.5, n, t * 1.5);
+        if let Some(p) = pen.at(d) {
+            pen.out.push(glow(p, 6.0 * s, Vec4::new(0.4, 1.0, 0.75, 0.5)));
+        }
+    }
+}
+
+// ---- the galaxy ----------------------------------------------------------------------
+
+/// The galactic core, off beyond the charted systems.
+const CORE: Vec3 = Vec3::new(-150.0, -8.0, 110.0);
+
+fn galaxy(w: &World, pen: &mut Pen) -> Vec<Pick> {
+    let s = pen.sc.s;
+    let t = w.time as f32;
+    let here = w.here();
+    let seed = w.galaxy.systems.iter().fold(0u64, |h, x| h.wrapping_mul(31).wrapping_add(x.name.len() as u64 + (x.map.x * 100.0) as u64));
+
+    // Two spiral arms of dust and old stars round a bright core.
+    if let Some(q) = pen.at(CORE) {
+        let k = pen.scale_at(CORE);
+        pen.out.push(glow(q, (90.0 * k).clamp(20.0, 900.0), Vec4::new(1.0, 0.8, 0.55, 0.16)));
+        pen.out.push(glow(q, (30.0 * k).clamp(8.0, 300.0), Vec4::new(1.0, 0.9, 0.7, 0.35)));
+    }
+    for i in 0..1600i64 {
+        let h = |k: i64| hash01(seed, i, k, 7);
+        let arm = (i % 2) as f32 * PI;
+        let rr = 6.0 + h(0).powf(0.7) * 260.0;
+        let a = arm + rr * 0.022 + (h(1) - 0.5) * (0.9 - rr / 400.0);
+        let thick = 6.0 * (1.0 - rr / 300.0).max(0.15);
+        let p = CORE + Vec3::new(a.cos() * rr, (h(2) - 0.5) * thick, a.sin() * rr);
+        let Some(q) = pen.at(p) else { continue };
+        if q.x < 0.0 || q.y < 0.0 || q.x > pen.sc.w || q.y > pen.sc.h {
+            continue;
+        }
+        let warm = (1.0 - rr / 120.0).clamp(0.0, 1.0);
+        let c = Vec4::new(0.55, 0.7, 1.0, 1.0).lerp(Vec4::new(1.0, 0.85, 0.6, 1.0), warm);
+        // Every so often a wisp of glowing gas along the arm.
+        if i % 9 == 0 {
+            let gas = Vec4::new(0.45, 0.35, 0.9, 1.0).lerp(Vec4::new(1.0, 0.6, 0.45, 1.0), warm);
+            pen.out.push(glow(q, (14.0 * pen.scale_at(p)).clamp(6.0, 160.0), fade(gas, 0.05)));
+        }
+        let k = if h(3) > 0.9 { 2.0 } else { 1.0 } * s.min(2.0).max(1.5);
+        let tw = 0.7 + 0.3 * (t * (1.0 + h(4) * 2.0) + h(5) * TAU).sin();
+        pen.out.push(Widget::Fill { r: Rect::new(q.x.floor(), q.y.floor(), k, k), c: fade(c, (0.3 + 0.5 * h(6)) * tw) });
+    }
+
+    // The galactic plane.
+    for i in -8..=8 {
+        let x = i as f32 * 10.0;
+        let a = if i % 5 == 0 { 0.1 } else { 0.045 };
+        pen.seg(Vec3::new(x, 0.0, -80.0), Vec3::new(x, 0.0, 80.0), fade(GRID, a), s);
+        pen.seg(Vec3::new(-80.0, 0.0, x), Vec3::new(80.0, 0.0, x), fade(GRID, a), s);
+    }
+
+    // Lanes, with traffic pulses along the plotted route.
+    let route: Vec<SysId> = std::iter::once(here).chain(w.view.route.iter().copied()).collect();
+    let preview = match w.view.map.sel {
+        Some(MapSel::System(to)) if to != here && w.view.route.is_empty() => w.galaxy.route(here, to).map(|r| std::iter::once(here).chain(r).collect::<Vec<_>>()),
+        _ => None,
+    };
+    for sys in &w.galaxy.systems {
+        for &o in &sys.lanes {
+            if o.0 < sys.id.0 {
+                continue;
+            }
+            let (a, b) = (sys.map3(), w.sys(o).map3());
+            let on = |r: &[SysId]| r.windows(2).any(|p| (p[0] == sys.id && p[1] == o) || (p[1] == sys.id && p[0] == o));
+            if on(&route) {
+                pen.seg(a, b, ROUTE_C, 2.0 * s);
+            } else if preview.as_deref().is_some_and(on) {
+                pen.dashes(a, b, fade(ACCENT, 0.8), s, 8, t * 1.2);
+            } else {
+                pen.seg(a, b, fade(Vec4::new(0.45, 0.6, 0.75, 1.0), 0.5), s);
+            }
+        }
+    }
+    for (k, p) in route.windows(2).enumerate() {
+        let (a, b) = (w.sys(p[0]).map3(), w.sys(p[1]).map3());
+        for j in 0..3 {
+            let f = ((t * 0.35 + j as f32 / 3.0 + k as f32 * 0.17) % 1.0).abs();
+            if let Some(q) = pen.at(a.lerp(b, f)) {
+                pen.out.push(glow(q, 4.0 * s, fade(ROUTE_C, 0.8)));
+            }
+        }
+    }
+
+    // The systems.
+    let missions: Vec<SysId> = w
+        .player
+        .missions
+        .iter()
+        .filter_map(|m| match m.kind {
+            MissionKind::Bounty { system, .. } => Some(system),
+            MissionKind::Deliver { to, .. } | MissionKind::Procure { to, .. } => w.stations.get(&to).map(|s| s.system),
+        })
+        .collect();
+    let mut picks = vec![];
+    for sys in &w.galaxy.systems {
+        let pos = sys.map3();
+        let fc = rgb(sys.owner.color());
+        pen.stalk(pos, fc, 0.0);
+        pen.circle(Vec3::new(pos.x, 0.0, pos.z), 2.4, Quat::IDENTITY, fade(fc, 0.6), s, 24);
+        let Some(p) = pen.at(pos) else { continue };
+        let c = rgb(sys.star.color);
+        let rs = (sys.star.radius / 2200.0 * 0.6 * pen.scale_at(pos)).clamp(2.5 * s, 14.0 * s);
+        pen.out.push(glow(p, rs * 5.0, fade(c, 0.18)));
+        pen.out.push(glow(p, rs * 2.2, fade(c, 0.45)));
+        pen.out.push(disc(p, rs, Vec4::ONE, c));
+        if sys.id == here {
+            let k = (t * 1.2).fract();
+            pen.out.extend(ring(p, rs * 2.0 + k * 14.0 * s, fade(ACCENT, 1.0 - k), s));
+        }
+        let l = pen.sc.line();
+        let name_c = if sys.id == here { ACCENT } else { TEXT };
+        let mut y = p.y + rs + 4.0 * s;
+        pen.centred(Vec2::new(p.x, y), sys.name.to_uppercase(), name_c);
+        y += l;
+        pen.out.push(emblem(p.x - pen.sc.text_w(&sys.owner.short(), 1.0) * 0.5 - 11.0 * s, y - s, fc));
+        pen.centred(Vec2::new(p.x, y), sys.owner.short().to_uppercase(), fade(fc.lerp(Vec4::ONE, 0.3), 0.9));
+        // Flags above the star.
+        let mut flags: Vec<(Icon, Vec4)> = vec![];
+        if missions.contains(&sys.id) {
+            flags.push((Icon::Mission, GOLD));
+        }
+        if sys.owner.is_pirate() && hostile_to_player(w, sys.owner) {
+            flags.push((Icon::Skull, BAD));
+        }
+        if w.battles.values().any(|b| b.system == sys.id) {
+            flags.push((Icon::Warning, Vec4::new(1.0, 0.7, 0.35, 1.0)));
+        }
+        let n = flags.len() as f32;
+        for (i, (ic, tint)) in flags.into_iter().enumerate() {
+            let x = p.x - n * 5.5 * s + i as f32 * 11.0 * s;
+            pen.out.push(Widget::Icon { at: Vec2::new(x, p.y - rs - 12.0 * s), icon: ic, tint, scale: 1.0 });
+        }
+        picks.push(Pick { pos: p, depth: pen.cam.depth(pos), r: (rs + 4.0 * s).max(9.0 * s), sel: MapSel::System(sys.id) });
+    }
+    picks
+}
+
+fn ring(c: Vec2, r: f32, col: Vec4, s: f32) -> Vec<Widget> {
+    let n = 32;
+    (0..n)
+        .map(|i| {
+            let a0 = i as f32 / n as f32 * TAU;
+            let a1 = (i + 1) as f32 / n as f32 * TAU;
+            line(c + Vec2::new(a0.cos(), a0.sin()) * r, c + Vec2::new(a1.cos(), a1.sin()) * r, col, s)
+        })
+        .collect()
+}
+
+// ---- the selection panel ---------------------------------------------------------------
+
+fn sel_panel(w: &World, sc: &Screen) -> Vec<Widget> {
+    let Some(sel) = w.view.map.sel else { return vec![] };
+    let s = sc.s;
+    let l = sc.line();
+    let mut rows: Vec<(String, Vec4)> = vec![];
+    let mut buttons: Vec<(String, Msg, bool)> = vec![];
+    let me = w.player_ship();
+    let here = w.here();
+    let title: (String, Vec4);
+    match sel {
+        MapSel::System(id) => {
+            let sys = w.sys(id);
+            title = (format!("{} SYSTEM", sys.name), ACCENT);
+            rows.push((sys.star.class.to_uppercase(), rgb(sys.star.color)));
+            rows.push((format!("{} {:+.0}", clip(&sys.owner.name(), 22), w.player.standing(sys.owner)), rgb(sys.owner.color())));
+            let jumps = if id == here { "YOU ARE HERE".to_string() } else { w.galaxy.route(here, id).map_or("NO ROUTE".into(), |r| format!("{} JUMP{}", r.len(), if r.len() == 1 { "" } else { "S" })) };
+            rows.push((jumps, if id == here { ACCENT } else { TEXT }));
+            rows.push((format!("{} PLANET{}", sys.planets.len(), if sys.planets.len() == 1 { "" } else { "S" }), DIM));
+            for st in w.stations.values().filter(|st| st.system == id) {
+                rows.push((format!("{} {}", clip(&st.name, 12), st.kind.name()).to_uppercase(), if hostile_to_player(w, st.faction) { BAD } else { rgb(st.faction.color()) }));
+            }
+            if sys.owner.is_pirate() && hostile_to_player(w, sys.owner) {
+                rows.push(("PIRATES: THEY SHOOT FIRST".into(), BAD));
+            }
+            if let Some(f) = sys.fauna {
+                rows.push((format!("FAUNA: {}", if f == CreatureKind::LumenRay { "LUMEN RAYS" } else { "VOID EELS" }), Vec4::new(0.5, 1.0, 1.0, 0.9)));
+            }
+            if id != here {
+                buttons.push(("PLOT ROUTE".into(), Msg::PlotRoute(id), true));
+            }
+            buttons.push(("VIEW SYSTEM".into(), Msg::MapShow(id), true));
+        }
+        MapSel::Star(id) => {
+            let sys = w.sys(id);
+            title = (format!("{} (STAR)", sys.name), rgb(sys.star.color));
+            rows.push((sys.star.class.to_uppercase(), DIM));
+            rows.push((format!("RADIUS {}", fmt_km(sys.star.radius)), DIM));
+            rows.push((format!("{} PLANETS  {} STATIONS", sys.planets.len(), w.stations.values().filter(|s| s.system == id).count()), DIM));
+            if id != here {
+                buttons.push(("PLOT ROUTE".into(), Msg::PlotRoute(id), true));
+            }
+        }
+        MapSel::Object(t) => {
+            let col = me.map_or(TEXT, |m| stance_color(w, m, t));
+            title = (clip(&w.target_name(t), 28), col);
+            let sys = w.target_system(t);
+            if let (Some(m), Some(p)) = (me, w.target_pos(t)) {
+                if sys == Some(m.system) {
+                    rows.push((format!("RANGE {}", fmt_dist(p.distance(m.body.pos))), DIM));
+                } else if let Some(sid) = sys {
+                    let n = w.galaxy.route(here, sid).map_or(0, |r| r.len());
+                    rows.push((format!("{} SYSTEM, {} JUMP{}", w.sys(sid).name, n, if n == 1 { "" } else { "S" }), DIM));
+                }
+            }
+            match t {
+                Target::Station(id) => {
+                    if let Some(st) = w.stations.get(&id) {
+                        rows.push((st.faction.name().to_uppercase(), rgb(st.faction.color())));
+                        rows.push((format!("STANDING {:+.0}", w.player.standing(st.faction)), DIM));
+                    }
+                }
+                Target::Planet(sid, i) => {
+                    if let Some(pl) = w.planet(sid, i) {
+                        rows.push((format!("ORBIT {}  RADIUS {}", fmt_km(pl.orbit), fmt_km(pl.radius)), DIM));
+                        if pl.ring {
+                            rows.push(("RINGED".into(), DIM));
+                        }
+                    }
+                }
+                Target::Gate(id) => {
+                    if let Some(g) = w.gates.get(&id) {
+                        rows.push((format!("LEADS TO {}", w.sys(g.to).name).to_uppercase(), GATE_C));
+                    }
+                }
+                Target::Ship(id) => {
+                    if let (Some(o), Some(m)) = (w.ships.get(&id), me) {
+                        rows.push((format!("{} {}", o.faction.short(), if hostile(w, m, o) { "HOSTILE" } else { "" }), stance_color(w, m, t)));
+                        rows.push((format!("{} M/S", o.body.vel.length() as i32), DIM));
+                    }
+                }
+                _ => {}
+            }
+            let fight = match t {
+                Target::Ship(id) => me.zip(w.ships.get(&id)).is_some_and(|(m, o)| hostile(w, m, o)),
+                _ => false,
+            };
+            buttons.push(("APPROACH".into(), Msg::Approach(t), true));
+            if fight {
+                buttons.push(("ATTACK".into(), Msg::Engage(t), true));
+            }
+            buttons.push(("SET TARGET".into(), Msg::SetTarget(t), w.view.target != Some(t)));
+        }
+    }
+    buttons.push(("CENTRE VIEW".into(), Msg::MapFocus, true));
+    let pw = 180.0 * s;
+    let h = l * (rows.len() as f32 + 1.0) + (l + 3.0 * s) * buttons.len() as f32 + 10.0 * s;
+    let r = Rect::new(sc.w - pw - 8.0 * s, 8.0 * s, pw, h);
+    let mut v: Vec<Widget> = panel(r).into();
+    v.push(text(r.x + 4.0 * s, r.y + 4.0 * s, title.0, title.1));
+    for (i, (t, c)) in rows.iter().enumerate() {
+        v.push(text(r.x + 4.0 * s, r.y + 4.0 * s + l * (i + 1) as f32, t.clone(), *c));
+    }
+    let y0 = r.y + 8.0 * s + l * (rows.len() + 1) as f32;
+    for (i, (label, msg, on)) in buttons.into_iter().enumerate() {
+        v.push(button(Rect::new(r.x + 4.0 * s, y0 + (l + 3.0 * s) * i as f32, r.w - 8.0 * s, l + s), label, msg, on));
+    }
+    v
+}
+
+fn help(sc: &Screen) -> Vec<Widget> {
+    let s = sc.s;
+    let l = sc.line();
+    let lines = [
+        "LMB DRAG    ORBIT THE VIEW",
+        "RMB DRAG    PAN  (OR WASD/ARROWS)",
+        "WHEEL       ZOOM",
+        "Q/E  R/V    TURN / TILT",
+        "CLICK       SELECT",
+        "TAB         SYSTEM / GALAXY",
+        "F           CENTRE ON SELECTION",
+        "C           CENTRE ON YOU",
+        "M / ESC     BACK TO FLIGHT",
+        "- / =       UI SCALE  H HELP",
+    ];
+    let r = Rect::new(8.0 * s, 8.0 * s + l * 3.0 + 16.0 * s, 170.0 * s, l * lines.len() as f32 + 6.0 * s);
+    let mut v: Vec<Widget> = panel(r).into();
+    v.extend(lines.iter().enumerate().map(|(i, t)| text(r.x + 4.0 * s, r.y + 3.0 * s + l * i as f32, *t, DIM)));
+    v
+}

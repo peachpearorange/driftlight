@@ -59,7 +59,13 @@ pub struct Controls {
     pub shield: bool,
     /// Begin an active vent.
     pub vent: bool,
+    /// Where the pilot wants the guns (world direction); zero = boresight.
+    /// Mounts gimbal toward it within `GIMBAL`.
+    pub aim: Vec3,
 }
+
+/// How far (radians) gun mounts swivel off the nose toward `Controls::aim`.
+pub const GIMBAL: f32 = 0.14;
 
 pub type Cargo = OrdMap<Commodity, u32>;
 
@@ -734,6 +740,37 @@ pub enum PlanetKind {
     IceGiant,
 }
 
+impl PlanetKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            PlanetKind::Terran => "terran",
+            PlanetKind::Ocean => "ocean world",
+            PlanetKind::Desert => "desert",
+            PlanetKind::Ice => "ice world",
+            PlanetKind::Lava => "lava world",
+            PlanetKind::Gas => "gas giant",
+            PlanetKind::Barren => "barren",
+            PlanetKind::Toxic => "toxic",
+            PlanetKind::IceGiant => "ice giant",
+        }
+    }
+
+    /// A representative colour for maps.
+    pub fn tint(self) -> Vec3 {
+        match self {
+            PlanetKind::Terran => Vec3::new(0.35, 0.6, 0.45),
+            PlanetKind::Ocean => Vec3::new(0.25, 0.45, 0.85),
+            PlanetKind::Desert => Vec3::new(0.85, 0.65, 0.4),
+            PlanetKind::Ice => Vec3::new(0.8, 0.88, 0.95),
+            PlanetKind::Lava => Vec3::new(0.9, 0.35, 0.15),
+            PlanetKind::Gas => Vec3::new(0.85, 0.7, 0.5),
+            PlanetKind::Barren => Vec3::new(0.6, 0.58, 0.55),
+            PlanetKind::Toxic => Vec3::new(0.75, 0.75, 0.35),
+            PlanetKind::IceGiant => Vec3::new(0.45, 0.7, 0.9),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Planet {
     pub name: Rc<str>,
@@ -792,6 +829,20 @@ pub struct StarSystem {
     pub sky: Sky,
     pub fields: Vec<usize>,
     pub fauna: Option<CreatureKind>,
+}
+
+impl StarSystem {
+    /// Where the system sits in the 3D galaxy map: its chart position on the
+    /// galactic plane, lifted a little above or below it.
+    pub fn map3(&self) -> Vec3 {
+        let h = ((self.map.x * 12.9898 + self.map.y * 78.233).sin() * 43758.547).fract();
+        Vec3::new(self.map.x - 50.0, h * 7.0, self.map.y - 30.0)
+    }
+
+    /// Radius that holds every orbit, gate and station.
+    pub fn extent(&self) -> f32 {
+        self.planets.iter().map(|p| p.orbit + p.radius).fold(self.star.radius + 12_000.0, f32::max)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -961,6 +1012,68 @@ pub enum Target {
     Pod(Id),
     Site(Id),
     Cache(Id),
+    /// A planet: system and index.
+    Planet(SysId, u8),
+}
+
+/// Which map the 3D map screen shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapScope {
+    System,
+    Galaxy,
+}
+
+/// What's picked on the map.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MapSel {
+    Object(Target),
+    Star(SysId),
+    System(SysId),
+}
+
+/// An orbit camera around `focus`: yaw and pitch in radians, distance in
+/// the map's own units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MapCam {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub dist: f32,
+    pub focus: Vec3,
+}
+
+impl MapCam {
+    pub fn lerp(self, to: MapCam, k: f32) -> MapCam {
+        MapCam {
+            yaw: self.yaw + (to.yaw - self.yaw) * k,
+            pitch: self.pitch + (to.pitch - self.pitch) * k,
+            dist: self.dist * (to.dist / self.dist).powf(k),
+            focus: self.focus.lerp(to.focus, k),
+        }
+    }
+    pub fn eye(&self) -> Vec3 {
+        self.focus + Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(-self.pitch) * Vec3::Z * self.dist
+    }
+    pub fn rot(&self) -> Quat {
+        Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(-self.pitch)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MapView {
+    pub scope: MapScope,
+    /// The system the system map shows.
+    pub sys: SysId,
+    /// Where the camera is headed, and where it is (eased each frame).
+    pub cam: MapCam,
+    pub shown: MapCam,
+    pub sel: Option<MapSel>,
+}
+
+impl MapView {
+    pub fn new(sys: SysId) -> MapView {
+        let cam = MapCam { yaw: 0.4, pitch: 0.65, dist: 110_000.0, focus: Vec3::ZERO };
+        MapView { scope: MapScope::System, sys, cam, shown: cam, sel: None }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -999,6 +1112,14 @@ pub struct View {
     pub scanning: bool,
     /// The targeting computer (time slows while it's up).
     pub tacs: Option<Tacs>,
+    /// The 3D system / galaxy map.
+    pub map: MapView,
+    /// Command mode: autopilot flies this way (world direction).
+    pub heading: Option<Vec3>,
+    /// Autopilot fights (or mines) the target instead of parking by it.
+    pub engage: bool,
+    /// Steps up or down from the screen-derived UI scale.
+    pub ui_scale: i8,
 }
 
 /// TACS: Targeting Assist and Combat System. Queue shots at a target's
@@ -1133,6 +1254,7 @@ impl World {
             Target::Pod(id) => self.pods.get(&id).map(|p| p.pos),
             Target::Site(id) => self.sites.get(&id).map(|s| self.site_waypoint(s)),
             Target::Cache(id) => self.caches.get(&id).map(|c| c.pos),
+            Target::Planet(sys, i) => self.planet(sys, i).map(|p| p.pos(self.time)),
         }
     }
 
@@ -1160,6 +1282,7 @@ impl World {
             Target::Pod(id) => self.pods.get(&id).map_or("?".into(), |p| if p.items.is_empty() { format!("Cargo pod ({})", cargo_total(&p.cargo)) } else { "Loot".into() }),
             Target::Site(id) => self.sites.get(&id).map_or("?".into(), |s| format!("{} (L{})", s.name, s.level)),
             Target::Cache(id) => self.caches.get(&id).map_or("?".into(), |c| c.kind.name().into()),
+            Target::Planet(sys, i) => self.planet(sys, i).map_or("?".into(), |p| format!("{} ({})", p.name, p.kind.name())),
         }
     }
 
@@ -1174,7 +1297,12 @@ impl World {
             Target::Pod(id) => self.pods.get(&id).map(|p| p.system),
             Target::Site(id) => self.sites.get(&id).map(|s| s.system),
             Target::Cache(id) => self.caches.get(&id).map(|c| c.system),
+            Target::Planet(sys, i) => self.planet(sys, i).map(|_| sys),
         }
+    }
+
+    pub fn planet(&self, sys: SysId, i: u8) -> Option<&Planet> {
+        self.galaxy.systems.get(sys.0 as usize)?.planets.get(i as usize)
     }
 
     /// The gate in `from` that leads to `to`.

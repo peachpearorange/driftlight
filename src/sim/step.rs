@@ -53,6 +53,7 @@ pub fn autopilot_goal(w: &World) -> Option<(SysId, Vec3, f32)> {
         Target::Gate(_) => 0.0,
         Target::Asteroid(_) => 150.0,
         Target::Cache(_) => 120.0,
+        Target::Planet(sys, i) => w.planet(sys, i).map_or(2_000.0, |p| p.radius + 1_500.0),
         Target::Site(id) => w.sites.get(&id).map_or(250.0, |s| if s.kind.rooms() > 0 { 90.0 } else { 1_200.0 }),
         _ => 250.0,
     };
@@ -64,8 +65,39 @@ fn autopilot(w: World, _dt: f32) -> World {
         return w;
     }
     let Some(s) = w.player_ship().cloned() else { return w };
+    let keep = |c: Controls| Controls { fire: s.controls.fire || c.fire, fire2: s.controls.fire2 || c.fire2, mine: s.controls.mine || c.mine, shield: s.controls.shield, vent: s.controls.vent, aim: s.controls.aim, ..c };
+    // Command mode: hold a heading.
+    if let Some(dir) = w.view.heading {
+        let aligned = dir.dot(s.body.forward());
+        let threat = w.ships.values().any(|o| o.system == s.system && o.body.pos.distance(s.body.pos) < 1_500.0 && combat::hostile(&w, &s, o));
+        let c = Controls { thrust: Vec3::new(0.0, 0.0, -aligned.max(0.0).powi(2)), turn: ai::face(&s.body, dir), cruise: w.view.cruise && !threat && aligned > 0.97, ..Controls::default() };
+        return w.with_ship(s.id, |sh| Ship { controls: keep(c), ..sh });
+    }
+    // Engage: fight a ship, or mine a rock, from up close.
+    if w.view.engage {
+        match w.view.target {
+            Some(Target::Ship(id)) if w.ships.get(&id).is_some_and(|o| o.system == s.system) => {
+                let c = ai::attack(&s, &w.ships[&id]);
+                let c = Controls { shield: w.view.shields, ..c };
+                return w.with_ship(s.id, |sh| Ship { controls: Controls { fire: sh.controls.fire || c.fire, fire2: sh.controls.fire2 || c.fire2, vent: sh.controls.vent || c.vent, ..c }, ..sh });
+            }
+            Some(Target::Asteroid(id)) if w.asteroids.get(&id).is_some_and(|a| a.system == s.system) => {
+                let a = &w.asteroids[&id];
+                let c = ai::arrive(&s.body, s.stats().speed, a.pos, a.radius + 140.0, false);
+                let near = a.pos.distance(s.body.pos) - a.radius < combat::MINE_RANGE * 0.9;
+                let full = s.free_cargo() == 0;
+                let c = Controls { mine: near && ai::facing(&s.body, a.pos) > 0.95 && !full, ..c };
+                let w = w.with_ship(s.id, |sh| Ship { controls: keep(c), ..sh });
+                return w.pipe_if(full, |w| w.with_view(|v| View { autopilot: false, engage: false, ..v }).note("Autopilot: hold full, mining stopped.", Vec3::new(1.0, 0.8, 0.4)));
+            }
+            Some(Target::Ship(_)) | Some(Target::Asteroid(_)) if w.view.target.and_then(|t| w.target_system(t)) != Some(s.system) && w.view.target.and_then(|t| w.target_pos(t)).is_some() => {}
+            _ => {
+                return w.with_view(|v| View { autopilot: false, engage: false, ..v }).with_ship(s.id, |sh| Ship { controls: keep(Controls::default()), ..sh }).note("Autopilot: target gone.", Vec3::new(0.7, 0.9, 1.0));
+            }
+        }
+    }
     let Some((sys, pos, stop)) = autopilot_goal(&w) else {
-        return w.with_view(|v| View { autopilot: false, route: vec![], ..v }).note("Autopilot: arrived.", Vec3::new(0.7, 0.9, 1.0));
+        return w.with_view(|v| View { autopilot: false, engage: false, route: vec![], ..v }).note("Autopilot: arrived.", Vec3::new(0.7, 0.9, 1.0));
     };
     let threat = w.ships.values().any(|o| o.system == s.system && o.body.pos.distance(s.body.pos) < 1_500.0 && combat::hostile(&w, &s, o));
     // Direct gate targets: fly into the ring rather than stopping short.
@@ -125,9 +157,17 @@ fn camera(w: World, dt: f32) -> World {
             Camera { pos, rot: Quat::from_rotation_arc(Vec3::NEG_Z, (st.pos - pos).normalize()), ..cam }
         }
         Mode::Dead { .. } => Camera { rot: cam.rot * Quat::from_rotation_y(dt * 0.1), ..cam },
+        // Command mode: the camera hangs in world space round the ship, so
+        // the view holds still while the ship turns under your clicks.
+        _ if !w.view.mouse_steer => {
+            let want = Quat::from_rotation_y(cam.orbit.x) * Quat::from_rotation_x(cam.orbit.y);
+            let rot = cam.rot.slerp(want, damp(14.0, dt)).normalize();
+            let offset = Vec3::new(0.0, r * 0.75 + 1.0, r * 3.0 + 6.0) * w.view.zoom;
+            Camera { pos: s.body.pos + rot * offset, rot, ..cam }
+        }
         _ => {
             let orbit = Quat::from_rotation_y(cam.orbit.x) * Quat::from_rotation_x(cam.orbit.y);
-            let rot = cam.rot.slerp(s.body.rot * orbit, damp(7.0, dt)).normalize();
+            let rot = cam.rot.slerp(s.body.rot * orbit, damp(11.0, dt)).normalize();
             let offset = Vec3::new(0.0, r * 0.75 + 1.0, r * 3.0 + 6.0) * w.view.zoom;
             Camera { pos: s.body.pos + rot * offset, rot, ..cam }
         }

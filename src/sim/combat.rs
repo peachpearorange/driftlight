@@ -39,6 +39,20 @@ struct Volley {
     munitions: u32,
 }
 
+/// The swivel that turns the nose toward the pilot's aim, at most `GIMBAL`.
+pub fn gimbal(s: &Ship) -> Quat {
+    let fwd = s.body.forward();
+    let aim = s.controls.aim.normalize_or_zero();
+    if aim == Vec3::ZERO {
+        return Quat::IDENTITY;
+    }
+    let angle = fwd.angle_between(aim);
+    if angle < 1e-4 {
+        return Quat::IDENTITY;
+    }
+    Quat::IDENTITY.slerp(Quat::from_rotation_arc(fwd, aim), (GIMBAL / angle).min(1.0))
+}
+
 fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
     let docked = !matches!(w.view.mode, Mode::Flight | Mode::Map) && s.is_player();
     if docked || s.controls.cruise || s.overload > 0.0 || s.venting || s.broken(Subsystem::Weapons) || !(s.controls.fire || s.controls.fire2) {
@@ -49,6 +63,7 @@ fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
     let mut flux = s.flux;
     let mut ammo = if s.is_player() { s.cargo.get(&Commodity::Munitions).copied().unwrap_or(0) * SALVO_PER_MUNITION } else { u32::MAX };
     let mut v = Volley { ship: s.id, shots: vec![], fired: vec![], flux: 0.0, munitions: 0 };
+    let swivel = gimbal(s);
     for (i, m) in s.mounts.iter().enumerate() {
         let ws = m.stats();
         let trigger = if ws.guided { s.controls.fire2 } else { s.controls.fire };
@@ -66,7 +81,7 @@ fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
         let bolts = if m.legend == Some(LegendFx::Twin) { 2 } else { 1 };
         for b in 0..bolts {
             let aim = if b == 0 { aim } else { aim * Quat::from_rotation_y(0.012) };
-            let dir = s.body.rot * aim * Vec3::NEG_Z;
+            let dir = swivel * s.body.rot * aim * Vec3::NEG_Z;
             let launch = if ws.guided { dir * ws.speed * 0.4 + s.body.up() * 30.0 } else { dir * ws.speed };
             let side = s.body.right() * (b as f32 * 0.8);
             v.shots.push(Projectile {
@@ -359,7 +374,7 @@ pub fn mining(w: World, dt: f32) -> World {
             if !s.controls.mine || (docked && s.is_player()) {
                 return (s.id, None);
             }
-            let fwd = s.body.forward();
+            let fwd = gimbal(s) * s.body.forward();
             let rock = w
                 .asteroids
                 .values()

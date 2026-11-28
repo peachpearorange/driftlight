@@ -38,7 +38,8 @@ fn fly_ship(st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship {
 
     // Rotation: spin eases toward the requested rate.
     let want_spin = c.turn.clamp(Vec3::splat(-1.0), Vec3::splat(1.0)) * Vec3::new(st.turn, st.turn, st.turn * 1.4) * turn_mult;
-    let spin = s.body.spin.lerp(want_spin, damp(6.0, dt));
+    // The player's helm answers a little quicker than an NPC's.
+    let spin = s.body.spin.lerp(want_spin, damp(if s.is_player() { 10.0 } else { 6.0 }, dt));
     let rot = (s.body.rot * Quat::from_euler(glam::EulerRot::YXZ, spin.y * dt, spin.x * dt, spin.z * dt)).normalize();
 
     // Translation: flight assist steers velocity toward the commanded one.

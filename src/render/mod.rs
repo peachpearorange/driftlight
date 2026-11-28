@@ -347,7 +347,7 @@ impl Renderer {
 
         let worlds = planets::Worlds::new(c);
         let glow_stream = stream(c, std::mem::size_of::<GlowVertex>(), 4096);
-        let ui_stream = stream(c, std::mem::size_of::<UiVertex>(), 8192);
+        let ui_stream = stream(c, std::mem::size_of::<UiVertex>(), 32768);
 
         Renderer {
             ctx,
@@ -980,6 +980,47 @@ impl UiQuads {
                 let c = if *enabled { Vec4::new(0.9, 0.97, 1.0, 1.0) } else { Vec4::new(0.45, 0.48, 0.5, 1.0) };
                 let (c, c2) = crate::ui::widgets::shade(c);
                 self.text(Vec2::new(r.x + 3.0 * self.s, ty), &label.to_uppercase(), c, c2, 1.0);
+            }
+            Widget::Hot { .. } => {}
+            Widget::Disc { at, r, inner, outer } => {
+                let n = ((*r * 0.6) as usize).clamp(10, 48);
+                let uv = self.solid_uv();
+                let (ci, co) = (inner.to_array(), outer.to_array());
+                for i in 0..n {
+                    let a0 = i as f32 / n as f32 * std::f32::consts::TAU;
+                    let a1 = (i + 1) as f32 / n as f32 * std::f32::consts::TAU;
+                    let p0 = *at + Vec2::new(a0.cos(), a0.sin()) * *r;
+                    let p1 = *at + Vec2::new(a1.cos(), a1.sin()) * *r;
+                    let v = |p: Vec2, c: [f32; 4]| UiVertex { pos: p.to_array(), uv: [uv[0], uv[1]], color: c };
+                    self.verts.extend([v(*at, ci), v(p0, co), v(p1, co), v(p1, co)]);
+                }
+            }
+            Widget::Ball { at, r, c, light } => {
+                let n = ((*r * 0.8) as usize).clamp(12, 40);
+                let rings = [0.0f32, 0.4, 0.65, 0.82, 0.93, 1.0];
+                let uv = self.solid_uv();
+                let l = light.normalize_or_zero();
+                let shade = |x: f32, y: f32| -> [f32; 4] {
+                    let z = (1.0 - x * x - y * y).max(0.0).sqrt();
+                    let nrm = glam::Vec3::new(x, y, z);
+                    let lit = nrm.dot(l).max(0.0);
+                    let rim = (1.0 - z).powi(3) * (nrm.dot(l) + 0.3).max(0.0);
+                    let k = 0.07 + 0.93 * lit;
+                    [c.x * k + rim * 0.35, c.y * k + rim * 0.45, c.z * k + rim * 0.6, c.w]
+                };
+                for ri in 0..rings.len() - 1 {
+                    let (r0, r1) = (rings[ri], rings[ri + 1]);
+                    for i in 0..n {
+                        let a0 = i as f32 / n as f32 * std::f32::consts::TAU;
+                        let a1 = (i + 1) as f32 / n as f32 * std::f32::consts::TAU;
+                        let corner = |rr: f32, a: f32| {
+                            let (x, y) = (a.cos() * rr, a.sin() * rr);
+                            // Screen y runs down; the sphere's y runs up.
+                            UiVertex { pos: (*at + Vec2::new(x, -y) * *r).to_array(), uv: [uv[0], uv[1]], color: shade(x, y) }
+                        };
+                        self.verts.extend([corner(r0, a0), corner(r1, a0), corner(r1, a1), corner(r0, a1)]);
+                    }
+                }
             }
             Widget::Line { a, b, c, width } => {
                 let d = *b - *a;

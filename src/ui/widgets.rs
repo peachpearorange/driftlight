@@ -12,11 +12,19 @@ pub struct Screen {
     pub h: f32,
     /// Size of one font pixel on screen.
     pub s: f32,
+    /// The pointer, for hover effects.
+    pub mouse: Vec2,
 }
 
 impl Screen {
     pub fn new(w: f32, h: f32) -> Screen {
-        Screen { w, h, s: (h / 330.0).floor().max(1.0) }
+        Screen::scaled(w, h, 0)
+    }
+    /// `bias` steps the UI scale up or down from the size-derived default
+    /// (one font pixel per 480 screen rows).
+    pub fn scaled(w: f32, h: f32, bias: i8) -> Screen {
+        let base = (h / 480.0).floor().max(1.0);
+        Screen { w, h, s: (base + bias as f32).clamp(1.0, 8.0), mouse: Vec2::splat(-1e4) }
     }
     pub fn size(&self) -> Vec2 {
         Vec2::new(self.w, self.h)
@@ -120,6 +128,14 @@ pub enum Widget {
     Icon { at: Vec2, icon: Icon, tint: Vec4, scale: f32 },
     Button { r: Rect, label: String, msg: Msg, enabled: bool },
     Line { a: Vec2, b: Vec2, c: Vec4, width: f32 },
+    /// A filled disc shaded from `inner` at the centre to `outer` at the rim
+    /// (glows, halos, dots).
+    Disc { at: Vec2, r: f32, inner: Vec4, outer: Vec4 },
+    /// A lit sphere: `light` is the view-space direction toward the light
+    /// (x right, y up, z toward the viewer).
+    Ball { at: Vec2, r: f32, c: Vec4, light: glam::Vec3 },
+    /// An invisible click target (sends `msg` on a click, not a drag).
+    Hot { r: Rect, msg: Msg },
 }
 
 pub const BG: Vec4 = Vec4::new(0.02, 0.035, 0.06, 0.82);
@@ -199,6 +215,23 @@ pub fn hit(widgets: &[Widget], p: Vec2) -> Option<&Msg> {
         Widget::Button { r, msg, enabled: true, .. } if r.contains(p) => Some(msg),
         _ => None,
     })
+}
+
+/// Topmost click target under the pointer (for clicks that aren't drags).
+pub fn hot(widgets: &[Widget], p: Vec2) -> Option<&Msg> {
+    widgets.iter().rev().find_map(|w| match w {
+        Widget::Hot { r, msg } if r.contains(p) => Some(msg),
+        _ => None,
+    })
+}
+
+pub fn disc(at: Vec2, r: f32, inner: Vec4, outer: Vec4) -> Widget {
+    Widget::Disc { at, r, inner, outer }
+}
+
+/// A soft glow: bright centre fading to nothing.
+pub fn glow(at: Vec2, r: f32, c: Vec4) -> Widget {
+    Widget::Disc { at, r, inner: c, outer: c.with_w(0.0) }
 }
 
 pub fn over_any(widgets: &[Widget], p: Vec2) -> bool {

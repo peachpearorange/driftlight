@@ -51,4 +51,27 @@ pub enum Msg {
     Fortify(Id),
     HireWing(Rc<str>),
     DismissWing(Rc<str>),
+    /// Command mode: target it and let the autopilot fly there.
+    Approach(Target),
+    /// Target it and let the autopilot fight it (or mine it).
+    Engage(Target),
+    /// Command mode: hold this world heading.
+    FlyToward(glam::Vec3),
+    /// All stop: autopilot off, heading cleared.
+    Stop,
+    /// Drag the command-mode camera (pixels).
+    CamOrbit(glam::Vec2),
+    MapScope(MapScope),
+    MapSelect(Option<MapSel>),
+    /// Open the system map on this system.
+    MapShow(SysId),
+    /// Centre the map camera on the selection.
+    MapFocus,
+    /// Centre the map camera on your ship / system.
+    MapHome,
+    /// Map camera: rotate (pixels), pan (pixels), zoom (wheel notches).
+    MapOrbit(glam::Vec2),
+    MapPan(glam::Vec2),
+    MapZoom(f32),
+    UiScale(i8),
 }

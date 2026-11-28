@@ -28,7 +28,7 @@ outfitting tabs, the galaxy map and flight.
 ```
 ./build_web.sh && python3 -m http.server -d web 8080   # then open http://localhost:8080
 cargo run --release                                     # native window
-cargo test --release                                    # 42 tests, incl. 20 min of headless universe
+cargo test --release                                    # 48 tests, incl. 20 min of headless universe
 DRIFTLIGHT_DEMO=battle ./build_web.sh                   # start mid-battle (also pocket, tacs, workshop, crew)
 ```
 
@@ -36,7 +36,9 @@ DRIFTLIGHT_DEMO=battle ./build_web.sh                   # start mid-battle (also
 
 | | |
 |---|---|
-| Mouse | steer (N toggles mouse steering; arrow keys also pitch/yaw) |
+| N | mouse mode: **command** (the default) or **pilot** (also a button on the HUD) |
+| Mouse, command mode | click a marker to fly to it, click empty space to head that way, drag to look around; APPROACH / ATTACK / MINE / DOCK / JUMP / STOP buttons; Esc stops |
+| Mouse, pilot mode | the cursor steers, and the guns swivel up to 8° toward it, so shots land under the cursor (arrow keys also pitch/yaw) |
 | W / S, A / D | thrust / reverse, strafe |
 | Space / Ctrl, Q / E | lift, roll |
 | Shift / C | boost / toggle cruise drive (cuts out near hostiles) |
@@ -50,10 +52,10 @@ DRIFTLIGHT_DEMO=battle ./build_web.sh                   # start mid-battle (also
 | B (hold) | scanner: resolve cosmic signatures (fly toward the fuzzy circles) |
 | V | TACS: freeze time on your target; 1–4 queue shots at subsystems, V/Space fires |
 | Y / U | wingmen: engage my target / form up |
-| M | galaxy map: click a system to plot a route |
+| M | 3D system map; Tab for the 3D galaxy map. Drag to orbit, right-drag or WASD to pan, wheel to zoom, Q/E R/V turn and tilt, F centre on selection, C centre on you. Click anything for APPROACH / ATTACK / PLOT ROUTE / VIEW SYSTEM |
 | 1–7, Esc | station tabs (5 assets, 6 outfitting, 7 workshop), undock |
 | K | showroom: browse every model in the game |
-| P, wheel, H | pixel size, camera zoom, help |
+| P, wheel, H, - / = | pixel size, camera zoom, help, UI size |
 
 ## How it's built
 

@@ -19,6 +19,12 @@ pub struct Input {
     pub screen: Vec2,
     /// Set when the pointer is over a UI widget, so clicks don't shoot.
     pub over_ui: bool,
+    /// Pointer travel since last frame, in pixels.
+    pub motion: Vec2,
+    /// A left click (press and release without a drag) that no widget took.
+    pub click: Option<Vec2>,
+    /// A button is held and the pointer has moved far enough to be a drag.
+    pub dragging: bool,
 }
 
 impl Input {
@@ -72,7 +78,60 @@ fn showroom_msg(k: KeyCode) -> Option<Msg> {
     }
 }
 
+fn ui_scale_msg(k: KeyCode) -> Option<Msg> {
+    match k {
+        KeyCode::Minus | KeyCode::KpSubtract => Some(Msg::UiScale(-1)),
+        KeyCode::Equal | KeyCode::KpAdd => Some(Msg::UiScale(1)),
+        _ => None,
+    }
+}
+
+/// The 3D map: drag to orbit (left) or pan (right / middle), wheel zooms,
+/// keys pan and turn.
+fn map_messages(w: &World, input: &Input) -> Vec<Msg> {
+    use KeyCode::*;
+    let mut out: Vec<Msg> = input
+        .pressed
+        .iter()
+        .filter_map(|&k| match k {
+            M | Escape => Some(Msg::ToggleMap),
+            Tab => Some(Msg::MapScope(if w.view.map.scope == MapScope::System { MapScope::Galaxy } else { MapScope::System })),
+            F => Some(Msg::MapFocus),
+            C | Home => Some(Msg::MapHome),
+            H | F1 => Some(Msg::ToggleHelp),
+            P => Some(Msg::PixelScale),
+            k => ui_scale_msg(k),
+        })
+        .collect();
+    if input.wheel != 0.0 {
+        out.push(Msg::MapZoom(input.wheel.signum()));
+    }
+    if input.dragging && input.motion != Vec2::ZERO {
+        if input.buttons[0] {
+            out.push(Msg::MapOrbit(input.motion));
+        } else if input.buttons[1] || input.buttons[2] {
+            out.push(Msg::MapPan(input.motion));
+        }
+    }
+    // Keyboard flying round the map.
+    let pan = Vec2::new(input.axis(A, D) + input.axis(Left, Right), input.axis(W, S) + input.axis(Up, Down));
+    if pan != Vec2::ZERO {
+        out.push(Msg::MapPan(-pan * 9.0));
+    }
+    let turn = Vec2::new(input.axis(Q, E), input.axis(R, V));
+    if turn != Vec2::ZERO {
+        out.push(Msg::MapOrbit(turn * 6.0));
+    }
+    if input.click.is_some() {
+        out.push(Msg::MapSelect(None));
+    }
+    out
+}
+
 pub fn messages(w: &World, input: &Input) -> Vec<Msg> {
+    if w.view.mode == Mode::Map && w.view.showroom.is_none() {
+        return map_messages(w, input);
+    }
     if w.view.showroom.is_some() {
         let zoom = (input.wheel != 0.0).then(|| Msg::Zoom(-input.wheel.signum() * 0.12));
         return input.pressed.iter().filter_map(|&k| showroom_msg(k)).chain(zoom).collect();
@@ -90,9 +149,38 @@ pub fn messages(w: &World, input: &Input) -> Vec<Msg> {
         });
         return tacs.collect();
     }
-    let keys = input.pressed.iter().filter_map(|&k| key_msg(w.view.mode, k));
+    let keys = input.pressed.iter().filter_map(|&k| key_msg(w.view.mode, k).or_else(|| ui_scale_msg(k)));
     let zoom = (input.wheel != 0.0).then(|| Msg::Zoom(-input.wheel.signum() * 0.12));
-    keys.chain(zoom).collect()
+    let mut out: Vec<Msg> = keys.chain(zoom).collect();
+    // Command mode: the pointer gives orders. Click space to head that way,
+    // drag to look around.
+    if w.view.mode == Mode::Flight && !w.view.mouse_steer && input.screen.y > 0.0 {
+        if let Some(p) = input.click {
+            let cam = super::camera::camera(w, input.screen.x / input.screen.y);
+            out.push(Msg::FlyToward(cam.ray(p, input.screen)));
+        }
+        if input.dragging && (input.buttons[0] || input.buttons[1]) && input.motion != Vec2::ZERO {
+            out.push(Msg::CamOrbit(input.motion));
+        }
+        if input.pressed.contains(&KeyCode::Escape) && (w.view.autopilot || w.view.heading.is_some()) {
+            out.push(Msg::Stop);
+        }
+    }
+    out
+}
+
+/// Where the pointer aims the guns in pilot mode: along the ray under the
+/// cursor, out to the target if the ray passes near it, else a set range.
+fn cursor_aim(w: &World, me: &Ship, input: &Input) -> Vec3 {
+    let cam = super::camera::camera(w, input.screen.x / input.screen.y);
+    let ray = cam.ray(input.mouse, input.screen);
+    let range = w
+        .view
+        .target
+        .and_then(|t| w.target_pos(t))
+        .filter(|p| (*p - cam.eye).normalize_or_zero().dot(ray) > 0.97)
+        .map_or(900.0, |p| p.distance(cam.eye));
+    (cam.eye + ray * range - me.body.pos).normalize_or_zero()
 }
 
 /// Translate held keys and the mouse into the player ship's controls.
@@ -106,7 +194,9 @@ pub fn pilot(w: World, input: &Input) -> World {
     let Some(me) = w.player_ship().cloned() else { return w };
     let thrust = Vec3::new(input.axis(A, D), input.axis(LeftControl, Space), input.axis(W, S));
     let mut turn = Vec3::new(input.axis(Down, Up), input.axis(Right, Left), input.axis(E, Q));
-    if w.view.mouse_steer && !input.over_ui && input.screen.y > 0.0 {
+    let pilot_mode = w.view.mouse_steer;
+    let aim = if pilot_mode && !input.over_ui && input.screen.y > 0.0 { cursor_aim(&w, &me, input) } else { Vec3::ZERO };
+    if pilot_mode && !input.over_ui && input.screen.y > 0.0 {
         let off = (input.mouse - input.screen * 0.5) / (input.screen.y * 0.32);
         let dead = |x: f32| if x.abs() < 0.06 { 0.0 } else { (x - 0.06 * x.signum()) / 0.94 };
         turn.y -= dead(off.x).clamp(-1.0, 1.0);
@@ -115,14 +205,15 @@ pub fn pilot(w: World, input: &Input) -> World {
     let manual = thrust != Vec3::ZERO || input.axis(Down, Up) != 0.0 || input.axis(Right, Left) != 0.0;
     let threat = w.ships.values().any(|o| o.system == me.system && o.body.pos.distance(me.body.pos) < 1_500.0 && hostile(&w, &me, o));
     let w = if threat && w.view.cruise { w.with_view(|v| View { cruise: false, ..v }).note("Hostiles near: cruise disengaged.", Vec3::new(1.0, 0.5, 0.4)) } else { w };
-    let w = if manual && w.view.autopilot { w.with_view(|v| View { autopilot: false, ..v }) } else { w };
-    let fire = input.buttons[0] && !input.over_ui;
-    let mine = input.buttons[1] && !input.over_ui;
+    let w = if manual && w.view.autopilot { w.with_view(|v| View { autopilot: false, heading: None, engage: false, ..v }) } else { w };
+    // In command mode the left button gives orders rather than firing.
+    let fire = pilot_mode && input.buttons[0] && !input.over_ui;
+    let mine = pilot_mode && input.buttons[1] && !input.over_ui;
     let fire2 = (input.buttons[2] && !input.over_ui) || input.down(R);
     let (shield, vent) = (w.view.shields, input.down(X));
     if w.view.autopilot {
         let pid = me.id;
-        return w.with_ship(pid, |s| Ship { controls: Controls { fire, fire2, mine, shield, vent, ..s.controls }, ..s });
+        return w.with_ship(pid, |s| Ship { controls: Controls { fire, fire2, mine, shield, vent, aim, ..s.controls }, ..s });
     }
     let cruise = w.view.cruise;
     let controls = Controls {
@@ -135,6 +226,7 @@ pub fn pilot(w: World, input: &Input) -> World {
         vent,
         boost: input.down(LeftShift) || input.down(RightShift),
         cruise,
+        aim,
     };
     let pid = me.id;
     w.with_ship(pid, |s| Ship { controls, ..s })

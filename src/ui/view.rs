@@ -18,7 +18,7 @@ pub fn view(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
     }
     let mut out = match w.view.mode {
         Mode::Flight => flight(w, sc, cam),
-        Mode::Map => map(w, sc),
+        Mode::Map => super::map::view(w, sc),
         Mode::Docked { station, tab } => docked(w, sc, station, tab),
         Mode::Dead { .. } => dead(w, sc),
     };
@@ -26,11 +26,11 @@ pub fn view(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
     out
 }
 
-fn fmt_dist(d: f32) -> String {
+pub(crate) fn fmt_dist(d: f32) -> String {
     if d >= 10_000.0 { format!("{:.0}km", d / 1000.0) } else if d >= 1000.0 { format!("{:.1}km", d / 1000.0) } else { format!("{:.0}m", d) }
 }
 
-fn stance_color(w: &World, me: &Ship, t: Target) -> Vec4 {
+pub(crate) fn stance_color(w: &World, me: &Ship, t: Target) -> Vec4 {
     match t {
         Target::Ship(id) => match w.ships.get(&id) {
             Some(s) if hostile(w, me, s) => BAD,
@@ -45,6 +45,7 @@ fn stance_color(w: &World, me: &Ship, t: Target) -> Vec4 {
         Target::Asteroid(_) => Vec4::new(0.8, 0.7, 0.6, 1.0),
         Target::Site(_) => SITE_C,
         Target::Cache(_) => GOLD,
+        Target::Planet(s, i) => w.planet(s, i).map_or(DIM, |p| rgb(p.kind.tint()).lerp(Vec4::ONE, 0.4)),
     }
 }
 
@@ -79,16 +80,37 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
     v.push(line(c + Vec2::new(k, 0.0), c + Vec2::new(k * 0.4, 0.0), ACCENT, s));
     v.push(line(c - Vec2::new(0.0, k), c - Vec2::new(0.0, k * 0.4), ACCENT, s));
     v.push(line(c + Vec2::new(0.0, k), c + Vec2::new(0.0, k * 0.4), ACCENT, s));
-    // Nose direction (where the guns point) can drift from the camera centre.
+    // Nose direction can drift from the camera centre.
     if let Some(p) = cam.project(me.body.pos + me.body.forward() * 1_000.0, sc.size()) {
         v.push(Widget::Frame { r: Rect::new(p.x - 2.0 * s, p.y - 2.0 * s, 4.0 * s, 4.0 * s), c: GOOD });
+    }
+    let command = !w.view.mouse_steer;
+    if !command {
+        // The guns swivel toward the cursor (the hardware cursor is the
+        // reticle, so it never lags); this pip shows where they really point.
+        let aim = crate::sim::combat::gimbal(me) * me.body.forward();
+        if let Some(p) = cam.project(me.body.pos + aim * 1_000.0, sc.size()) {
+            v.extend(ring_2d(p, 3.5 * s, Vec4::new(0.5, 1.0, 0.6, 0.8), s));
+        }
+        // The steering dead zone.
+        v.extend(ring_2d(c, sc.h * 0.32 * 0.06, Vec4::new(0.45, 0.9, 1.0, 0.18), s));
+    }
+    if let (Some(dir), true) = (w.view.heading, w.view.autopilot) {
+        if let Some(p) = cam.project(me.body.pos + dir * 5_000.0, sc.size()) {
+            let k = 5.0 * s;
+            for (a, b) in [(Vec2::new(0.0, -k), Vec2::new(k, 0.0)), (Vec2::new(k, 0.0), Vec2::new(0.0, k)), (Vec2::new(0.0, k), Vec2::new(-k, 0.0)), (Vec2::new(-k, 0.0), Vec2::new(0.0, -k))] {
+                v.push(line(p + a, p + b, AP_C, s));
+            }
+            v.push(text(p.x + k + 2.0 * s, p.y - 3.0 * s, "HEADING", AP_C));
+        }
     }
 
     // Markers on contacts.
     let all = contacts(w);
+    let mut hot: Vec<(Rect, f32, Target)> = vec![];
     for &(t, d) in all.iter().take(60) {
         let far = match t {
-            Target::Station(_) | Target::Gate(_) | Target::Site(_) => false,
+            Target::Station(_) | Target::Gate(_) | Target::Site(_) | Target::Planet(..) => false,
             _ => d > 6_000.0,
         };
         let selected = w.view.target == Some(t);
@@ -100,13 +122,17 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
         match cam.project(pos, sc.size()) {
             Some(p) if p.x > 0.0 && p.y > 0.0 && p.x < sc.w && p.y < sc.h => {
                 let size = if selected { 9.0 } else { 5.0 } * s;
-                v.extend(bracket(p, size, col, s));
+                let hover = command && (sc.mouse - p).abs().max_element() < size + 4.0 * s;
+                v.extend(bracket(p, if hover { size + 2.0 * s } else { size }, if hover { col.lerp(Vec4::ONE, 0.4) } else { col }, s));
+                if command {
+                    hot.push((Rect::new(p.x - size - 4.0 * s, p.y - size - 4.0 * s, 2.0 * size + 8.0 * s, 2.0 * size + 8.0 * s), d, t));
+                }
                 if let Target::Ship(id) = t {
                     if w.ships.get(&id).is_some_and(|o| o.legend.is_some()) {
                         v.push(text(p.x - 3.0 * s, p.y - size - 10.0 * s, "*", GOLD));
                     }
                 }
-                if selected || d < 1_500.0 || matches!(t, Target::Station(_) | Target::Gate(_) | Target::Site(_)) {
+                if selected || hover || d < 1_500.0 || matches!(t, Target::Station(_) | Target::Gate(_) | Target::Site(_) | Target::Planet(..)) {
                     let label = format!("{} {}", short_name(w, t), fmt_dist(d));
                     v.push(text(p.x + size + 2.0 * s, p.y - 3.0 * s, label, if selected { col } else { col * Vec4::new(1.0, 1.0, 1.0, 0.7) }));
                 }
@@ -122,6 +148,10 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
             _ => {}
         }
     }
+
+    // Command mode: click a marker to fly to it (nearest marker wins).
+    hot.sort_by(|a, b| b.1.total_cmp(&a.1));
+    v.extend(hot.into_iter().map(|(r, _, t)| Widget::Hot { r, msg: Msg::Approach(t) }));
 
     // Target panel.
     if let Some(t) = w.view.target {
@@ -155,8 +185,39 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
         }
     }
 
+    // What you can do with the target, one click each.
+    let actions_y = 8.0 * s + l * 5.0 + 14.0 * s;
+    let mut acts: Vec<(String, Msg, bool)> = vec![];
+    if let Some(t) = w.view.target {
+        let fight = match t {
+            Target::Ship(id) => w.ships.get(&id).is_some_and(|o| hostile(w, me, o)),
+            Target::Asteroid(_) => true,
+            _ => false,
+        };
+        let busy = w.view.autopilot && w.view.heading.is_none();
+        acts.push(("APPROACH".into(), Msg::Approach(t), !(busy && !w.view.engage)));
+        if fight {
+            let verb = if matches!(t, Target::Asteroid(_)) { "MINE" } else { "ATTACK" };
+            acts.push((verb.into(), Msg::Engage(t), !(busy && w.view.engage)));
+        }
+        if matches!(t, Target::Station(_)) && nearest_station(w).is_some() {
+            acts.push(("DOCK".into(), Msg::Interact, true));
+        }
+        if matches!(t, Target::Gate(_)) && nearest_gate(w).is_some() {
+            acts.push(("JUMP".into(), Msg::Jump, true));
+        }
+    }
+    let ar = Rect::new(sc.w - 168.0 * s, actions_y, 160.0 * s, l + 2.0 * s);
+    let n = acts.len().max(1) as f32;
+    let bw = (ar.w - 2.0 * s * (n - 1.0)) / n;
+    let acted = !acts.is_empty();
+    for (i, (label, msg, on)) in acts.into_iter().enumerate() {
+        v.push(button(Rect::new(ar.x + i as f32 * (bw + 2.0 * s), ar.y, bw, ar.h), label, msg, on));
+    }
+    let list_y = if acted { actions_y + l + 6.0 * s } else { actions_y };
+
     // Contacts list (click to target).
-    let r = Rect::new(sc.w - 168.0 * s, 8.0 * s + l * 5.0 + 14.0 * s, 160.0 * s, l * 9.0 + 6.0 * s);
+    let r = Rect::new(sc.w - 168.0 * s, list_y, 160.0 * s, l * 9.0 + 6.0 * s);
     v.extend(panel(r));
     v.push(text(r.x + 4.0 * s, r.y + 3.0 * s, "CONTACTS  [TAB] [T]", DIM));
     for (i, &(t, d)) in all.iter().take(8).enumerate() {
@@ -215,6 +276,7 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
         v.push(text(c.x - tw * 0.5, 10.0 * s, p, Vec4::new(0.8, 0.6, 1.0, 1.0)));
     }
 
+    v.extend(action_bar(w, sc));
     v.extend(battle_banner(w, sc));
     v.extend(wing_panel(w, sc));
     if w.view.scanning || w.sites.values().any(|x| x.system == me.system && !x.found() && x.scan > 0.0) {
@@ -226,6 +288,35 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
     if w.view.help {
         v.extend(help(sc));
     }
+    v
+}
+
+/// Bottom-centre controls: the mouse mode toggle, and everything else a
+/// command-mode pilot needs without touching the keyboard.
+fn action_bar(w: &World, sc: &Screen) -> Vec<Widget> {
+    let s = sc.s;
+    let l = sc.line();
+    let command = !w.view.mouse_steer;
+    let moving = w.view.autopilot || w.view.heading.is_some();
+    let items: Vec<(String, Msg, bool)> = vec![
+        (if command { "N: COMMAND" } else { "N: PILOT" }.into(), Msg::ToggleMouseSteer, true),
+        ("M: MAP".into(), Msg::ToggleMap, true),
+        (if w.view.cruise { "C: CRUISE ON" } else { "C: CRUISE" }.into(), Msg::ToggleCruise, true),
+        (if w.view.shields { "Z: SHIELDS ON" } else { "Z: SHIELDS" }.into(), Msg::ToggleShields, true),
+        ("STOP".into(), Msg::Stop, moving),
+    ];
+    let widths: Vec<f32> = items.iter().map(|(t, _, _)| sc.text_w(t, 1.0) + 8.0 * s).collect();
+    let total: f32 = widths.iter().sum::<f32>() + 3.0 * s * (items.len() - 1) as f32;
+    let mut x = (sc.w - total) * 0.5;
+    let y = sc.h - l - 8.0 * s;
+    let mut v = vec![];
+    for ((label, msg, on), bw) in items.into_iter().zip(widths) {
+        v.push(button(Rect::new(x, y, bw, l + s), label, msg, on));
+        x += bw + 3.0 * s;
+    }
+    let hint = if command { "CLICK A MARKER TO FLY THERE, CLICK SPACE TO HEAD THAT WAY, DRAG TO LOOK" } else { "THE CURSOR STEERS AND AIMS. LMB FIRE, RMB MINE" };
+    let tw = sc.text_w(hint, 1.0);
+    v.push(text((sc.w - tw) * 0.5, y - l - s, hint, Vec4::new(0.5, 0.6, 0.65, 0.6)));
     v
 }
 
@@ -411,7 +502,7 @@ fn status(w: &World, me: &Ship, sc: &Screen) -> Vec<Widget> {
     v
 }
 
-fn bracket(p: Vec2, size: f32, c: Vec4, s: f32) -> Vec<Widget> {
+pub(crate) fn bracket(p: Vec2, size: f32, c: Vec4, s: f32) -> Vec<Widget> {
     let k = size * 0.5;
     [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
         .iter()
@@ -434,7 +525,7 @@ fn short_name(w: &World, t: Target) -> String {
     }
 }
 
-fn clip(s: &str, n: usize) -> String {
+pub(crate) fn clip(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_string() } else { s.chars().take(n - 1).collect::<String>() + "." }
 }
 
@@ -442,7 +533,9 @@ fn help(sc: &Screen) -> Vec<Widget> {
     let s = sc.s;
     let l = sc.line();
     let lines = [
-        "MOUSE   STEER (N TOGGLES)",
+        "N       MOUSE: PILOT / COMMAND",
+        "PILOT   CURSOR STEERS + AIMS",
+        "COMMAND CLICK TO FLY, DRAG LOOK",
         "W/S     THRUST  A/D STRAFE",
         "SPC/CTL LIFT    Q/E ROLL",
         "ARROWS  PITCH/YAW",
@@ -455,7 +548,7 @@ fn help(sc: &Screen) -> Vec<Widget> {
         "B (HOLD) SCAN FOR SIGNATURES",
         "V       TACS: AIM AT SUBSYSTEMS",
         "Y/U     WING: ENGAGE / FORM UP",
-        "N MOUSE STEER  P PIXELS  H HELP",
+        "ESC STOP  - = UI SIZE  P PIXELS",
     ];
     let r = Rect::new(8.0 * s, 8.0 * s + l * 3.0 + 16.0 * s, 160.0 * s, l * lines.len() as f32 + 6.0 * s);
     let mut v: Vec<Widget> = panel(r).into();
@@ -480,73 +573,6 @@ fn notes(w: &World, sc: &Screen) -> Vec<Widget> {
             text((sc.w - tw) * 0.5, base + l * i as f32, t, rgb(n.color) * Vec4::new(1.0, 1.0, 1.0, alpha))
         })
         .collect()
-}
-
-// ---- galaxy map ------------------------------------------------------------
-
-fn map(w: &World, sc: &Screen) -> Vec<Widget> {
-    let s = sc.s;
-    let l = sc.line();
-    let r = Rect::new(20.0 * s, 20.0 * s, sc.w - 40.0 * s, sc.h - 40.0 * s);
-    let mut v: Vec<Widget> = panel(r).into();
-    v.push(text(r.x + 6.0 * s, r.y + 5.0 * s, "GALAXY MAP - CLICK A SYSTEM TO PLOT A ROUTE   [M] CLOSE", ACCENT));
-    // Leave room at the bottom for the faction legend (two columns).
-    let legend_rows = w.galaxy.factions.len().div_ceil(2) as f32;
-    let inner = r.inset(30.0 * s);
-    let inner = Rect::new(inner.x, inner.y, inner.w, inner.h - legend_rows * l);
-    let to_screen = |p: Vec2| Vec2::new(inner.x + p.x / 100.0 * inner.w, inner.y + p.y / 60.0 * inner.h);
-    let here = w.here();
-    let route: Vec<SysId> = std::iter::once(here).chain(w.view.route.iter().copied()).collect();
-    for sys in &w.galaxy.systems {
-        for &o in &sys.lanes {
-            if o.0 > sys.id.0 {
-                let on_route = route.windows(2).any(|p| (p[0] == sys.id && p[1] == o) || (p[1] == sys.id && p[0] == o));
-                v.push(line(to_screen(sys.map), to_screen(w.sys(o).map), if on_route { Vec4::new(0.8, 0.6, 1.0, 1.0) } else { Vec4::new(0.3, 0.4, 0.5, 0.8) }, if on_route { 2.0 * s } else { s }));
-            }
-        }
-    }
-    let mission_systems: Vec<SysId> = w
-        .player
-        .missions
-        .iter()
-        .filter_map(|m| match m.kind {
-            MissionKind::Bounty { system, .. } => Some(system),
-            MissionKind::Deliver { to, .. } | MissionKind::Procure { to, .. } => w.stations.get(&to).map(|s| s.system),
-        })
-        .collect();
-    for sys in &w.galaxy.systems {
-        let p = to_screen(sys.map);
-        let col = rgb(sys.owner.color());
-        let k = 5.0 * s;
-        v.push(Widget::Icon { at: p - Vec2::splat(4.5 * s), icon: Icon::Star, tint: rgb(sys.star.color).lerp(Vec4::ONE, 0.3), scale: 1.0 });
-        if sys.id == here {
-            v.push(Widget::Frame { r: Rect::new(p.x - k * 1.4, p.y - k * 1.4, k * 2.8, k * 2.8), c: ACCENT });
-        }
-        if mission_systems.contains(&sys.id) {
-            v.push(Widget::Frame { r: Rect::new(p.x - k, p.y - k, k * 2.0, k * 2.0), c: GOLD });
-        }
-        let stations = w.stations.values().filter(|st| st.system == sys.id).map(|st| st.kind.name().split(' ').next().unwrap_or("")).collect::<Vec<_>>().join(",");
-        v.push(button(Rect::new(p.x - 4.0 * s, p.y + k, sc.text_w(&sys.name, 1.0) + 8.0 * s, l), sys.name.to_string(), Msg::PlotRoute(sys.id), sys.id != here));
-        v.push(emblem(p.x - 4.0 * s, p.y + k + l - s, col));
-        v.push(text(p.x + 7.0 * s, p.y + k + l, format!("{} {}", sys.owner.short(), stations), col * Vec4::new(1.0, 1.0, 1.0, 0.8)));
-        if sys.owner.is_pirate() && crate::sim::combat::hostile_to_player(w, sys.owner) {
-            v.extend(labelled(p.x - 4.0 * s, p.y + k + 2.0 * l + if sys.fauna.is_some() { l } else { 0.0 }, s, Icon::Skull, "PIRATES", BAD));
-        }
-        if sys.fauna.is_some() {
-            v.push(text(p.x - 2.0 * s, p.y + k + 2.0 * l, "FAUNA", Vec4::new(0.5, 1.0, 1.0, 0.8)));
-        }
-        if w.battles.values().any(|b| b.system == sys.id) {
-            v.extend(labelled(p.x - 4.0 * s, p.y - k - l - 2.0 * s, s, Icon::Warning, "BATTLE", Vec4::new(1.0, 0.7, 0.35, 1.0)));
-        }
-    }
-    for (i, &f) in w.galaxy.factions.iter().enumerate() {
-        let y = r.y + r.h - l * (legend_rows - (i / 2) as f32) - 4.0 * s;
-        let x = r.x + (i % 2) as f32 * r.w * 0.5;
-        let c = f.color();
-        v.push(emblem(x + 6.0 * s, y - s, rgb(c)));
-        v.push(text(x + 17.0 * s, y, format!("{} {:+.0}  {}", f.name(), w.player.standing(f), f.ethos().name().to_uppercase()), rgb(c)));
-    }
-    v
 }
 
 // ---- docked ------------------------------------------------------------------
