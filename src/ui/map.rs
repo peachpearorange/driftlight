@@ -1,8 +1,11 @@
 //! The 3D maps: a star system (yours or any other) and the whole galaxy.
 //!
-//! Both are holograms drawn as widgets through an orbit camera of their own
-//! (`MapView::shown`, eased toward `MapView::cam` each frame). Drag to orbit,
-//! right-drag to pan, wheel to zoom; click anything to select it.
+//! Both use an orbit camera of their own (`MapView::shown`, eased toward
+//! `MapView::cam` each frame). The system map is the real scene rendered
+//! through it (see `render::map_scene`) with a hologram of orbits, labels
+//! and courses drawn over it; the galaxy is all hologram. Drag to orbit,
+//! right-drag to pan, wheel to zoom; click anything to select it, hold the
+//! button on it for a radial menu.
 
 use super::camera::{map_camera, CamMats, FOV_Y};
 use super::msg::Msg;
@@ -15,15 +18,32 @@ use crate::sim::world::*;
 use glam::{Quat, Vec2, Vec3, Vec4};
 use std::f32::consts::{PI, TAU};
 
-// DECISION holographic-maps [deliberate]: The maps are 3D holograms drawn with UI widgets through their own orbit camera, over a near-opaque veil on the flight scene: lit discs for planets, glows for stars, stalks down to the reference plane for height, and a procedural spiral of dust round a distant core for the galaxy.
-//   why: cheap (no extra GPU passes), legible at any zoom, and the stalks make 3D positions readable.
-//   alt: render real models through the 3D pipeline with a second camera.
+// DECISION holographic-maps [deliberate]: The galaxy map is a 3D hologram drawn with UI widgets through its own orbit camera, over a near-opaque veil: glows for stars, stalks down to the reference plane for height, and a procedural spiral of dust round a distant core. The system map draws the same kind of hologram (orbits, range rings, stalks, labels, courses) over the real scene.
+//   why: legible at any zoom, and the stalks make 3D positions readable.
 // DECISION map-annotations [inferred]: The galaxy map marks systems with your contracts, hostile pirate space and battles, previews the route to the selected system and pulses along a plotted route; the system map shows orbits, stations, gates (with dashed lanes outward), found sites, your facilities, battles, and, in your own system only, traffic and your autopilot's course.
 //   why: the map is where you plan, so it shows what matters for planning; other systems' traffic is out of sensor range.
 const GRID: Vec4 = Vec4::new(0.3, 0.7, 0.9, 1.0);
 const ROUTE_C: Vec4 = Vec4::new(0.8, 0.6, 1.0, 1.0);
 const SITE_C: Vec4 = Vec4::new(0.85, 0.6, 1.0, 1.0);
 const GATE_C: Vec4 = Vec4::new(0.75, 0.55, 1.0, 1.0);
+
+// DECISION map-lod [deliberate]: On the system map nothing is drawn smaller than a few UI units across: the star 7, planets 4.5, stations 6, gates 4.5, ships 3 (radius). Closer in, everything is at true size.
+//   why: at system scale a station is a fraction of a pixel; exaggerating far things keeps them visible, and true size up close shows the real models.
+pub const LOD_STAR: f32 = 7.0;
+pub const LOD_PLANET: f32 = 4.5;
+pub const LOD_STATION: f32 = 6.0;
+pub const LOD_GATE: f32 = 4.5;
+pub const LOD_SHIP: f32 = 3.0;
+
+/// Screen pixels per world unit at `p`, through the map camera.
+pub fn px_per_unit(cam: &CamMats, screen_h: f32, p: Vec3) -> f32 {
+    screen_h / (2.0 * cam.depth(p).max(1e-3) * (FOV_Y * 0.8 * 0.5).tan())
+}
+
+/// Drawn radius of something of radius `r`: at least `min` UI units on screen.
+pub fn lod(r: f32, min: f32, s: f32, px_per_unit: f32) -> f32 {
+    r.max(min * s / px_per_unit.max(1e-9))
+}
 
 // ---- camera ------------------------------------------------------------------------
 
@@ -42,7 +62,7 @@ fn swoop(c: MapCam) -> MapCam {
 
 fn zoom_range(w: &World, mv: &MapView) -> (f32, f32) {
     match mv.scope {
-        MapScope::System => (1_200.0, w.sys(mv.sys).extent() * 7.0),
+        MapScope::System => (120.0, w.sys(mv.sys).extent() * 7.0),
         MapScope::Galaxy => (12.0, 520.0),
     }
 }
@@ -52,14 +72,14 @@ pub fn open(w: World) -> World {
     let here = w.here();
     let cam = system_cam(w.sys(here), w.view.map.cam.yaw);
     let sel = w.view.target.map(MapSel::Object);
-    let map = MapView { scope: MapScope::System, sys: here, cam, shown: swoop(cam), sel };
+    let map = MapView { scope: MapScope::System, sys: here, cam, shown: swoop(cam), sel, follow: false };
     w.with_view(|v| View { mode: Mode::Map, map, ..v })
 }
 
 fn show_system(w: &World, mv: MapView, sys: SysId) -> MapView {
     let cam = system_cam(w.sys(sys), mv.cam.yaw);
     let sel = if sys == w.here() { w.view.target.map(MapSel::Object) } else { Some(MapSel::Star(sys)) };
-    MapView { scope: MapScope::System, sys, cam, shown: swoop(cam), sel }
+    MapView { scope: MapScope::System, sys, cam, shown: swoop(cam), sel, follow: false }
 }
 
 /// Where a selection sits in the current map's space.
@@ -88,14 +108,23 @@ pub fn update(w: World, msg: Msg) -> World {
             show_system(&w, mv, sys)
         }
         Msg::MapShow(sys) => show_system(&w, mv, sys),
-        Msg::MapSelect(sel) => MapView { sel, ..mv },
+        Msg::MapSelect(sel) => MapView { sel, follow: mv.follow && sel == mv.sel, ..mv },
         Msg::MapFocus => match mv.sel.and_then(|s| sel_pos(&w, &mv, s)) {
             Some(p) => {
-                let dist = match mv.scope {
-                    MapScope::System => c.dist.min(22_000.0),
-                    MapScope::Galaxy => c.dist.min(60.0),
+                // Close enough to see the thing itself.
+                let dist = match (mv.scope, mv.sel) {
+                    (MapScope::Galaxy, _) => c.dist.min(60.0),
+                    (_, Some(MapSel::Star(s))) => w.sys(s).star.radius * 8.0,
+                    (_, Some(MapSel::Object(t))) => match t {
+                        Target::Planet(..) => w.target_radius(t) * 6.0,
+                        Target::Ship(_) => 350.0,
+                        Target::Station(_) => 1_400.0,
+                        Target::Gate(_) => 900.0,
+                        _ => 4_000.0,
+                    },
+                    _ => c.dist.min(22_000.0),
                 };
-                MapView { cam: MapCam { focus: p, dist, ..c }, ..mv }
+                MapView { cam: MapCam { focus: p, dist, ..c }, follow: true, ..mv }
             }
             None => mv,
         },
@@ -112,7 +141,7 @@ pub fn update(w: World, msg: Msg) -> World {
             let flat = Quat::from_rotation_y(c.yaw);
             let k = c.dist * 0.0013;
             let focus = c.focus + (flat * Vec3::NEG_X * d.x + flat * Vec3::NEG_Z * d.y) * k;
-            MapView { cam: MapCam { focus, ..c }, ..mv }
+            MapView { cam: MapCam { focus, ..c }, follow: false, ..mv }
         }
         Msg::MapZoom(n) => {
             let (lo, hi) = zoom_range(&w, &mv);
@@ -129,8 +158,15 @@ pub fn animate(w: World, dt: f32) -> World {
         return w;
     }
     let mv = w.view.map;
-    let shown = mv.shown.lerp(mv.cam, damp(8.0, dt));
-    w.with_view(|v| View { map: MapView { shown, ..mv }, ..v })
+    // Keep a followed selection (a ship, a planet on its orbit) centred.
+    let cam = match (mv.follow, mv.sel.and_then(|s| sel_pos(&w, &mv, s))) {
+        (true, Some(p)) => MapCam { focus: p, ..mv.cam },
+        _ => mv.cam,
+    };
+    // Carry the view along with the target's own motion, then ease as usual.
+    let moved = cam.focus - mv.cam.focus;
+    let shown = MapCam { focus: mv.shown.focus + moved, ..mv.shown }.lerp(cam, damp(8.0, dt));
+    w.with_view(|v| View { map: MapView { cam, shown, ..mv }, ..v })
 }
 
 // ---- drawing helpers ---------------------------------------------------------------
@@ -181,7 +217,9 @@ impl Pen<'_> {
         let base = Vec3::new(p.x, 0.0, p.z);
         self.seg(p, base, c * Vec4::new(1.0, 1.0, 1.0, 0.35), self.sc.s);
         if foot > 0.0 {
-            self.circle(base, foot, Quat::IDENTITY, c * Vec4::new(1.0, 1.0, 1.0, 0.45), self.sc.s, 16);
+            // A few pixels across however close you are.
+            let r = foot.min(5.0 * self.sc.s / self.scale_at(base));
+            self.circle(base, r, Quat::IDENTITY, c * Vec4::new(1.0, 1.0, 1.0, 0.45), self.sc.s, 16);
         }
     }
 
@@ -229,8 +267,10 @@ pub fn view(w: &World, sc: &Screen) -> Vec<Widget> {
     let cam = map_camera(&mv.shown, sc.w / sc.h);
     let mut pen = Pen { cam: &cam, sc, out: vec![] };
     let full = Rect::new(0.0, 0.0, sc.w, sc.h);
-    // Nearly opaque: the flight scene only glimmers through.
-    pen.out.push(Widget::Grad { r: full, top: Vec4::new(0.012, 0.022, 0.05, 0.955), bottom: Vec4::new(0.0, 0.006, 0.018, 0.975) });
+    if mv.scope == MapScope::Galaxy {
+        // Nearly opaque: the flight scene only glimmers through.
+        pen.out.push(Widget::Grad { r: full, top: Vec4::new(0.012, 0.022, 0.05, 0.955), bottom: Vec4::new(0.0, 0.006, 0.018, 0.975) });
+    }
     let picks = match mv.scope {
         MapScope::System => system(w, &mut pen, mv.sys),
         MapScope::Galaxy => galaxy(w, &mut pen),
@@ -286,7 +326,7 @@ fn chrome(w: &World, sc: &Screen) -> Vec<Widget> {
     v.push(button(Rect::new(r.x + 4.0 * s, by, bw, l), "SYSTEM", Msg::MapScope(MapScope::System), mv.scope != MapScope::System));
     v.push(button(Rect::new(r.x + 8.0 * s + bw, by, bw, l), "GALAXY", Msg::MapScope(MapScope::Galaxy), mv.scope != MapScope::Galaxy));
     v.push(button(Rect::new(r.x + 12.0 * s + 2.0 * bw, by, 50.0 * s, l), "CLOSE", Msg::ToggleMap, true));
-    let hint = "DRAG ORBIT  RMB/WASD PAN  WHEEL ZOOM  Q/E R/V TURN  TAB SYSTEM/GALAXY  F FOCUS  C HOME  M CLOSE";
+    let hint = "DRAG ORBIT  RMB/WASD PAN  WHEEL ZOOM  CLICK SELECT  HOLD COMMANDS  TAB SYSTEM/GALAXY  F FOCUS  C HOME  M CLOSE";
     let tw = sc.text_w(hint, 1.0);
     v.push(text((sc.w - tw) * 0.5, sc.h - l - 2.0 * s, hint, fade(DIM, 0.8)));
     if mv.scope == MapScope::Galaxy {
@@ -354,12 +394,11 @@ fn system(w: &World, pen: &mut Pen, sid: SysId) -> Vec<Pick> {
     // The star.
     let sc_star = sys.star.color;
     if let Some(p) = pen.at(Vec3::ZERO) {
-        let rs = (sys.star.radius * pen.scale_at(Vec3::ZERO)).max(4.0 * s);
+        // The star itself is rendered; this is the label and a soft halo.
+        let rs = sys.star.radius.max(LOD_STAR * s / pen.scale_at(Vec3::ZERO)) * pen.scale_at(Vec3::ZERO);
         let c = rgb(sc_star);
         let flicker = 1.0 + 0.04 * (t * 3.1).sin();
-        pen.out.push(glow(p, rs * 7.0 * flicker, fade(c, 0.12)));
-        pen.out.push(glow(p, rs * 3.0, fade(c, 0.35)));
-        pen.out.push(disc(p, rs, Vec4::new(1.0, 1.0, 0.97, 1.0), c.lerp(Vec4::ONE, 0.3)));
+        pen.out.push(glow(p, rs * 5.0 * flicker, fade(c, 0.07)));
         pen.centred(p + Vec2::new(0.0, rs + 4.0 * s), sys.star.class.to_uppercase(), fade(c.lerp(Vec4::ONE, 0.4), 0.85));
         picks.push(Pick { pos: p, depth: pen.cam.depth(Vec3::ZERO), r: rs.max(8.0 * s), sel: MapSel::Star(sid) });
     }
@@ -372,17 +411,8 @@ fn system(w: &World, pen: &mut Pen, sid: SysId) -> Vec<Pick> {
         let pos = pl.pos(w.time);
         pen.stalk(pos, tint, 0.0);
         let Some(p) = pen.at(pos) else { continue };
-        let rp = (pl.radius * pen.scale_at(pos)).max(3.0 * s);
-        let light = pen.cam.view.transform_vector3(-pos.normalize_or_zero());
-        let ring_q = Quat::from_rotation_x(pl.incline + 0.45) * Quat::from_rotation_z(0.2);
-        if pl.ring {
-            // The far half of the ring, behind the globe.
-            ring_arc(pen, pos, pl.radius, ring_q, tint, false);
-        }
-        pen.out.push(Widget::Ball { at: p, r: rp, c: tint, light });
-        if pl.ring {
-            ring_arc(pen, pos, pl.radius, ring_q, tint, true);
-        }
+        // The globe is rendered (at least LOD_PLANET across); label under it.
+        let rp = lod(pl.radius, LOD_PLANET, s, pen.scale_at(pos)) * pen.scale_at(pos);
         let target = Target::Planet(sid, i as u8);
         let col = if w.view.target == Some(target) { ACCENT } else { fade(tint.lerp(Vec4::ONE, 0.5), 0.9) };
         pen.centred(p + Vec2::new(0.0, rp + 3.0 * s), pl.name.to_uppercase(), col);
@@ -406,8 +436,7 @@ fn system(w: &World, pen: &mut Pen, sid: SysId) -> Vec<Pick> {
     for g in w.gates.values().filter(|g| g.system == sid) {
         pen.stalk(g.pos, GATE_C, 400.0);
         let Some(p) = pen.at(g.pos) else { continue };
-        pen.out.push(glow(p, 9.0 * s, fade(GATE_C, 0.25)));
-        pen.out.push(Widget::Icon { at: p - Vec2::splat(4.5 * s), icon: Icon::Gate, tint: Vec4::ONE, scale: 1.0 });
+        pen.out.push(glow(p, 9.0 * s, fade(GATE_C, 0.12)));
         let on_route = w.view.route.first() == Some(&g.to) && here;
         pen.label(p + Vec2::new(7.0 * s, -3.0 * s), format!("> {}", w.sys(g.to).name), if on_route { ROUTE_C } else { fade(GATE_C, 0.85) });
         picks.push(Pick { pos: p, depth: pen.cam.depth(g.pos), r: 7.0 * s, sel: MapSel::Object(Target::Gate(g.id)) });
@@ -418,8 +447,7 @@ fn system(w: &World, pen: &mut Pen, sid: SysId) -> Vec<Pick> {
         let c = rgb(st.faction.color());
         pen.stalk(st.pos, c, 400.0);
         let Some(p) = pen.at(st.pos) else { continue };
-        pen.out.push(glow(p, 10.0 * s, fade(c, 0.3)));
-        pen.out.push(Widget::Icon { at: p - Vec2::splat(4.5 * s), icon: Icon::Station, tint: Vec4::ONE, scale: 1.0 });
+        pen.out.push(glow(p, 10.0 * s, fade(c, 0.12)));
         let col = if hostile_to_player(w, st.faction) { BAD } else { c.lerp(Vec4::ONE, 0.35) };
         pen.label(p + Vec2::new(7.0 * s, -3.0 * s), st.name.to_uppercase(), col);
         pen.label(p + Vec2::new(7.0 * s, -3.0 * s + pen.sc.line()), st.kind.name().to_uppercase(), fade(DIM, 0.7));
@@ -443,10 +471,10 @@ fn system(w: &World, pen: &mut Pen, sid: SysId) -> Vec<Pick> {
         if let Some(me) = w.player_ship() {
             for o in w.ships.values().filter(|o| o.system == sid && o.id != me.id) {
                 let Some(p) = pen.at(o.body.pos) else { continue };
+                // The ship is rendered; a stance-coloured ring says whose it is.
                 let c = stance_color(w, me, Target::Ship(o.id));
-                let k = if hostile(w, me, o) { 2.2 } else { 1.6 } * s;
-                pen.out.push(disc(p, k + s, Vec4::new(0.0, 0.0, 0.0, 0.6), Vec4::new(0.0, 0.0, 0.0, 0.0)));
-                pen.out.push(disc(p, k, c, fade(c, 0.6)));
+                let k = if hostile(w, me, o) { 5.5 } else { 4.5 } * s;
+                pen.out.extend(ring(p, k, fade(c, 0.75), s * 0.8));
                 if o.legend.is_some() {
                     pen.label(p + Vec2::new(3.0 * s, -10.0 * s), "*", GOLD);
                 }
@@ -470,30 +498,12 @@ fn system(w: &World, pen: &mut Pen, sid: SysId) -> Vec<Pick> {
                     pen.out.push(line(tip, tip - d * 3.0 * s + d.perp() * 2.5 * s, ACCENT, s));
                     pen.out.push(line(tip, tip - d * 3.0 * s - d.perp() * 2.5 * s, ACCENT, s));
                 }
-                pen.out.push(disc(p, 2.5 * s, Vec4::ONE, ACCENT));
-                pen.label(p + Vec2::new(6.0 * s, 4.0 * s), "YOU", ACCENT);
+                pen.out.extend(ring(p, 5.5 * s, ACCENT, s));
+                pen.label(p + Vec2::new(7.0 * s, 4.0 * s), "YOU", ACCENT);
             }
         }
     }
     picks
-}
-
-/// Half a planetary ring: the near half (in front of the globe) or the far.
-fn ring_arc(pen: &mut Pen, centre: Vec3, radius: f32, q: Quat, tint: Vec4, near: bool) {
-    let s = pen.sc.s;
-    let to_eye = (pen.cam.eye - centre).normalize_or_zero();
-    for (k, a) in [(1.55, 0.55), (1.85, 0.4), (2.15, 0.25)] {
-        let n = 48;
-        for i in 0..n {
-            let a0 = i as f32 / n as f32 * TAU;
-            let a1 = (i + 1) as f32 / n as f32 * TAU;
-            let p0 = q * Vec3::new(a0.cos(), 0.0, a0.sin()) * radius * k;
-            let p1 = q * Vec3::new(a1.cos(), 0.0, a1.sin()) * radius * k;
-            if (p0.dot(to_eye) > 0.0) == near {
-                pen.seg(centre + p0, centre + p1, fade(tint.lerp(Vec4::ONE, 0.3), a), s);
-            }
-        }
-    }
 }
 
 /// Where the autopilot is taking you: a marching dashed line.
@@ -785,6 +795,7 @@ fn help(sc: &Screen) -> Vec<Widget> {
         "WHEEL       ZOOM",
         "Q/E  R/V    TURN / TILT",
         "CLICK       SELECT",
+        "HOLD        RADIAL MENU OF COMMANDS",
         "TAB         SYSTEM / GALAXY",
         "F           CENTRE ON SELECTION",
         "C           CENTRE ON YOU",

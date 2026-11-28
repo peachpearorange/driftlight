@@ -46,8 +46,11 @@ impl Body {
 /// What a pilot (human or AI) asks of the ship this tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Controls {
-    /// Local thrust request, each axis in [-1, 1] (x strafe, y lift, -z forward).
+    /// Local thrust request, each axis in [-1, 1] (x strafe, y lift, -z
+    /// forward). Only z drives the ship: hulls thrust along their keel.
     pub thrust: Vec3,
+    /// Retros: shed all speed (with no thrust and no brake the ship coasts).
+    pub brake: bool,
     /// Local turn request: (pitch, yaw, roll) in [-1, 1].
     pub turn: Vec3,
     pub fire: bool,
@@ -1062,6 +1065,37 @@ pub enum MapSel {
     System(SysId),
 }
 
+/// What a radial menu is about.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Subject {
+    /// Something in flight.
+    Target(Target),
+    /// Empty space, this way (world direction).
+    Space(Vec3),
+    /// Something on the map.
+    Map(MapSel),
+}
+
+/// A radial (ring) context menu, opened by holding the left button on
+/// something. `expanded` is the inner item whose outer ring is showing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Radial {
+    pub at: Vec2,
+    pub subject: Subject,
+    /// Seconds since it opened (real time, for the unfolding).
+    pub age: f32,
+    pub expanded: Option<u8>,
+}
+
+/// Autopilot station-keeping on the target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Keep {
+    /// Circle it at this range.
+    Orbit(f32),
+    /// Hold this range from it.
+    Range(f32),
+}
+
 /// An orbit camera around `focus`: yaw and pitch in radians, distance in
 /// the map's own units.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1098,12 +1132,14 @@ pub struct MapView {
     pub cam: MapCam,
     pub shown: MapCam,
     pub sel: Option<MapSel>,
+    /// The camera stays centred on the selection as it moves.
+    pub follow: bool,
 }
 
 impl MapView {
     pub fn new(sys: SysId) -> MapView {
         let cam = MapCam { yaw: 0.4, pitch: 0.65, dist: 110_000.0, focus: Vec3::ZERO };
-        MapView { scope: MapScope::System, sys, cam, shown: cam, sel: None }
+        MapView { scope: MapScope::System, sys, cam, shown: cam, sel: None, follow: false }
     }
 }
 
@@ -1150,6 +1186,14 @@ pub struct View {
     pub engage: bool,
     /// Steps up or down from the screen-derived UI scale.
     pub ui_scale: i8,
+    /// All stop: retros on until the ship is at rest (cleared by any helm input).
+    pub halt: bool,
+    /// Autopilot orbits or keeps range on the target instead of parking.
+    pub keep: Option<Keep>,
+    /// Autopilot docks on arriving at the target station.
+    pub dock_on_arrival: bool,
+    /// The open radial menu.
+    pub radial: Option<Radial>,
 }
 
 /// TACS: Targeting Assist and Combat System. Queue shots at a target's
@@ -1317,6 +1361,19 @@ impl World {
             Target::Site(id) => self.sites.get(&id).map_or("?".into(), |s| format!("{} (L{})", s.name, s.level)),
             Target::Cache(id) => self.caches.get(&id).map_or("?".into(), |c| c.kind.name().into()),
             Target::Planet(sys, i) => self.planet(sys, i).map_or("?".into(), |p| format!("{} ({})", p.name, p.kind.name())),
+        }
+    }
+
+    /// Rough size of a target (its bulk, for keeping range off its surface).
+    pub fn target_radius(&self, t: Target) -> f32 {
+        match t {
+            Target::Ship(id) => self.ships.get(&id).map_or(10.0, |s| s.stats().radius),
+            Target::Station(_) => STATION_RADIUS,
+            Target::Gate(_) => 90.0,
+            Target::Asteroid(id) => self.asteroids.get(&id).map_or(20.0, |a| a.radius),
+            Target::Planet(sys, i) => self.planet(sys, i).map_or(1_000.0, |p| p.radius),
+            Target::Facility(_) => 30.0,
+            _ => 10.0,
         }
     }
 

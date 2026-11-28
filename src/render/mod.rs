@@ -438,8 +438,14 @@ impl Renderer {
     pub fn draw(&mut self, w: &World, widgets: &[Widget], sc: &Screen, mouse: Vec2) {
         let (tw, th) = ((sc.w.ceil() as u32).max(1), (sc.h.ceil() as u32).max(1));
         self.ensure_frame(tw, th);
-        let cam = camera(w, sc.w / sc.h);
-        let sys = w.sys(w.here()).clone();
+        // DECISION map-3d-render [deliberate]: The system map renders the real scene (the star, planets with their baked surfaces, atmospheres and rings, stations, gates and, in your own system, ships) through the map's orbit camera, under the holographic overlay. Far things are drawn no smaller than a few pixels (LOD by exaggeration), so a whole system stays legible and zooming in shows them at true size. The galaxy map stays a widget hologram.
+        //   why: the player asked for ships, stations and actual planet textures on the map, with LOD as the camera nears things.
+        let map = w.view.mode == Mode::Map && w.view.map.scope == MapScope::System && w.view.showroom.is_none();
+        let (cam, sys) = if map {
+            (crate::ui::camera::map_camera(&w.view.map.shown, sc.w / sc.h), w.sys(w.view.map.sys).clone())
+        } else {
+            (camera(w, sc.w / sc.h), w.sys(w.here()).clone())
+        };
         self.ensure_sky(&sys);
 
         let mut planets: Vec<((u8, u8), &Planet)> = sys.planets.iter().enumerate().map(|(i, p)| ((sys.id.0, i as u8), p)).collect();
@@ -450,24 +456,34 @@ impl Renderer {
             }
         }
         self.worlds.ensure(self.ctx.as_mut(), self.quad, &planets);
-        let (draws, mut sprites, worlds) = self.prepare(w, &cam, &sys);
+        let items = if map { map_scene(w, &cam, &sys, sc) } else { scene(w, &cam, &sys) };
+        let (draws, mut sprites, worlds) = self.prepare(w, items);
         let focus = draws.first().map(|d| d.centre).or(worlds.first().map(|d| d.centre));
         let sun = sun_position(w, &cam, focus);
-        let light = shadow_frame(w, &cam, &draws, sun);
+        let light = if map { None } else { shadow_frame(w, &cam, &draws, sun) };
         if let Some(l) = &light {
             self.draw_shadows(&draws, l);
         }
 
         let scene = self.frame.as_ref().unwrap().scene.pass;
-        self.ctx.begin_pass(Some(scene), PassAction::clear_color(0.0, 0.0, 0.0, 1.0));
-        self.draw_sky(&cam, &sys);
-        let pix = 2.0 * (crate::ui::camera::FOV_Y * 0.5).tan() / th as f32;
+        if map {
+            self.ctx.begin_pass(Some(scene), PassAction::clear_color(0.003, 0.007, 0.017, 1.0));
+        } else {
+            self.ctx.begin_pass(Some(scene), PassAction::clear_color(0.0, 0.0, 0.0, 1.0));
+            self.draw_sky(&cam, &sys);
+        }
+        let fov = if map { crate::ui::camera::FOV_Y * 0.8 } else { crate::ui::camera::FOV_Y };
+        let pix = 2.0 * (fov * 0.5).tan() / th as f32;
         let sun_color = sys.star.color * look::SUN;
         let env_lo = self.sky_maps.as_ref().unwrap().lo.color;
         self.worlds.draw_bodies(self.ctx.as_mut(), cam.view_proj, &worlds, sun, sun_color, env_lo, (w.time % 100_000.0) as f32, pix);
         self.draw_meshes(w, &cam, &sys, &draws, light.as_ref(), sun, th as f32);
         self.worlds.draw_layers(self.ctx.as_mut(), cam.view_proj, &worlds, sun, sun_color);
-        sprites.extend(effects(w, &cam, sys.id));
+        if map {
+            sprites.extend(map_effects(&cam, &sys, &worlds));
+        } else {
+            sprites.extend(effects(w, &cam, sys.id));
+        }
         self.draw_glows(&cam, sprites);
         self.ctx.end_render_pass();
 
@@ -480,10 +496,10 @@ impl Renderer {
     }
 
     /// Load models and pose every visible item; collect the glows they carry.
-    fn prepare(&mut self, w: &World, cam: &CamMats, sys: &StarSystem) -> (Vec<Draw>, Vec<Sprite>, Vec<planets::WorldDraw>) {
+    fn prepare(&mut self, w: &World, items: Vec<Item>) -> (Vec<Draw>, Vec<Sprite>, Vec<planets::WorldDraw>) {
         let t = w.time as f32;
         let mut sprites = vec![];
-        let (bodies, items): (Vec<Item>, Vec<Item>) = scene(w, cam, sys).into_iter().partition(|it| matches!(it.key, ModelKey::Star(_) | ModelKey::Planet(..)));
+        let (bodies, items): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|it| matches!(it.key, ModelKey::Star(_) | ModelKey::Planet(..)));
         let worlds = bodies
             .into_iter()
             .map(|it| {
@@ -850,6 +866,38 @@ fn scene(w: &World, cam: &CamMats, sys: &StarSystem) -> Vec<Item> {
     v
 }
 
+/// The system map's scene: everything at true size where the camera is
+/// close, and no smaller than a few pixels where it isn't.
+fn map_scene(w: &World, cam: &CamMats, sys: &StarSystem, sc: &Screen) -> Vec<Item> {
+    use crate::ui::map::{lod, LOD_GATE, LOD_PLANET, LOD_SHIP, LOD_STAR, LOD_STATION};
+    let sid = sys.id;
+    let t = w.time as f32;
+    let k = |p: Vec3| crate::ui::map::px_per_unit(cam, sc.h, p);
+    // A model of bulk `r` at `p`, scaled up to at least `min` UI units.
+    let up = |p: Vec3, r: f32, min: f32| lod(r, min, sc.s, k(p)) / r;
+    let mut v = vec![item(ModelKey::Star(sid.0), cam, Vec3::ZERO, Quat::from_rotation_y(t * 0.01), lod(sys.star.radius, LOD_STAR, sc.s, k(Vec3::ZERO)))];
+    v.extend(sys.planets.iter().enumerate().map(|(i, p)| {
+        let pos = p.pos(w.time);
+        Item { aux_rot: planets::tilt(p), ..item(ModelKey::Planet(sid.0, i as u8), cam, pos, planets::spin(p, t, i), lod(p.radius, LOD_PLANET, sc.s, k(pos))) }
+    }));
+    v.extend(w.stations.values().filter(|s| s.system == sid).map(|s| Item { phase: s.id as f32, ..item(ModelKey::Station(s.kind, s.faction), cam, s.pos, s.rot, up(s.pos, 150.0, LOD_STATION)) }));
+    v.extend(w.gates.values().filter(|g| g.system == sid).map(|g| item(ModelKey::Gate, cam, g.pos, g.rot, up(g.pos, 100.0, LOD_GATE))));
+    if sid == w.here() {
+        v.extend(w.ships.values().filter(|s| s.system == sid).map(|s| {
+            let r = s.stats().radius * 1.6;
+            Item { throttle: s.throttle, phase: s.id as f32 * 0.37, ..item(ModelKey::Ship(s.design), cam, s.body.pos, s.body.rot, up(s.body.pos, r, LOD_SHIP)) }
+        }));
+    }
+    v
+}
+
+/// The star's corona on the map, sized like the star is drawn.
+fn map_effects(cam: &CamMats, sys: &StarSystem, worlds: &[planets::WorldDraw]) -> Vec<Sprite> {
+    let r = worlds.iter().find(|d| d.star.is_some()).map_or(sys.star.radius, |d| d.radius);
+    let at = -cam.eye;
+    vec![Sprite::Point { pos: at, size: r * 1.6, color: sys.star.color * 0.3 }, Sprite::Point { pos: at, size: r * 2.6, color: sys.star.color * 0.05 }]
+}
+
 /// The showroom: one model, slowly turning, in front of the camera.
 fn showcase(w: &World, cam: &CamMats, here: SysId, i: usize) -> Option<Item> {
     let (key, _) = content::gallery(&w.galaxy, here).into_iter().nth(i)?;
@@ -1020,6 +1068,18 @@ impl UiQuads<'_> {
                 self.text(Vec2::new(r.x + 3.0 * self.s, ty), label, c, c2, 1.0);
             }
             Widget::Hot { .. } => {}
+            Widget::Arc { at, r0, r1, a0, a1, inner, outer } => {
+                let n = (((a1 - a0).abs() * r1 / 5.0) as usize).clamp(2, 64);
+                let uv = self.solid_uv();
+                let (ci, co) = (inner.to_array(), outer.to_array());
+                let v = |p: Vec2, c: [f32; 4]| UiVertex { pos: p.to_array(), uv: [uv[0], uv[1]], color: c };
+                for i in 0..n {
+                    let b0 = a0 + (a1 - a0) * i as f32 / n as f32;
+                    let b1 = a0 + (a1 - a0) * (i + 1) as f32 / n as f32;
+                    let (d0, d1) = (Vec2::new(b0.cos(), b0.sin()), Vec2::new(b1.cos(), b1.sin()));
+                    self.verts.extend([v(*at + d0 * *r0, ci), v(*at + d0 * *r1, co), v(*at + d1 * *r1, co), v(*at + d1 * *r0, ci)]);
+                }
+            }
             Widget::Disc { at, r, inner, outer } => {
                 let n = ((*r * 0.6) as usize).clamp(10, 48);
                 let uv = self.solid_uv();

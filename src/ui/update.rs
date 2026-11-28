@@ -65,7 +65,7 @@ fn undock(w: World) -> World {
     let rot = st.rot * Quat::from_rotation_y(std::f32::consts::PI);
     let pos = st.pos + st.rot * Vec3::new(0.0, -6.0, 150.0);
     w.with_ship(pid, |s| Ship { body: Body { pos, rot, vel: out * 30.0, spin: Vec3::ZERO }, ..s })
-        .with_view(|v| View { mode: Mode::Flight, cam: Camera { rot, ..v.cam }, ..v })
+        .with_view(|v| View { mode: Mode::Flight, cam: Camera { rot, orbit: look_orbit(rot * Vec3::NEG_Z), ..v.cam }, ..v })
 }
 
 /// Everything worth pointing at in the current system, nearest first.
@@ -161,11 +161,61 @@ fn approach(w: World, t: Target, fight: bool) -> World {
         autopilot: true,
         engage: fight,
         heading: None,
+        keep: None,
+        halt: false,
+        dock_on_arrival: false,
         route: vec![],
         mode: if v.mode == Mode::Map { Mode::Flight } else { v.mode },
         ..v
     })
     .note(format!("Autopilot: {verb} {name}."), INFO)
+}
+
+/// Orbit the target, or hold a range off it.
+fn keep_on(w: World, t: Target, k: Keep) -> World {
+    if w.player_ship().is_none() || w.target_pos(t).is_none() {
+        return w;
+    }
+    let name = w.target_name(t);
+    let what = match k {
+        Keep::Orbit(r) => format!("orbiting {name} at {}", super::view::fmt_dist(r)),
+        Keep::Range(r) => format!("keeping {} from {name}", super::view::fmt_dist(r)),
+    };
+    w.with_view(|v| View {
+        target: Some(t),
+        autopilot: true,
+        engage: false,
+        heading: None,
+        keep: Some(k),
+        halt: false,
+        dock_on_arrival: false,
+        route: vec![],
+        mode: if v.mode == Mode::Map { Mode::Flight } else { v.mode },
+        ..v
+    })
+    .note(format!("Autopilot: {what}."), INFO)
+}
+
+/// Direct control on (right button held on space) or off. The command
+/// camera hangs in world space, so leaving starts it where the chase
+/// camera is looking now.
+fn direct(w: World, on: bool) -> World {
+    if on == w.view.mouse_steer {
+        return w;
+    }
+    let f = w.view.cam.rot * Vec3::NEG_Z;
+    let orbit = if on { glam::Vec2::ZERO } else { look_orbit(f) };
+    let w = w.with_view(|v| View { mouse_steer: on, cam: Camera { orbit, ..v.cam }, ..v });
+    if on {
+        w.with_view(|v| View { autopilot: false, heading: None, engage: false, keep: None, halt: false, route: vec![], ..v })
+    } else {
+        w
+    }
+}
+
+/// Command-camera orbit angles (yaw, pitch) that look along `f`.
+fn look_orbit(f: Vec3) -> glam::Vec2 {
+    glam::Vec2::new((-f.x).atan2(-f.z), f.y.clamp(-1.0, 1.0).asin().clamp(-1.4, 1.4))
 }
 
 fn trade(w: World, item: Commodity, qty: i64) -> World {
@@ -220,20 +270,10 @@ pub fn update(w: World, msg: Msg) -> World {
         }
         Msg::ToggleAutopilot => {
             let on = !w.view.autopilot && (w.view.target.is_some() || !w.view.route.is_empty());
-            let w = w.with_view(|v| View { autopilot: on, heading: None, engage: false, ..v });
+            let w = w.with_view(|v| View { autopilot: on, heading: None, engage: false, keep: None, halt: false, ..v });
             if on { w.note("Autopilot engaged.", INFO) } else { w.note("Autopilot off. (Select a target or plot a route on the map first.)", INFO) }
         }
-        Msg::ToggleMouseSteer => {
-            let on = !w.view.mouse_steer;
-            // Command mode's camera hangs in world space: start it where the
-            // chase camera is looking now.
-            let f = w.view.cam.rot * Vec3::NEG_Z;
-            let orbit = if on { glam::Vec2::ZERO } else { glam::Vec2::new((-f.x).atan2(-f.z), f.y.clamp(-1.0, 1.0).asin().clamp(-1.4, 1.4)) };
-            w.with_view(|v| View { mouse_steer: on, cam: Camera { orbit, ..v.cam }, ..v }).note(
-                if on { "Pilot mode: the mouse flies the ship. LMB fire, RMB mine. [N] for command mode." } else { "Command mode: click to fly to things, drag to look around. [N] for pilot mode." },
-                INFO,
-            )
-        }
+        Msg::Direct(on) => direct(w, on),
         Msg::CycleTarget => cycle_target(w),
         Msg::TargetAhead => target_ahead(w),
         Msg::SetTarget(t) => w.with_view(|v| View { target: Some(t), ..v }),
@@ -321,14 +361,38 @@ pub fn update(w: World, msg: Msg) -> World {
             if dir == Vec3::ZERO || !matches!(w.view.mode, Mode::Flight) {
                 return w;
             }
-            w.with_view(|v| View { heading: Some(dir), autopilot: true, engage: false, route: vec![], ..v })
+            w.with_view(|v| View { heading: Some(dir), autopilot: true, engage: false, keep: None, halt: false, dock_on_arrival: false, route: vec![], ..v })
         }
         Msg::Stop => {
             let pid = w.player.ship;
-            w.with_view(|v| View { autopilot: false, heading: None, engage: false, cruise: false, route: vec![], ..v })
-                .with_ship(pid, |s| Ship { controls: Controls { shield: s.controls.shield, ..Controls::default() }, ..s })
+            w.with_view(|v| View { autopilot: false, heading: None, engage: false, keep: None, dock_on_arrival: false, halt: true, cruise: false, route: vec![], radial: None, ..v })
+                .with_ship(pid, |s| Ship { controls: Controls { shield: s.controls.shield, brake: true, ..Controls::default() }, ..s })
                 .note("All stop.", INFO)
         }
+        Msg::Orbit(t, r) => keep_on(w, t, Keep::Orbit(r)),
+        Msg::KeepRange(t, r) => keep_on(w, t, Keep::Range(r)),
+        Msg::DockAt(t) => match t {
+            Target::Station(id) if nearest_station(&w).is_some_and(|s| s.id == id) => update(w, Msg::Dock),
+            Target::Station(_) => approach(w, t, false).with_view(|v| View { dock_on_arrival: true, ..v }),
+            _ => w,
+        },
+        Msg::LookAt(t) => match (w.target_pos(t), w.view.mode) {
+            (Some(p), Mode::Flight) => {
+                let f = (p - w.view.cam.pos).normalize_or(Vec3::NEG_Z);
+                w.with_view(|v| View { cam: Camera { orbit: look_orbit(f), ..v.cam }, target: Some(t), ..v })
+            }
+            _ => w,
+        },
+        Msg::ShowOnMap(t) => {
+            let w = if w.view.mode == Mode::Map { w } else { super::map::open(w) };
+            let sys = w.target_system(t).unwrap_or(w.here());
+            let w = super::map::update(w, Msg::MapShow(sys));
+            let w = super::map::update(w, Msg::MapSelect(Some(MapSel::Object(t))));
+            super::map::update(w, Msg::MapFocus)
+        }
+        Msg::RadialOpen(at, subject) => w.with_view(|v| View { radial: Some(Radial { at, subject, age: 0.0, expanded: None }), ..v }),
+        Msg::RadialExpand(i) => w.with_view(|v| View { radial: v.radial.map(|r| Radial { expanded: i, ..r }), ..v }),
+        Msg::RadialClose => w.with_view(|v| View { radial: None, ..v }),
         Msg::CamOrbit(d) => w.with_view(|v| {
             let o = v.cam.orbit;
             View { cam: Camera { orbit: glam::Vec2::new(o.x - d.x * 0.005, (o.y - d.y * 0.005).clamp(-1.45, 1.45)), ..v.cam }, ..v }

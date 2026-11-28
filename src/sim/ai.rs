@@ -46,11 +46,15 @@ pub fn arrive(body: &Body, speed: f32, target: Vec3, stop: f32, may_cruise: bool
     let dist = to.length();
     let aligned = facing(body, target);
     let remaining = (dist - stop).max(0.0);
-    let brake = speed * 3.0; // assist decel is ~4× accel; stay conservative
+    let brake = speed * 0.7; // assist sheds at 2.5x accel (accel is 0.3-0.9x speed); stay conservative
     let want = (2.0 * brake * remaining).sqrt().min(speed);
     let throttle = (want / speed) * aligned.max(0.0).powi(2);
+    // Brake when there's no way left to go, or the nose is off and we're
+    // carrying speed the wrong way (flight assist only coasts otherwise).
+    let off = aligned < 0.3 && body.vel.length() > want.max(5.0);
     Controls {
         thrust: Vec3::new(0.0, 0.0, -throttle),
+        brake: throttle < 0.01 && (remaining < 1.0 || off) && body.vel.length() > 0.5,
         turn: face(body, to),
         cruise: may_cruise && remaining > 2_000.0 && aligned > 0.97,
         ..Controls::default()

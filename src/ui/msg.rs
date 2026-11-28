@@ -18,7 +18,8 @@ pub enum Msg {
     StripModule(u8),
     ToggleCruise,
     ToggleAutopilot,
-    ToggleMouseSteer,
+    /// Direct control: the right button is held on space (true) or let go.
+    Direct(bool),
     CycleTarget,
     TargetAhead,
     SetTarget(Target),
@@ -54,6 +55,21 @@ pub enum Msg {
     Approach(Target),
     /// Target it and let the autopilot fight it (or mine it).
     Engage(Target),
+    /// Autopilot: circle the target at this range (metres off its surface).
+    Orbit(Target, f32),
+    /// Autopilot: hold this range off the target.
+    KeepRange(Target, f32),
+    /// Fly to a station and dock there.
+    DockAt(Target),
+    /// Swing the command camera round to look at it.
+    LookAt(Target),
+    /// Open the map on it.
+    ShowOnMap(Target),
+    /// Open a radial menu at this screen point.
+    RadialOpen(glam::Vec2, Subject),
+    /// Show this inner item's outer ring.
+    RadialExpand(Option<u8>),
+    RadialClose,
     /// Command mode: hold this world heading.
     FlyToward(glam::Vec3),
     /// All stop: autopilot off, heading cleared.

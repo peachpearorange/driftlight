@@ -1193,9 +1193,6 @@ var importObject = {
                     if (event.type === "mousemove") {
                         vmouse.x = Math.min(Math.max(vmouse.x + event.movementX * dpi_scale(), 0), canvas.width - 1);
                         vmouse.y = Math.min(Math.max(vmouse.y + event.movementY * dpi_scale(), 0), canvas.height - 1);
-                        // Move the page-overlay reticle right here, in the
-                        // event: it never waits for a game frame.
-                        if (window.driftlight_reticle) window.driftlight_reticle(vmouse.x / dpi_scale(), vmouse.y / dpi_scale());
                     }
                 } else {
                     vmouse = mouse_relative_position(event.clientX, event.clientY);
@@ -1451,15 +1448,9 @@ var importObject = {
             delete FS.loaded_files[file_id];
         },
         sapp_set_cursor_grab: function (grab) {
-            // Driftlight: remember whether the game wants the lock, so a
-            // click can (re)take it; a request without a recent user gesture
-            // may be refused, and that's fine.
-            window.driftlight_lock = grab;
             if (grab) {
-                if (document.pointerLockElement !== canvas) {
-                    var r = canvas.requestPointerLock();
-                    if (r && r.catch) r.catch(function () {});
-                }
+                var r = canvas.requestPointerLock();
+                if (r && r.catch) r.catch(function () {});
             } else if (document.pointerLockElement === canvas) {
                 document.exitPointerLock();
             }

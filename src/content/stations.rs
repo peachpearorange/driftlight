@@ -63,7 +63,10 @@ fn habitat(s: &Site, r: f32, y: f32) -> Vec<Part> {
     let mut v: Vec<Part> = (0..n)
         .map(|i| {
             let (a0, a1) = (i as f32 / n as f32 * TAU, (i as f32 + 1.0) / n as f32 * TAU);
-            let p = part(Shape::ring_segment(r - 14.0, r, 11.0, a0, a1).rot_x(FRAC_PI_2).at_xyz(0.0, y, 0.0), s.paint).sharp();
+            // Alternate sections stand a few cm proud: neighbours' hulls overlap
+            // a sliver at the inner rim and mustn't share its plane.
+            let k = (i % 2) as f32 * 0.06;
+            let p = part(Shape::ring_segment(r - 14.0 - k, r + k, 11.0 + k * 2.0, a0, a1).rot_x(FRAC_PI_2).at_xyz(0.0, y, 0.0), s.paint).sharp();
             if i % 6 == 0 { p.layer(s.strip(0.4, 0.6)) } else { p.layer(s.windows(4, 0.15, 0.85, 10.0 + i as f32)) }
         })
         .collect();

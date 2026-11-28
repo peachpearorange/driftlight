@@ -442,6 +442,11 @@ fn body(c: &Ctx, n: &Node, core: bool) -> (Vec<Part>, Vec<Solid>) {
     // The chassis, segment by segment: one continuous dark core under the
     // plates (between the prongs of a fork, a thin cross-deck with daylight
     // above and below it), or, in the bare segment, a truss bay.
+    // DECISION chassis-ends-inset [deliberate]: Where the chassis ends (bow, stern, either side of a truss bay or a change of cross-section) its end cap sits 0.4% of the body's length inside the armour's, never in the same plane.
+    //   why: coplanar caps z-fought (visibly on stations, whose bodies are 170 m long).
+    let drawn = |i: usize| plated && !(fork && i < prongs && i == 0) && bare != Some(i);
+    let pronged_at = |i: usize| fork && i < prongs;
+    let inset = n.len * 0.004;
     for i in 0..=last_seg {
         let (t0, t1) = (STATIONS[i], STATIONS[i + 1]);
         let ((z0, w0, h0), (z1, w1, h1)) = (section(t0), section(t1));
@@ -449,6 +454,9 @@ fn body(c: &Ctx, n: &Node, core: bool) -> (Vec<Part>, Vec<Solid>) {
         if !plated || (pronged && i == 0) {
             continue;
         }
+        let joined = |j: usize| drawn(j) && pronged_at(j) == pronged;
+        let z0 = if i > 0 && joined(i - 1) { z0 } else { z0 + inset };
+        let z1 = if i < last_seg && joined(i + 1) { z1 } else { z1 - inset };
         if bare == Some(i) {
             parts.extend(truss_bay(c, n, (t0, z0, w0, h0), (t1, z1, w1, h1)));
             continue;
@@ -474,7 +482,8 @@ fn body(c: &Ctx, n: &Node, core: bool) -> (Vec<Part>, Vec<Solid>) {
                     let dx = w * waist * 0.4;
                     let ridge = clip(&clip(&clip(&o, vec2(1.0, 0.0), -dx), vec2(-1.0, 0.0), -dx), vec2(0.0, 1.0), 0.0);
                     if ridge.len() >= 3 {
-                        parts.push(part(loft(&[(ridge.clone(), z - th), (ridge, z + th)]), c.pal.metal).sharp());
+                        // A touch thicker than the band it crosses, so their faces never share a plane.
+                        parts.push(part(loft(&[(ridge.clone(), z - th * 1.3), (ridge, z + th * 1.3)]), c.pal.metal).sharp());
                     }
                 }
             }

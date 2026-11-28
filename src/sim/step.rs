@@ -78,6 +78,20 @@ fn autopilot(w: World, _dt: f32) -> World {
         let c = Controls { thrust: Vec3::new(0.0, 0.0, -aligned.max(0.0).powi(2)), turn: ai::face(&s.body, dir), cruise: w.view.cruise && !threat && aligned > 0.97, ..Controls::default() };
         return w.with_ship(s.id, |sh| Ship { controls: keep(c), ..sh });
     }
+    // Orbit it, or hold a range off it.
+    if let (Some(k), Some(t)) = (w.view.keep, w.view.target) {
+        match (w.target_system(t), w.target_pos(t)) {
+            (Some(sys), Some(tp)) if sys == s.system => {
+                let threat = w.ships.values().any(|o| o.system == s.system && o.body.pos.distance(s.body.pos) < 1_500.0 && combat::hostile(&w, &s, o));
+                let c = keep_station(&s, tp, w.target_radius(t), k, w.view.cruise && !threat);
+                return w.with_ship(s.id, |sh| Ship { controls: keep(c), ..sh });
+            }
+            (Some(_), Some(_)) => {}
+            _ => {
+                return w.with_view(|v| View { autopilot: false, keep: None, ..v }).with_ship(s.id, |sh| Ship { controls: keep(Controls::default()), ..sh }).note("Autopilot: target gone.", Vec3::new(0.7, 0.9, 1.0));
+            }
+        }
+    }
     // Engage: fight a ship, or mine a rock, from up close.
     if w.view.engage {
         match w.view.target {
@@ -124,6 +138,41 @@ fn autopilot(w: World, _dt: f32) -> World {
     let w = events::apply_all(w, events);
     let done = arrived && w.view.route.is_empty();
     w.pipe_if(done, |w| w.with_view(|v| View { autopilot: false, ..v }).note("Autopilot: arrived.", Vec3::new(0.7, 0.9, 1.0)))
+}
+
+// DECISION orbit-and-keep-range [deliberate]: Besides approaching, the autopilot can orbit a target or hold a range off it, EVE-style. Ranges count from the target's surface. Orbiting flies a circle in the plane of the target's horizon, steering in or out toward the range; keeping range closes, backs off (by turning away) or brakes to hold within 10%.
+//   why: the radial menu offers EVE's ship commands; with keel-only thrust, orbiting is the natural way to fight or watch something.
+/// Autopilot controls to orbit `tp` or keep range from it.
+pub fn keep_station(s: &Ship, tp: Vec3, size: f32, k: Keep, may_cruise: bool) -> Controls {
+    let speed = s.stats().speed;
+    let to = tp - s.body.pos;
+    let d = to.length().max(1e-3);
+    let out = -to / d;
+    match k {
+        Keep::Range(r) => {
+            let r = r + size;
+            if d > r * 1.1 + 40.0 {
+                ai::arrive(&s.body, speed, tp, r, may_cruise)
+            } else if d < r * 0.9 - 40.0 {
+                let aligned = s.body.forward().dot(out);
+                Controls { thrust: Vec3::new(0.0, 0.0, -aligned.max(0.0)), turn: ai::face(&s.body, out), ..Controls::default() }
+            } else {
+                Controls { brake: true, turn: ai::face(&s.body, to), ..Controls::default() }
+            }
+        }
+        Keep::Orbit(r) => {
+            let r = r + size;
+            if d > r * 2.5 + 2_000.0 {
+                return ai::arrive(&s.body, speed, tp + out * r, 0.0, may_cruise);
+            }
+            // Round the target's horizon (or its pole, overhead).
+            let axis = if out.y.abs() > 0.95 { Vec3::X } else { Vec3::Y };
+            let along = axis.cross(out).normalize_or_zero();
+            let dir = (along + out * ((r - d) / r * 2.5).clamp(-1.5, 1.5)).normalize_or_zero();
+            let aligned = s.body.forward().dot(dir);
+            Controls { thrust: Vec3::new(0.0, 0.0, -(0.35 + 0.65 * aligned.max(0.0))), turn: ai::face(&s.body, dir), ..Controls::default() }
+        }
+    }
 }
 
 fn respawn(w: World, _dt: f32) -> World {

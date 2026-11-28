@@ -100,8 +100,12 @@ pub fn convex_hull(input: &[Vec3]) -> Option<Hull> {
         if visible.is_empty() {
             continue;
         }
-        let edges: HashSet<(usize, usize)> = visible.iter().flat_map(|f| [(f.v[0], f.v[1]), (f.v[1], f.v[2]), (f.v[2], f.v[0])]).collect();
-        let horizon = edges.iter().filter(|(a, b)| !edges.contains(&(*b, *a)));
+        // In face order (a HashSet's order would make the hull, and every
+        // model built on it, differ from run to run).
+        let all = visible.iter().flat_map(|f| [(f.v[0], f.v[1]), (f.v[1], f.v[2]), (f.v[2], f.v[0])]);
+        let mut set: HashSet<(usize, usize)> = HashSet::new();
+        let edges: Vec<(usize, usize)> = all.filter(|e| set.insert(*e)).collect();
+        let horizon = edges.iter().filter(|(a, b)| !set.contains(&(*b, *a)));
         faces = keep.into_iter().chain(horizon.map(|&(a, b)| Face::new(&pts, [a, b, pi]))).collect();
     }
 

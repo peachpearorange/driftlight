@@ -5,6 +5,7 @@ use super::data::*;
 use super::world::*;
 use crate::fp::{damp, map_vals};
 use glam::{Quat, Vec3};
+use std::collections::BTreeMap;
 
 // DECISION speed-modes [inferred]: Three speeds: normal, boost at 2.2x, and cruise at 9x with turning cut to 45%.
 //   why: cruise crosses a system quickly but can't dogfight; boost is the combat burst.
@@ -48,17 +49,33 @@ fn fly_ship(st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship {
     let spin = s.body.spin.lerp(want_spin, damp(if s.is_player() { 10.0 } else { 6.0 }, dt));
     let rot = (s.body.rot * Quat::from_euler(glam::EulerRot::YXZ, spin.y * dt, spin.x * dt, spin.z * dt)).normalize();
 
-    // DECISION flight-assist [deliberate]: Flight is assisted: the ship steers its velocity toward the one the stick commands, rather than Newtonian thrust. Strafing and vertical thrust run at half power, and the assist brakes four times harder than it accelerates.
-    //   why: arcade-readable flight that still drifts a little; braking hard makes leaving cruise snappy.
-    //   alt: full Newtonian flight with an optional assist toggle.
-    // Translation: flight assist steers velocity toward the commanded one.
-    let thrust = c.thrust.clamp(Vec3::splat(-1.0), Vec3::splat(1.0)) * Vec3::new(0.5, 0.5, 1.0);
-    let want_vel = rot * thrust * st.speed * speed_mult;
+    // DECISION flight-assist [deliberate]: Ships thrust only along the keel (no strafing, no lift) and their velocity follows the nose: sideslip is bled off by the assist at 1.5x the drive's acceleration. With the throttle open, the assist chases the commanded speed; reverse is 40% power. With the throttle closed the ship coasts, losing only 8% of its speed a second; the brake (or a commanded slower speed) sheds speed at 2.5x acceleration, 4x when over top speed (dropping out of cruise).
+    //   why: EVE-like flight that carves turns, with little space friction; the player asked for no sideways or vertical movement and less friction.
+    //   alt: strafing and lift at half power with a hard-braking assist (the earlier model).
+    // Translation: thrust along the keel only; velocity follows the nose.
+    let fwd = rot * Vec3::NEG_Z;
+    let throttle = c.thrust.z.clamp(-1.0, 1.0);
+    let thrust = Vec3::new(0.0, 0.0, if throttle > 0.0 { throttle * 0.4 } else { throttle });
     let accel = st.accel * speed_mult.sqrt() * if c.cruise { 2.5 } else { 1.0 };
-    // Flight assist fires retros hard when shedding speed (e.g. leaving cruise).
-    let braking = want_vel.length_squared() < s.body.vel.length_squared();
-    let accel = if braking { accel.max(st.accel * 4.0) } else { accel };
-    let vel = s.body.vel + (want_vel - s.body.vel).clamp_length_max(accel * dt);
+    let along = s.body.vel.dot(fwd);
+    // Sideslip bleeds off, so the velocity swings round with the nose.
+    let slip = s.body.vel - fwd * along;
+    let slip = slip - slip.clamp_length_max(st.accel * 1.5 * dt);
+    let top = st.speed * speed_mult;
+    let coasting = thrust.z == 0.0 && !c.brake;
+    let along = if coasting && along.abs() > top * 1.05 {
+        // Over the drive's top speed (cruise just cut out): retros.
+        along - along.signum() * (st.accel * 4.0 * dt).min(along.abs() - top)
+    } else if coasting {
+        along * (-0.08 * dt).exp()
+    } else {
+        let want = if c.brake { 0.0 } else { -thrust.z * st.speed * speed_mult };
+        let shedding = want.abs() < along.abs() || want * along < 0.0;
+        let fast = along.abs() > st.speed * 1.3;
+        let a = if shedding { accel.max(st.accel * if fast { 4.0 } else { 2.5 }) } else { accel };
+        along + (want - along).clamp(-a * dt, a * dt)
+    };
+    let vel = fwd * along + slip;
 
     let calm = s.calm + dt;
     // DECISION flux-dissipation [deliberate]: Flux drains continuously: at 60% speed with shields up, and three times faster while venting, but a venting ship can't raise shields.
@@ -86,31 +103,63 @@ fn fly_ship(st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship {
     }
 }
 
-// DECISION soft-collisions [inferred]: Ships are pushed out of stations, nearby big asteroids, planets and the star, bouncing off with a little rebound; they take no collision damage, and ships never collide with each other.
-//   why: no frustrating crash deaths, and no cost of testing every ship against every other.
-/// Keep ships out of stations and big rocks: a soft push along the normal.
-fn collide(w: &World, s: Ship) -> Ship {
-    let (sys, here) = (s.system, s.body.pos);
-    let obstacles: Vec<(Vec3, f32)> = w
-        .stations
+// DECISION soft-collisions [deliberate]: Collisions are soft, EVE-style: anything overlapping a station, a big rock, a planet, the star or another ship is pushed apart by a spring that grows with the overlap and eased out of it (and the closing speed is damped away), so ships bump and slide off rather than stop dead. Ships shove each other in proportion to their mass (radius cubed). A ship more than 40% of the way in (or 60 m, for big things) is put back on that line. No collision damage.
+//   why: the player asked for EVE-like soft collisions; bumps read as physical without ever trapping or killing you.
+//   alt: hard push-out with a rebound and no ship-to-ship contact (the earlier model).
+/// One soft contact: push `s` out of a sphere at `c` (radius `rad`), with
+/// `share` of the shove (1 for immovable things).
+fn bump(s: Ship, c: Vec3, rad: f32, share: f32, dt: f32) -> Ship {
+    let r = s.stats().radius;
+    let d = s.body.pos - c;
+    let min = rad + r;
+    let dist = d.length();
+    if dist >= min || dist < 1e-3 {
+        return s;
+    }
+    let n = d / dist;
+    let over = min - dist;
+    // Spring out, harder the deeper it goes; damp the closing speed.
+    let push = (20.0 + 700.0 * over / min + 4.0 * over).min(600.0) * share * dt;
+    let closing = s.body.vel.dot(n).min(0.0);
+    let vel = s.body.vel - n * closing * (1.0 - (-8.0 * share * dt).exp()) + n * push;
+    // Ease out of the overlap too: the assist's slip grip would otherwise eat
+    // a sideways shove.
+    let pos = s.body.pos + n * over * (1.0 - (-4.0 * share * dt).exp());
+    let limit = (min * 0.4).min(60.0);
+    let pos = if (pos - c).length() < min - limit { c + n * (min - limit) } else { pos };
+    Ship { body: Body { pos, vel, ..s.body }, ..s }
+}
+
+/// Everything solid in a system that ships bump off (centre, radius).
+fn obstacles(w: &World, sys: SysId, here: Vec3) -> Vec<(Vec3, f32)> {
+    w.stations
         .values()
         .filter(|st| st.system == sys)
         .map(|st| (st.pos, STATION_RADIUS * 0.8))
         .chain(w.asteroids.values().filter(|a| a.system == sys && a.pos.distance_squared(here) < 160.0 * 160.0).map(|a| (a.pos, a.radius * 0.9)))
         .chain(std::iter::once((Vec3::ZERO, w.sys(sys).star.radius)))
         .chain(w.sys(sys).planets.iter().map(|p| (p.pos(w.time), p.radius)))
-        .collect();
-    let r = s.stats().radius;
-    obstacles.into_iter().fold(s, |s, (c, rad)| {
-        let d = s.body.pos - c;
-        let min = rad + r;
-        let dist = d.length();
-        if dist >= min || dist < 1e-3 {
-            return s;
-        }
-        let n = d / dist;
-        let vn = s.body.vel.dot(n).min(0.0);
-        Ship { body: Body { pos: c + n * min, vel: s.body.vel - n * vn * 1.3, ..s.body }, ..s }
+        .collect()
+}
+
+/// Ships by system, for ship-to-ship bumps: (id, position, radius).
+type Crowd = BTreeMap<SysId, Vec<(Id, Vec3, f32)>>;
+
+fn crowd(w: &World, skip: Option<Id>) -> Crowd {
+    w.ships.values().filter(|s| Some(s.id) != skip).fold(Crowd::new(), |mut m, s| {
+        m.entry(s.system).or_default().push((s.id, s.body.pos, s.stats().radius));
+        m
+    })
+}
+
+fn collide(w: &World, crowd: &Crowd, s: Ship, dt: f32) -> Ship {
+    let (sys, here) = (s.system, s.body.pos);
+    let s = obstacles(w, sys, here).into_iter().fold(s, |s, (c, rad)| bump(s, c, rad, 1.0, dt));
+    let (me, r) = (s.id, s.stats().radius);
+    let mass = |x: f32| x * x * x;
+    crowd.get(&sys).into_iter().flatten().filter(|(id, p, ro)| *id != me && p.distance_squared(here) < (r + ro) * (r + ro)).fold(s, |s, &(_, p, ro)| {
+        let share = mass(ro) / (mass(ro) + mass(r));
+        bump(s, p, ro, share, dt)
     })
 }
 
@@ -124,13 +173,14 @@ pub fn fly(w: World, dt: f32) -> World {
     let repair = 0.5 * w.player.crew_skill(CrewRole::Engineer);
     // Every ship integrates against the same snapshot (`&w`: collisions,
     // stats), so this copies the ships once per step.
+    let crowd = crowd(&w, docked);
     let ships = map_vals(w.ships.clone(), |&id, s| {
         if Some(id) == docked {
             return s;
         }
         let st = effective_stats(&w, &s);
         let s = fly_ship(&st, if s.is_player() { repair } else { 0.0 }, s, dt);
-        collide(&w, s)
+        collide(&w, &crowd, s, dt)
     });
     World { ships, ..w }
 }

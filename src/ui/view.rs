@@ -23,6 +23,7 @@ pub fn view(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
         Mode::Dead { .. } => dead(w, sc),
     };
     out.extend(notes(w, sc));
+    out.extend(super::radial::view(w, sc));
     out
 }
 
@@ -298,15 +299,14 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
     v
 }
 
-/// Bottom-centre controls: the mouse mode toggle, and everything else a
-/// command-mode pilot needs without touching the keyboard.
+/// Bottom-centre controls: everything a mouse-only pilot needs without
+/// touching the keyboard.
 fn action_bar(w: &World, sc: &Screen) -> Vec<Widget> {
     let s = sc.s;
     let l = sc.line();
     let command = !w.view.mouse_steer;
-    let moving = w.view.autopilot || w.view.heading.is_some();
+    let moving = w.view.autopilot || w.player_ship().is_some_and(|s| s.body.vel.length() > 1.0);
     let items: Vec<(String, Msg, bool)> = vec![
-        (if command { "N: COMMAND" } else { "N: PILOT" }.into(), Msg::ToggleMouseSteer, true),
         ("M: MAP".into(), Msg::ToggleMap, true),
         (if w.view.cruise { "C: CRUISE ON" } else { "C: CRUISE" }.into(), Msg::ToggleCruise, true),
         (if w.view.shields { "Z: SHIELDS ON" } else { "Z: SHIELDS" }.into(), Msg::ToggleShields, true),
@@ -321,7 +321,7 @@ fn action_bar(w: &World, sc: &Screen) -> Vec<Widget> {
         v.push(button(Rect::new(x, y, bw, l + s), label, msg, on));
         x += bw + 3.0 * s;
     }
-    let hint = if command { "CLICK A MARKER TO FLY THERE, CLICK SPACE TO HEAD THAT WAY, DRAG TO LOOK" } else { "THE CURSOR STEERS AND AIMS. LMB FIRE, RMB MINE" };
+    let hint = if command { "CLICK: FLY THERE   HOLD: COMMANDS   DRAG: LOOK   HOLD RMB: FLY THE SHIP" } else { "DIRECT CONTROL: THE CURSOR STEERS AND AIMS. LMB FIRE, SPACE MINE" };
     let tw = sc.text_w(hint, 1.0);
     v.push(text((sc.w - tw) * 0.5, y - l - s, hint, Vec4::new(0.5, 0.6, 0.65, 0.6)));
     v
@@ -540,14 +540,16 @@ fn help(sc: &Screen) -> Vec<Widget> {
     let s = sc.s;
     let l = sc.line();
     let lines = [
-        "N       MOUSE: PILOT / COMMAND",
-        "PILOT   CURSOR STEERS + AIMS",
-        "COMMAND CLICK TO FLY, DRAG LOOK",
-        "W/S     THRUST  A/D STRAFE",
-        "SPC/CTL LIFT    Q/E ROLL",
+        "CLICK   FLY TO IT / HEAD THAT WAY",
+        "HOLD    RADIAL MENU OF COMMANDS",
+        "DRAG    LOOK AROUND",
+        "RMB     HOLD: FLY THE SHIP DIRECTLY",
+        "  +LMB  FIRE  (CURSOR STEERS + AIMS)",
+        "W/S     THROTTLE (COAST WHEN UP)",
+        "A/D     YAW     Q/E ROLL",
         "ARROWS  PITCH/YAW",
         "SHIFT   BOOST   C CRUISE",
-        "LMB     FIRE    RMB MINE",
+        "SPACE   MINING BEAM",
         "R/MMB   MISSILES  Z SHIELDS",
         "X       VENT FLUX (DEFENCELESS)",
         "TAB/T   TARGET  G AUTOPILOT",

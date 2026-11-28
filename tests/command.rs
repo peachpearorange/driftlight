@@ -110,3 +110,160 @@ fn approaching_something_in_another_system_routes_there() {
     let w = (0..30).fold(w, |w, _| if w.here() == st.system { w } else { tick(w, 10.0) });
     assert_eq!(w.here(), st.system, "autopilot never jumped to the station's system");
 }
+
+fn at_rest(w: World, pos: Vec3) -> World {
+    let pid = w.player.ship;
+    w.with_ship(pid, |s| Ship { body: Body { pos, rot: Quat::IDENTITY, vel: Vec3::ZERO, spin: Vec3::ZERO }, ..s })
+}
+
+/// Somewhere quiet: far from anything solid in the starting system.
+fn open_space(w: &World) -> Vec3 {
+    let st = w.stations.values().find(|s| s.system == w.here()).unwrap();
+    st.pos + Vec3::new(0.0, 6_000.0, 0.0)
+}
+
+#[test]
+fn hulls_thrust_only_along_the_keel() {
+    let w = peace(update(gen::new_world(47), Msg::Undock));
+    let w = at_rest(w.clone(), open_space(&w));
+    let pid = w.player.ship;
+    let w = w.with_ship(pid, |s| Ship { controls: Controls { thrust: Vec3::new(1.0, 1.0, 0.0), ..Controls::default() }, ..s });
+    let w = (0..60).fold(w, |w, _| step::step(w, 1.0 / 60.0));
+    assert!(me(&w).body.vel.length() < 0.5, "strafe or lift moved the ship: {:?}", me(&w).body.vel);
+}
+
+#[test]
+fn an_idle_drive_coasts_and_the_brake_stops() {
+    let w = peace(update(gen::new_world(48), Msg::Undock));
+    let w = at_rest(w.clone(), open_space(&w));
+    let pid = w.player.ship;
+    let top = me(&w).stats().speed;
+    let w = w.with_ship(pid, |s| Ship { body: Body { vel: Vec3::NEG_Z * top, ..s.body }, controls: Controls::default(), ..s });
+    let w = (0..120).fold(w, |w, _| step::step(w, 1.0 / 60.0));
+    let v = me(&w).body.vel.length();
+    assert!(v > top * 0.8, "coasting lost too much speed: {v:.0} of {top:.0}");
+    let w = w.with_ship(pid, |s| Ship { controls: Controls { brake: true, ..Controls::default() }, ..s });
+    let w = (0..300).fold(w, |w, _| step::step(w, 1.0 / 60.0));
+    assert!(me(&w).body.vel.length() < 1.0, "the brake didn't stop the ship");
+}
+
+#[test]
+fn velocity_swings_round_with_the_nose() {
+    let w = peace(update(gen::new_world(49), Msg::Undock));
+    let w = at_rest(w.clone(), open_space(&w));
+    let pid = w.player.ship;
+    // Moving sideways with the nose forward: the slip bleeds away.
+    let w = w.with_ship(pid, |s| Ship { body: Body { vel: Vec3::X * 60.0, ..s.body }, ..s });
+    let w = (0..240).fold(w, |w, _| step::step(w, 1.0 / 60.0));
+    assert!(me(&w).body.vel.x.abs() < 1.0, "still slipping sideways: {:?}", me(&w).body.vel);
+}
+
+#[test]
+fn ships_bump_softly_off_each_other() {
+    let w = peace(update(gen::new_world(50), Msg::Undock));
+    let here = open_space(&w);
+    let w = at_rest(w, here);
+    let other = w.ships.values().find(|s| !s.is_player() && s.system == w.here()).unwrap().id;
+    let r = me(&w).stats().radius + w.ships[&other].stats().radius;
+    // Parked overlapping the player, nose to nose (and brainless: a player
+    // brain gets no AI, so it just sits).
+    let w = w.with_ship(other, |s| Ship { body: Body { pos: here + Vec3::X * r * 0.7, rot: Quat::IDENTITY, vel: Vec3::ZERO, spin: Vec3::ZERO }, brain: Brain::Player, ..s });
+    let gap = |w: &World| w.ships[&other].body.pos.distance(me(w).body.pos);
+    let w1 = step::step(w.clone(), 1.0 / 60.0);
+    assert!(gap(&w1) < r * 0.75, "a hard push-out, not a soft bump");
+    let w = (0..180).fold(w, |w, _| step::step(w, 1.0 / 60.0));
+    assert!(gap(&w) > r * 0.95, "still overlapping: {:.1} of {r:.1}", gap(&w));
+}
+
+#[test]
+fn orbiting_and_keeping_range() {
+    let w = peace(update(gen::new_world(51), Msg::Undock));
+    let st = w.stations.values().find(|s| s.system == w.here()).unwrap().clone();
+    let w = at_rest(w, st.pos + Vec3::new(0.0, 0.0, 2_500.0));
+    let t = Target::Station(st.id);
+    let size = w.target_radius(t);
+    let o = update(w.clone(), Msg::Orbit(t, 1_000.0));
+    assert_eq!(o.view.keep, Some(Keep::Orbit(1_000.0)));
+    let o = tick(o, 60.0);
+    let d = me(&o).body.pos.distance(st.pos) - size;
+    assert!((700.0..1_300.0).contains(&d), "orbit at {d:.0} m, wanted 1000");
+    assert!(me(&o).body.vel.length() > 20.0, "an orbit keeps moving");
+    let k = update(w, Msg::KeepRange(t, 1_500.0));
+    let k = tick(k, 60.0);
+    let d = me(&k).body.pos.distance(st.pos) - size;
+    assert!((1_200.0..1_800.0).contains(&d), "kept {d:.0} m, wanted 1500");
+}
+
+#[test]
+fn a_radial_menu_opens_unfolds_and_orders() {
+    use driftlight::ui::radial;
+    use driftlight::ui::widgets::Screen;
+    let w = peace(update(gen::new_world(52), Msg::Undock));
+    let st = w.stations.values().find(|s| s.system == w.here()).unwrap().id;
+    let t = Target::Station(st);
+    let at = Vec2::new(800.0, 450.0);
+    let w = update(w, Msg::RadialOpen(at, Subject::Target(t)));
+    let sc = Screen { mouse: at, ..Screen::scaled(1600.0, 900.0, 0) };
+    let (_, items) = radial::items(&w, Subject::Target(t));
+    let orbit = items.iter().position(|i| i.label == "ORBIT").unwrap();
+    assert!(items.iter().any(|i| i.label == "DOCK"), "stations offer docking");
+    let n = items.len() as f32;
+    let dir = |a: f32| Vec2::new(a.cos(), a.sin());
+    let a = -std::f32::consts::FRAC_PI_2 + orbit as f32 * std::f32::consts::TAU / n;
+    // Letting go where you pressed keeps it open.
+    assert!(radial::release(&w, &sc, at, true).is_empty());
+    // Hovering ORBIT unfolds its ring of ranges.
+    let inner = at + dir(a) * 30.0 * sc.s;
+    let m = radial::hover(&w, &sc, inner).expect("hover expands");
+    let w = update(w, m);
+    assert_eq!(w.view.radial.unwrap().expanded, Some(orbit as u8));
+    // The middle choice of five, straight out from ORBIT.
+    let outer = at + dir(a) * 68.0 * sc.s;
+    let msgs = radial::release(&w, &sc, outer, false);
+    assert!(matches!(msgs.first(), Some(Msg::Orbit(x, _)) if *x == t), "{msgs:?}");
+    let w = msgs.into_iter().fold(w, update);
+    assert!(w.view.radial.is_none() && w.view.autopilot && matches!(w.view.keep, Some(Keep::Orbit(_))));
+}
+
+#[test]
+fn dock_at_flies_there_and_docks() {
+    use driftlight::ui::{frame, input::Input};
+    let w = peace(update(gen::new_world(53), Msg::Undock));
+    let st = w.stations.values().find(|s| s.system == w.here()).unwrap().clone();
+    let w = at_rest(w, st.pos + Vec3::new(0.0, 300.0, 3_000.0));
+    let w = update(w, Msg::DockAt(Target::Station(st.id)));
+    let input = Input::default();
+    let w = (0..2_000).fold(w, |w, _| if matches!(w.view.mode, Mode::Docked { .. }) { w } else { frame(w, &input, vec![], 6, 1.0 / 60.0) });
+    assert!(matches!(w.view.mode, Mode::Docked { station, .. } if station == st.id), "never docked");
+}
+
+#[test]
+fn holding_the_right_button_takes_direct_control() {
+    use driftlight::ui::{frame, input::{messages, Input}};
+    let w = peace(update(gen::new_world(54), Msg::Undock));
+    let w = update(w, Msg::FlyToward(Vec3::X));
+    assert!(w.view.autopilot && !w.view.mouse_steer);
+    let held = Input { direct: true, screen: Vec2::new(1600.0, 900.0), mouse: Vec2::new(1200.0, 450.0), ..Input::default() };
+    let msgs = messages(&w, &held);
+    let w = frame(w, &held, msgs, 1, 1.0 / 60.0);
+    assert!(w.view.mouse_steer && !w.view.autopilot, "RMB should take the helm");
+    assert!(me(&w).controls.turn.y < -0.1, "the cursor right of centre steers right");
+    let up = Input { direct: false, ..held };
+    let msgs = messages(&w, &up);
+    let w = frame(w, &up, msgs, 1, 1.0 / 60.0);
+    assert!(!w.view.mouse_steer, "letting go hands back the cursor");
+}
+
+#[test]
+fn the_map_follows_a_focused_ship() {
+    let w = update(gen::new_world(55), Msg::Undock);
+    let w = update(w, Msg::ToggleMap);
+    let ship = w.ships.values().find(|s| !s.is_player() && s.system == w.here() && s.body.vel.length() > 5.0).map(|s| s.id);
+    let Some(id) = ship else { return };
+    let w = update(w, Msg::MapSelect(Some(MapSel::Object(Target::Ship(id)))));
+    let w = update(w, Msg::MapFocus);
+    assert!(w.view.map.follow);
+    let w = (0..120).fold(w, |w, _| driftlight::ui::map::animate(step::step(w, 1.0 / 60.0), 1.0 / 60.0));
+    let gap = w.view.map.shown.focus.distance(w.ships[&id].body.pos);
+    assert!(gap < 5.0, "the view lagged {gap:.1} m behind the ship");
+}

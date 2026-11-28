@@ -136,6 +136,9 @@ pub enum Widget {
     Ball { at: Vec2, r: f32, c: Vec4, light: glam::Vec3 },
     /// An invisible click target (sends `msg` on a click, not a drag).
     Hot { r: Rect, msg: Msg },
+    /// A filled annular sector (angles in radians, clockwise from +x on
+    /// screen), shaded from `inner` to `outer` across the ring.
+    Arc { at: Vec2, r0: f32, r1: f32, a0: f32, a1: f32, inner: Vec4, outer: Vec4 },
 }
 
 pub const BG: Vec4 = Vec4::new(0.02, 0.035, 0.06, 0.82);

@@ -5,7 +5,7 @@
 use crate::sim::world::{MapCam, World};
 use glam::{Mat4, Vec2, Vec3, Vec4Swizzles};
 
-// DECISION camera-relative [deliberate]: Rendering is camera-relative, with the eye at the origin, a 66-degree vertical field of view and a 400 km far plane.
+// DECISION camera-relative [deliberate]: Rendering is camera-relative, with the eye at the origin, a 66-degree vertical field of view and a 400 km far plane (the near plane moves; see dynamic-near-plane).
 //   why: coordinates far from the origin keep their precision near the viewer.
 pub const FOV_Y: f32 = 1.15;
 pub const NEAR: f32 = 0.5;
@@ -23,8 +23,34 @@ pub struct CamMats {
 pub fn camera(w: &World, aspect: f32) -> CamMats {
     let c = w.view.cam;
     let view = Mat4::from_quat(c.rot.inverse());
-    let proj = perspective_gl(FOV_Y, aspect, NEAR, FAR);
+    let proj = perspective_gl(FOV_Y, aspect, near_plane(w, c.pos), FAR);
     CamMats { eye: c.pos, view, proj, view_proj: proj * view }
+}
+
+// DECISION dynamic-near-plane [deliberate]: The flight camera's near plane sits at half the clearance to the nearest solid thing (your ship, other ships, stations, gates, rocks, planets), between 0.5 m and 80 m; inside an asteroid field, among the scenery rubble, it stays at 0.5 m.
+//   why: depth precision goes as 1/near; a fixed 0.5 m near plane against a 400 km far plane left surfaces a few centimetres apart z-fighting on a station a few hundred metres off.
+/// How far out the near plane can go without clipping anything.
+fn near_plane(w: &World, eye: glam::Vec3) -> f32 {
+    use crate::sim::world::{Mode, STATION_RADIUS};
+    if w.view.showroom.is_some() {
+        return NEAR;
+    }
+    let here = w.here();
+    let sys = w.sys(here);
+    if sys.fields.iter().any(|&f| w.galaxy.fields[f].center.distance(eye) < w.galaxy.fields[f].radius * 1.4 + 400.0) {
+        return NEAR;
+    }
+    let docked = matches!(w.view.mode, Mode::Docked { .. } | Mode::Dead { .. });
+    let gap = |p: glam::Vec3, r: f32| p.distance(eye) - r;
+    let ships = w.ships.values().filter(|s| s.system == here && !(docked && s.is_player())).map(|s| gap(s.body.pos, s.stats().radius * 1.6));
+    let stations = w.stations.values().filter(|s| s.system == here).map(|s| gap(s.pos, STATION_RADIUS * 1.8));
+    let gates = w.gates.values().filter(|g| g.system == here).map(|g| gap(g.pos, 140.0));
+    let rocks = w.asteroids.values().filter(|a| a.system == here).map(|a| gap(a.pos, a.radius * 1.5));
+    let misc = w.facilities.values().filter(|f| f.system == here).map(|f| gap(f.pos, 60.0)).chain(w.creatures.values().filter(|c| c.system == here).map(|c| gap(c.body.pos, 60.0)));
+    let worlds = sys.planets.iter().map(|p| gap(p.pos(w.time), p.radius * 1.1)).chain(std::iter::once(gap(glam::Vec3::ZERO, sys.star.radius * 1.1)));
+    let sites = w.sites.values().filter(|s| s.system == here).map(|s| gap(s.pos, 3_000.0));
+    let clear = ships.chain(stations).chain(gates).chain(rocks).chain(misc).chain(worlds).chain(sites).fold(f32::MAX, f32::min);
+    (clear * 0.5).clamp(NEAR, 80.0)
 }
 
 /// Right-handed perspective with OpenGL's [-1, 1] clip depth.
@@ -33,10 +59,11 @@ pub fn perspective_gl(fov_y: f32, aspect: f32, n: f32, f: f32) -> Mat4 {
     Mat4::from_cols_array(&[t / aspect, 0.0, 0.0, 0.0, 0.0, t, 0.0, 0.0, 0.0, 0.0, (f + n) / (n - f), -1.0, 0.0, 0.0, 2.0 * f * n / (n - f), 0.0])
 }
 
-/// The map's orbit camera, with near and far planes scaled to its distance.
+/// The map's orbit camera, with the near plane scaled to its distance and
+/// the far plane out past any system.
 pub fn map_camera(c: &MapCam, aspect: f32) -> CamMats {
     let view = Mat4::from_quat(c.rot().inverse());
-    let proj = perspective_gl(FOV_Y * 0.8, aspect, c.dist * 0.01, c.dist * 40.0);
+    let proj = perspective_gl(FOV_Y * 0.8, aspect, c.dist * 0.01, c.dist * 40.0 + 2.0e6);
     CamMats { eye: c.eye(), view, proj, view_proj: proj * view }
 }
 

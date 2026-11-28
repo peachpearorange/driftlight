@@ -5,6 +5,7 @@ pub mod camera;
 pub mod input;
 pub mod map;
 pub mod msg;
+pub mod radial;
 pub mod update;
 pub mod view;
 pub mod widgets;
@@ -16,8 +17,33 @@ use crate::sim::world::World;
 //   why: every screen and every player action is a pure function, testable without a window.
 /// One frame of gameplay: messages, piloting, then `n` fixed sim steps.
 pub fn frame(w: World, input: &input::Input, msgs: Vec<msg::Msg>, steps: usize, dt: f32) -> World {
-    let w = w.fold_in(msgs, update::update).pipe(|w| input::pilot(w, input)).pipe(|w| map::animate(w, dt * steps.max(1) as f32));
+    let real = dt * steps.max(1) as f32;
+    let w = w.fold_in(msgs, update::update).pipe(|w| input::pilot(w, input)).pipe(|w| map::animate(w, real)).pipe(|w| upkeep(w, real));
     // The targeting computer slows time to a crawl.
     let dt = if w.view.tacs.is_some() { dt * crate::sim::world::TACS_TIME } else { dt };
     (0..steps).fold(w, |w, _| crate::sim::step::step(w, dt))
+}
+
+/// Interface housekeeping each frame: radial menus unfold (and close when
+/// you leave the screen they were on), direct control ends off the flight
+/// screen, and the autopilot docks when it has brought you to a station
+/// you asked to dock at.
+fn upkeep(w: World, real_dt: f32) -> World {
+    use crate::sim::world::{Mode, Radial, Target, View};
+    let flying = w.view.mode == Mode::Flight;
+    let w = match w.view.radial {
+        Some(r) if matches!(w.view.mode, Mode::Flight | Mode::Map) => w.with_view(|v| View { radial: Some(Radial { age: r.age + real_dt, ..r }), ..v }),
+        Some(_) => w.with_view(|v| View { radial: None, ..v }),
+        None => w,
+    };
+    let w = if !flying && w.view.mouse_steer { update::update(w, msg::Msg::Direct(false)) } else { w };
+    if !w.view.dock_on_arrival || !flying || w.view.autopilot {
+        return if w.view.dock_on_arrival && !w.view.autopilot { w.with_view(|v| View { dock_on_arrival: false, ..v }) } else { w };
+    }
+    let here = update::nearest_station(&w).map(|s| s.id);
+    let w = w.with_view(|v| View { dock_on_arrival: false, ..v });
+    match w.view.target {
+        Some(Target::Station(id)) if here == Some(id) => update::update(w, msg::Msg::Dock),
+        _ => w,
+    }
 }

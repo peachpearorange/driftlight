@@ -341,8 +341,8 @@ pub fn new_world(seed: u64) -> World {
             help: true,
             cruise: false,
             shields: true,
-            // DECISION starts-in-pilot-mode [default]: You start in pilot mode (the mouse flies the ship); N or the HUD button switches to command mode.
-            mouse_steer: true,
+            // Direct control lasts only while the right button is held.
+            mouse_steer: false,
             zoom: 1.0,
             showroom: None,
             scanning: false,
@@ -351,6 +351,10 @@ pub fn new_world(seed: u64) -> World {
             heading: None,
             engage: false,
             ui_scale: 0,
+            halt: false,
+            keep: None,
+            dock_on_arrival: false,
+            radial: None,
         },
         timers: Timers::default(),
     };
