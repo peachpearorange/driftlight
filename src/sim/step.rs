@@ -269,6 +269,12 @@ fn camera(w: World, dt: f32) -> World {
             let offset = Vec3::new(0.0, r * 0.75 + 1.0, r * 3.0 + 6.0) * w.view.zoom;
             Camera { pos: s.body.pos + rot * offset, rot, ..cam }
         }
+        // Taking direct control: the camera holds its aim while the ship
+        // swings round to it.
+        _ if w.view.catchup => {
+            let offset = Vec3::new(0.0, r * 0.75 + 1.0, r * 3.0 + 6.0) * w.view.zoom;
+            Camera { pos: s.body.pos + cam.rot * offset, ..cam }
+        }
         _ => {
             let orbit = Quat::from_rotation_y(cam.orbit.x) * Quat::from_rotation_x(cam.orbit.y);
             let rot = cam.rot.slerp(s.body.rot * orbit, damp(11.0, dt)).normalize();
@@ -276,5 +282,16 @@ fn camera(w: World, dt: f32) -> World {
             Camera { pos: s.body.pos + rot * offset, rot, ..cam }
         }
     };
+    // Just back from the map: blend from its view into the chase camera.
+    if let (Some((from, k)), Mode::Flight) = (w.view.map.closing, w.view.mode) {
+        let k = k + dt / 0.9;
+        let to = crate::sim::world::MapCam::seeing(&new, new.pos.distance(s.body.pos).max(1.0), from.yaw);
+        let e = k.min(1.0);
+        let e = e * e * (3.0 - 2.0 * e);
+        let c = from.lerp(to, e);
+        let cam = if k >= 1.0 { new } else { Camera { pos: c.eye(), rot: c.rot(), ..new } };
+        let closing = (k < 1.0).then_some((from, k));
+        return w.with_view(|v| View { cam, map: crate::sim::world::MapView { closing, ..v.map }, ..v });
+    }
     w.with_view(|v| View { cam: new, ..v })
 }

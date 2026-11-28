@@ -31,27 +31,36 @@ pub(crate) fn fmt_dist(d: f32) -> String {
     if d >= 10_000.0 { format!("{:.0}km", d / 1000.0) } else if d >= 1000.0 { format!("{:.1}km", d / 1000.0) } else { format!("{:.0}m", d) }
 }
 
-/// Squares along the ship's path ahead, curving with its turn.
+/// Squares along the ship's path ahead, curving with its turn: real
+/// squares in space, square to the path, so they shrink with distance just
+/// as the ship does.
 fn path_markers(me: &Ship, cam: &CamMats, sc: &Screen) -> Vec<Widget> {
-    let s = sc.s;
-    let r = me.stats().radius.max(4.0);
     let speed = me.body.vel.length();
-    let mut dir = if speed > 2.0 { me.body.vel / speed } else { me.body.forward() };
-    // World turn rate, bending the lane (none at a crawl).
+    if speed < 2.0 {
+        return vec![];
+    }
+    let r = me.stats().radius.max(4.0);
+    let half = r * 0.18;
+    const N: usize = 6;
+    // Two and a half seconds of flight, in even steps.
+    let step = speed * 2.5 / N as f32;
+    let mut dir = me.body.vel / speed;
     let omega = me.body.rot * me.body.spin;
-    let mut at = me.body.pos;
+    let up0 = me.body.rot * glam::Vec3::Y;
+    let mut at = me.body.pos + dir * r * 1.2;
     let mut out = vec![];
-    for k in 0..7 {
-        let step = r * 4.0 * 1.55f32.powi(k);
-        if speed > 5.0 {
-            dir = (glam::Quat::from_scaled_axis(omega * (step / speed).min(1.5)) * dir).normalize();
-        }
+    for k in 0..N {
+        let turn = glam::Quat::from_scaled_axis(omega * (step / speed).min(1.5));
+        dir = (turn * dir).normalize();
         at += dir * step;
-        let Some(p) = cam.project(at, sc.size()) else { continue };
-        let depth = cam.depth(at);
-        let half = (cam.pixels_per_unit(depth, sc.h) * r * 0.35).clamp(1.5 * s, 9.0 * s);
-        let a = 0.85 * (1.0 - k as f32 / 8.0);
-        out.push(Widget::Frame { r: Rect::new(p.x - half, p.y - half, half * 2.0, half * 2.0), c: GOOD.with_w(a) });
+        let side = dir.cross(up0).normalize_or(glam::Vec3::X) * half;
+        let up = side.cross(dir).normalize_or(glam::Vec3::Y) * half;
+        let corners = [at - side - up, at + side - up, at + side + up, at - side + up];
+        let Some(px) = corners.iter().map(|&c| cam.project(c, sc.size())).collect::<Option<Vec<Vec2>>>() else { continue };
+        let a = 0.75 * (1.0 - k as f32 / (N as f32 + 1.0));
+        for i in 0..4 {
+            out.push(line(px[i], px[(i + 1) % 4], GOOD.with_w(a), sc.s));
+        }
     }
     out
 }
@@ -136,8 +145,8 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
     v.push(line(c + Vec2::new(k, 0.0), c + Vec2::new(k * 0.4, 0.0), ACCENT, s));
     v.push(line(c - Vec2::new(0.0, k), c - Vec2::new(0.0, k * 0.4), ACCENT, s));
     v.push(line(c + Vec2::new(0.0, k), c + Vec2::new(0.0, k * 0.4), ACCENT, s));
-    // DECISION path-markers [deliberate]: A lane of small squares runs out ahead of the ship along the way it's moving (its nose, when it's at rest), spaced wider and wider and curving with its turn, so you see both where it's going and how it's swinging. They're sized in the world, so they shrink into the distance.
-    //   why: the player asked for several squares showing the direction of travel instead of one nose marker.
+    // DECISION path-markers [deliberate]: A lane of six small squares runs out ahead of the moving ship along its path, curving with its turn and spanning the next 2.5 s of flight (so it lengthens with speed). They're real squares in space, a fifth of the ship's size and square to the path, so they shrink into the distance like everything else; nothing shows at rest.
+    //   why: the player asked for several same-size squares, scaled to the ship and oriented in space, showing the direction of travel, reaching further the faster it goes.
     v.extend(path_markers(me, cam, sc));
     let command = !w.view.mouse_steer;
     if !command {
@@ -150,30 +159,22 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
         // The steering dead zone.
         v.extend(ring_2d(c, sc.h * 0.32 * 0.06, Vec4::new(0.45, 0.9, 1.0, 0.18), s));
     }
-    if let (Some(dir), true) = (w.view.heading, w.view.autopilot) {
-        if let Some(p) = cam.project(me.body.pos + dir * 5_000.0, sc.size()) {
-            let k = 5.0 * s;
-            for (a, b) in [(Vec2::new(0.0, -k), Vec2::new(k, 0.0)), (Vec2::new(k, 0.0), Vec2::new(0.0, k)), (Vec2::new(0.0, k), Vec2::new(-k, 0.0)), (Vec2::new(-k, 0.0), Vec2::new(0.0, -k))] {
-                v.push(line(p + a, p + b, AP_C, s));
-            }
-            v.push(text(p.x + k + 2.0 * s, p.y - 3.0 * s, "HEADING", AP_C));
-        }
-    }
 
-    // DECISION contact-markers [inferred]: The HUD brackets up to 60 contacts: stations, gates and sites at any range, everything else within 6 km. Labels show only for the selected target, anything within 1.5 km and landmarks. An arrow at the screen edge points to an off-screen target, and legendaries get a gold star.
+    // DECISION contact-markers [inferred]: The HUD brackets up to 60 contacts: stations, gates, sites, planets and asteroid fields at any range, single asteroids within 2.5 km (so you can click one to mine it), everything else within 6 km. Labels show only for the selected target, the hovered one, anything but rocks within 1.5 km, and landmarks. An arrow at the screen edge points to an off-screen target, and legendaries get a gold star.
     //   why: keeps the screen readable in a busy system.
     // Markers on contacts.
     let all = contacts(w);
+    let rocks: Vec<(Target, f32)> = w.asteroids.values().filter(|a| a.system == me.system).map(|a| (Target::Asteroid(a.id), a.pos.distance(me.body.pos))).filter(|r| r.1 < 15_000.0).collect();
     // DECISION model-picking [deliberate]: In command mode the models themselves are click targets, not just their markers: a press anywhere on a ship, station, gate, rock, planet or creature (a disc of about its size on screen) opens its menu. Markers win over models, and nearer models over farther ones.
     //   why: the player kept missing the small marker squares while plainly clicking on the ship.
-    let rocks: Vec<(Target, f32)> = w.asteroids.values().filter(|a| a.system == me.system).map(|a| (Target::Asteroid(a.id), a.pos.distance(me.body.pos))).filter(|r| r.1 < 15_000.0).collect();
     let picks = if command { model_picks(w, me, cam, sc, &[all.as_slice(), rocks.as_slice()].concat()) } else { vec![] };
     let under = picks.iter().rev().find(|(at, r, _)| sc.mouse.distance(*at) < *r).map(|p| p.2);
     v.extend(picks.iter().map(|&(at, r, t)| Widget::HotRound { at, r, msg: Msg::Approach(t) }));
     let mut hot: Vec<(Rect, f32, Target)> = vec![];
-    for &(t, d) in all.iter().take(60) {
+    for &(t, d) in all.iter().take(60).chain(rocks.iter()) {
         let far = match t {
             Target::Station(_) | Target::Gate(_) | Target::Site(_) | Target::Planet(..) | Target::Field(_) => false,
+            Target::Asteroid(_) => d > 2_500.0,
             _ => d > 6_000.0,
         };
         let selected = w.view.target == Some(t);
@@ -195,7 +196,7 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
                         v.push(text(p.x - 3.0 * s, p.y - size - 10.0 * s, "*", GOLD));
                     }
                 }
-                if selected || hover || d < 1_500.0 || matches!(t, Target::Station(_) | Target::Gate(_) | Target::Site(_) | Target::Planet(..) | Target::Field(_)) {
+                if selected || hover || (d < 1_500.0 && !matches!(t, Target::Asteroid(_))) || matches!(t, Target::Station(_) | Target::Gate(_) | Target::Site(_) | Target::Planet(..) | Target::Field(_)) {
                     let label = format!("{} {}", short_name(w, t), fmt_dist(d));
                     v.push(text(p.x + size + 2.0 * s, p.y - 3.0 * s, label, if selected { col } else { col * Vec4::new(1.0, 1.0, 1.0, 0.7) }));
                 }
@@ -379,7 +380,7 @@ fn action_bar(w: &World, sc: &Screen) -> Vec<Widget> {
         v.push(button(Rect::new(x, y + sw * 0.5 - 1.0 * s - (l + s) * 0.5, bw, l + s), label, msg, on));
         x += bw + gap;
     }
-    let hint = if command { "CLICK: TARGET   DOUBLE-CLICK: FLY THERE   PRESS: COMMANDS   DRAG: LOOK   HOLD RMB: FLY THE SHIP" } else { "DIRECT CONTROL: THE CURSOR STEERS AND AIMS. LMB FIRE, SPACE MINE" };
+    let hint = if command { "CLICK: TARGET   DOUBLE-CLICK: FLY THERE   PRESS: COMMANDS   DRAG: LOOK   HOLD RMB: FLY THE SHIP   H: HELP" } else { "DIRECT CONTROL: THE CURSOR STEERS AND AIMS. LMB FIRE, SPACE MINE" };
     let tw = sc.text_w(hint, 1.0);
     v.push(text((sc.w - tw) * 0.5, y - l - 4.0 * s, hint, Vec4::new(0.5, 0.6, 0.65, 0.6)));
     v

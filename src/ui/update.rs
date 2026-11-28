@@ -224,7 +224,7 @@ fn direct(w: World, on: bool) -> World {
         return w;
     }
     let f = w.view.cam.rot * Vec3::NEG_Z;
-    let w = w.with_view(|v| View { mouse_steer: on, cam: Camera { orbit: glam::Vec2::ZERO, look: f, ..v.cam }, ..v });
+    let w = w.with_view(|v| View { mouse_steer: on, catchup: on, cam: Camera { orbit: glam::Vec2::ZERO, look: f, ..v.cam }, ..v });
     if on {
         w.with_view(|v| View { autopilot: false, heading: None, engage: false, keep: None, halt: false, route: vec![], ..v })
     } else {
@@ -261,7 +261,6 @@ pub fn update(w: World, msg: Msg) -> World {
         Msg::Jump => w,
         Msg::ToggleMap => match w.view.mode {
             Mode::Flight => super::map::open(w),
-            Mode::Map if w.view.map.closing => super::map::open(w),
             Mode::Map => super::map::close(w),
             _ => w,
         },

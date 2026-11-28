@@ -1163,6 +1163,19 @@ impl MapCam {
     pub fn rot(&self) -> Quat {
         Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(-self.pitch) * Quat::from_rotation_z(self.roll)
     }
+    /// The map camera seeing exactly what the flight camera `c` sees,
+    /// orbiting the point `dist` ahead of it (yaw kept within a half turn
+    /// of `near_yaw`, so easing between them never spins the long way).
+    pub fn seeing(c: &Camera, dist: f32, near_yaw: f32) -> MapCam {
+        let wrap = |a: f32| (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        let f = c.rot * Vec3::NEG_Z;
+        let d = -f;
+        let pitch = d.y.clamp(-1.0, 1.0).asin();
+        let yaw = near_yaw + wrap(d.x.atan2(d.z) - near_yaw);
+        let base = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-pitch);
+        let x = (base.inverse() * c.rot) * Vec3::X;
+        MapCam { yaw, pitch, dist, focus: c.pos + f * dist, roll: x.y.atan2(x.x) }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1176,14 +1189,15 @@ pub struct MapView {
     pub sel: Option<MapSel>,
     /// The camera stays centred on the selection as it moves.
     pub follow: bool,
-    /// Easing back down to the flight camera; flight resumes on arrival.
-    pub closing: bool,
+    /// Just closed: the flight camera is blending in from this map view
+    /// (where it was, and how far through the blend, 0 to 1).
+    pub closing: Option<(MapCam, f32)>,
 }
 
 impl MapView {
     pub fn new(sys: SysId) -> MapView {
         let cam = MapCam { yaw: 0.4, pitch: 0.65, dist: 110_000.0, focus: Vec3::ZERO, roll: 0.0 };
-        MapView { scope: MapScope::System, sys, cam, shown: cam, sel: None, follow: false, closing: false }
+        MapView { scope: MapScope::System, sys, cam, shown: cam, sel: None, follow: false, closing: None }
     }
 }
 
@@ -1238,6 +1252,9 @@ pub struct View {
     pub notes: Vec<Note>,
     pub help: bool,
     pub mouse_steer: bool,
+    /// Direct control just began: the ship is turning to where the camera
+    /// looks, and the camera holds still until it gets there.
+    pub catchup: bool,
     pub zoom: f32,
     /// Model viewer: index into `content::gallery`.
     pub showroom: Option<usize>,

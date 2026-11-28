@@ -67,26 +67,10 @@ fn zoom_range(w: &World, mv: &MapView) -> (f32, f32) {
     }
 }
 
-// DECISION map-zooms-out [deliberate]: The map is another camera on the same scene, not a separate screen: pressing M starts it exactly where the flight camera is and eases it out to about 12 km, looking down on the spot your ship was at (which stays the map's focus; the ship flies on). Closing it eases back in to the chase camera before flight resumes. Both cameras share one field of view.
+// DECISION map-zooms-out [deliberate]: The map is another camera on the same scene, not a separate screen: pressing M starts it exactly where the flight camera is and eases it out to about 12 km, looking down on the spot your ship was at (which stays the map's focus; the ship flies on). Closing it resumes flight at once (the map's overlays go with it) while the camera blends back in to the chase camera over 0.9 s. Both cameras share one field of view.
 //   why: the player asked for the map to feel like a viewing mode of the game, zooming out from the ship, rather than a cut to another screen.
 /// How far out the map starts when opened from flight.
 const OPEN_DIST: f32 = 12_000.0;
-
-fn wrap_pi(a: f32) -> f32 {
-    (a + PI).rem_euclid(TAU) - PI
-}
-
-/// A map camera seeing exactly what the flight camera `c` sees, orbiting
-/// the point `dist` ahead of it (yaw kept within a half turn of `near_yaw`).
-fn from_flight(c: &Camera, dist: f32, near_yaw: f32) -> MapCam {
-    let f = c.rot * Vec3::NEG_Z;
-    let d = -f;
-    let pitch = d.y.clamp(-1.0, 1.0).asin();
-    let yaw = near_yaw + wrap_pi(d.x.atan2(d.z) - near_yaw);
-    let base = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-pitch);
-    let x = (base.inverse() * c.rot) * Vec3::X;
-    MapCam { yaw, pitch, dist, focus: c.pos + f * dist, roll: x.y.atan2(x.x) }
-}
 
 /// Open the map on the system you're in: the camera pulls back from your
 /// ship to look down on where it is.
@@ -95,31 +79,28 @@ pub fn open(w: World) -> World {
     let sel = w.view.target.map(MapSel::Object);
     let Some(me) = w.player_ship().cloned() else {
         let cam = system_cam(w.sys(here), w.view.map.cam.yaw);
-        let map = MapView { scope: MapScope::System, sys: here, cam, shown: swoop(cam), sel, follow: false, closing: false };
+        let map = MapView { scope: MapScope::System, sys: here, cam, shown: swoop(cam), sel, follow: false, closing: None };
         return w.with_view(|v| View { mode: Mode::Map, map, ..v });
     };
-    // Changed your mind halfway back down: head out again from here.
-    let shown = if w.view.mode == Mode::Map && w.view.map.closing { w.view.map.shown } else { from_flight(&w.view.cam, w.view.cam.pos.distance(me.body.pos).max(1.0), w.view.map.cam.yaw) };
+    // From wherever the flight camera is (even halfway back from the map).
+    let shown = MapCam::seeing(&w.view.cam, w.view.cam.pos.distance(me.body.pos).max(1.0), w.view.map.cam.yaw);
     let cam = MapCam { focus: me.body.pos, dist: OPEN_DIST, pitch: shown.pitch.max(0.5), roll: 0.0, ..shown };
-    let map = MapView { scope: MapScope::System, sys: here, cam, shown, sel, follow: false, closing: false };
+    let map = MapView { scope: MapScope::System, sys: here, cam, shown, sel, follow: false, closing: None };
     w.with_view(|v| View { mode: Mode::Map, map, ..v })
 }
 
-/// Leave the map: ease back down to the flight camera when it's in view
-/// (your own system), else cut straight back.
+/// Leave the map: flight resumes at once, its camera blending in from
+/// the map's view when that's your own system (else it cuts straight back).
 pub fn close(w: World) -> World {
     let mv = w.view.map;
-    if mv.scope == MapScope::System && mv.sys == w.here() && w.player_ship().is_some() {
-        w.with_view(|v| View { map: MapView { closing: true, follow: false, ..mv }, ..v })
-    } else {
-        w.with_view(|v| View { mode: Mode::Flight, map: MapView { closing: false, ..mv }, ..v })
-    }
+    let blend = (mv.scope == MapScope::System && mv.sys == w.here() && w.player_ship().is_some()).then_some((mv.shown, 0.0));
+    w.with_view(|v| View { mode: Mode::Flight, map: MapView { closing: blend, follow: false, ..mv }, ..v })
 }
 
 fn show_system(w: &World, mv: MapView, sys: SysId) -> MapView {
     let cam = system_cam(w.sys(sys), mv.cam.yaw);
     let sel = if sys == w.here() { w.view.target.map(MapSel::Object) } else { Some(MapSel::Star(sys)) };
-    MapView { scope: MapScope::System, sys, cam, shown: swoop(cam), sel, follow: false, closing: false }
+    MapView { scope: MapScope::System, sys, cam, shown: swoop(cam), sel, follow: false, closing: None }
 }
 
 /// Where a selection sits in the current map's space.
@@ -179,19 +160,40 @@ pub fn update(w: World, msg: Msg) -> World {
         Msg::MapOrbit(d) => MapView { cam: MapCam { yaw: c.yaw - d.x * 0.006, pitch: (c.pitch + d.y * 0.005).clamp(-1.3, 1.53), ..c }, ..mv },
         Msg::MapPan(d) => {
             let flat = Quat::from_rotation_y(c.yaw);
-            let k = c.dist * 0.0013;
+            let k = c.dist * 0.00156;
             let focus = c.focus + (flat * Vec3::NEG_X * d.x + flat * Vec3::NEG_Z * d.y) * k;
             MapView { cam: MapCam { focus, ..c }, follow: false, ..mv }
         }
         // DECISION map-lift [deliberate]: The map's focus can be raised or lowered off the system plane (shift-drag or middle-drag up and down, or Space and X), at a rate that scales with the zoom like panning does. A stalk with its height in kilometres ties the focus to the plane.
         //   why: the player asked to move the focus off the plane nicely; panning only slides it across the plane.
         Msg::MapLift(d) => {
-            let k = c.dist * 0.0013;
+            let k = c.dist * 0.00156;
             MapView { cam: MapCam { focus: c.focus + Vec3::Y * d * k, ..c }, follow: false, ..mv }
         }
+        // DECISION map-zoom-merge [deliberate]: The system and galaxy maps are one zoom: zooming out past a whole system rises into the galaxy (centred on that system), and zooming in on the galaxy past its closest view drops into the system nearest the middle of the screen (the selected one, if any). The scope buttons and Tab still jump straight there.
+        //   why: the player asked for the system and galaxy views to merge by zoom level alone.
         Msg::MapZoom(n) => {
             let (lo, hi) = zoom_range(&w, &mv);
-            MapView { cam: MapCam { dist: (c.dist * 0.85f32.powf(n)).clamp(lo, hi), ..c }, ..mv }
+            let want = c.dist * 0.85f32.powf(n);
+            match mv.scope {
+                MapScope::System if want > hi * 1.001 && c.dist >= hi * 0.999 => {
+                    let cam = MapCam { dist: 22.0, ..galaxy_cam(&w, c.yaw) };
+                    let cam = MapCam { focus: w.sys(mv.sys).map3(), pitch: c.pitch, ..cam };
+                    MapView { scope: MapScope::Galaxy, cam, shown: MapCam { dist: 9.0, ..cam }, sel: Some(MapSel::System(mv.sys)), follow: false, ..mv }
+                }
+                MapScope::Galaxy if want < lo * 0.999 && c.dist <= lo * 1.001 => {
+                    let sys = match mv.sel {
+                        Some(MapSel::System(s)) if w.sys(s).map3().distance(c.focus) < 25.0 => s,
+                        _ => w.galaxy.systems.iter().min_by(|a, b| a.map3().distance(c.focus).total_cmp(&b.map3().distance(c.focus))).map_or(mv.sys, |s| s.id),
+                    };
+                    let mut m = show_system(&w, mv, sys);
+                    let ext = w.sys(sys).extent();
+                    m.cam = MapCam { dist: ext * 6.0, yaw: c.yaw, pitch: c.pitch.min(1.2), ..m.cam };
+                    m.shown = MapCam { dist: ext * 12.0, ..m.cam };
+                    m
+                }
+                _ => MapView { cam: MapCam { dist: want.clamp(lo, hi), ..c }, ..mv },
+            }
         }
         _ => mv,
     };
@@ -204,14 +206,6 @@ pub fn animate(w: World, dt: f32) -> World {
         return w;
     }
     let mv = w.view.map;
-    if mv.closing {
-        let Some(me) = w.player_ship() else { return w.with_view(|v| View { mode: Mode::Flight, ..v }) };
-        let to = from_flight(&w.view.cam, w.view.cam.pos.distance(me.body.pos).max(1.0), mv.shown.yaw);
-        let shown = mv.shown.lerp(to, damp(7.0, dt));
-        let there = shown.dist < to.dist * 1.08 && shown.focus.distance(to.focus) < to.dist * 0.25 && (shown.yaw - to.yaw).abs() + (shown.pitch - to.pitch).abs() < 0.06;
-        let mode = if there { Mode::Flight } else { Mode::Map };
-        return w.with_view(|v| View { mode, map: MapView { cam: to, shown, closing: !there, ..mv }, ..v });
-    }
     // Keep a followed selection (a ship, a planet on its orbit) centred.
     let cam = match (mv.follow, mv.sel.and_then(|s| sel_pos(&w, &mv, s))) {
         (true, Some(p)) => MapCam { focus: p, ..mv.cam },
@@ -311,7 +305,8 @@ fn nice(x: f32) -> f32 {
 }
 
 fn fmt_km(d: f32) -> String {
-    if d >= 1000.0 { format!("{:.0}KM", d / 1000.0) } else { format!("{:.0}M", d) }
+    let km = d / 1000.0;
+    if d >= 1000.0 && (km - km.round()).abs() > 0.01 && km < 100.0 { format!("{:.1}KM", km) } else if d >= 1000.0 { format!("{:.0}KM", km) } else { format!("{:.0}M", d) }
 }
 
 // ---- the screen ----------------------------------------------------------------------
@@ -356,7 +351,7 @@ pub fn view(w: &World, sc: &Screen) -> Vec<Widget> {
     v
 }
 
-// DECISION map-focus-marker [deliberate]: The system map always marks its focus point: a reticle, range rings at round distances in the focus's own horizontal plane (labelled, and sized to the zoom), a stalk down to the system plane with the height, and a scale bar in the corner.
+// DECISION map-focus-marker [deliberate]: The system map always marks its focus point: a reticle, range rings at round distances in the focus's own horizontal plane (labelled, each set fading in and out smoothly as the zoom changes, never popping at a threshold), and a stalk down to the system plane with the height.
 //   why: the player asked for scale and distance indicators at the focused point, so the view always centres on something visible and distances read at a glance.
 fn focus_marker(pen: &mut Pen, mv: &MapView) {
     let s = pen.sc.s;
@@ -366,18 +361,44 @@ fn focus_marker(pen: &mut Pen, mv: &MapView) {
         return;
     }
     let c = Vec4::new(0.55, 0.95, 1.0, 1.0);
-    // Rings every round step, about a ninth of the screen height apart.
-    let step = nice(pen.sc.h * 0.11 / ppu);
+    // Rings at round steps (1, 2, 5 x 10^n), each family fading in and out
+    // smoothly with its spacing on screen, so zooming never pops them.
     let right = mv.shown.rot() * Vec3::X;
     let along = Vec3::new(right.x, 0.0, right.z).normalize_or(Vec3::X);
-    for k in 1..=4 {
-        let r = step * k as f32;
-        let a = 0.42 - 0.08 * k as f32;
-        pen.circle(f, r, Quat::IDENTITY, fade(c, a), s * if k == 1 { 1.0 } else { 0.8 }, 72);
-        if let Some(p) = pen.at(f + along * r) {
-            pen.label(p + Vec2::new(2.0 * s, -9.0 * s), fmt_km(r), fade(c, a + 0.25));
+    let smooth = |a: f32, b: f32, x: f32| {
+        let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let raw = pen.sc.h * 0.11 / ppu;
+    let base = 10f32.powf(raw.log10().floor() - 1.0);
+    let mut rings: Vec<(f32, f32)> = vec![];
+    for d in 0..4 {
+        for m in [1.0, 2.0, 5.0] {
+            let step = base * 10f32.powi(d) * m;
+            let gap = step * ppu / s;
+            let wgt = smooth(22.0, 55.0, gap) * (1.0 - smooth(130.0, 260.0, gap));
+            if wgt <= 0.01 {
+                continue;
+            }
+            for k in 1..=4 {
+                let r = step * k as f32;
+                let a = (0.42 - 0.08 * k as f32) * wgt;
+                match rings.iter_mut().find(|x| (x.0 - r).abs() < r * 1e-3) {
+                    Some(x) => x.1 = x.1.max(a),
+                    None => rings.push((r, a)),
+                }
+            }
         }
     }
+    for &(r, a) in &rings {
+        pen.circle(f, r, Quat::IDENTITY, fade(c, a), s * 0.9, 72);
+        if a > 0.06 {
+            if let Some(p) = pen.at(f + along * r) {
+                pen.label(p + Vec2::new(2.0 * s, -9.0 * s), fmt_km(r), fade(c, (a * 2.2).min(0.75)));
+            }
+        }
+    }
+    let step = nice(raw);
     // Cross hairs through the focus, in its plane.
     let arm = step * 0.35;
     pen.seg(f - Vec3::X * arm, f + Vec3::X * arm, fade(c, 0.7), s);
@@ -394,14 +415,6 @@ fn focus_marker(pen: &mut Pen, mv: &MapView) {
             pen.label(p + Vec2::new(3.0 * s, -4.0 * s), format!("{}{}", if f.y > 0.0 { "+" } else { "-" }, fmt_km(f.y.abs())), fade(c, 0.85));
         }
     }
-    // A scale bar, bottom left.
-    let d = nice(pen.sc.h * 0.18 / ppu);
-    let len = d * ppu;
-    let (x, y) = (12.0 * s, pen.sc.h - pen.sc.line() * 2.0 - 10.0 * s);
-    pen.out.push(line(Vec2::new(x, y), Vec2::new(x + len, y), fade(c, 0.8), s));
-    pen.out.push(line(Vec2::new(x, y - 3.0 * s), Vec2::new(x, y + 3.0 * s), fade(c, 0.8), s));
-    pen.out.push(line(Vec2::new(x + len, y - 3.0 * s), Vec2::new(x + len, y + 3.0 * s), fade(c, 0.8), s));
-    pen.label(Vec2::new(x, y - 12.0 * s), format!("{} AT FOCUS", fmt_km(d)), fade(c, 0.8));
 }
 
 /// Title, scope tabs and the control hints.
@@ -431,9 +444,6 @@ fn chrome(w: &World, sc: &Screen) -> Vec<Widget> {
     v.push(button(Rect::new(r.x + 4.0 * s, by, bw, l), "SYSTEM", Msg::MapScope(MapScope::System), mv.scope != MapScope::System));
     v.push(button(Rect::new(r.x + 8.0 * s + bw, by, bw, l), "GALAXY", Msg::MapScope(MapScope::Galaxy), mv.scope != MapScope::Galaxy));
     v.push(button(Rect::new(r.x + 12.0 * s + 2.0 * bw, by, 50.0 * s, l), "CLOSE", Msg::ToggleMap, true));
-    let hint = "DRAG ORBIT  RMB/WASD PAN  SHIFT-DRAG/SPACE/X UP-DOWN  WHEEL ZOOM  CLICK SELECT  PRESS COMMANDS  F FOCUS  C HOME  M CLOSE";
-    let tw = sc.text_w(hint, 1.0);
-    v.push(text((sc.w - tw) * 0.5, sc.h - l - 2.0 * s, hint, fade(DIM, 0.8)));
     if mv.scope == MapScope::Galaxy {
         // Faction legend.
         let n = w.galaxy.factions.len() as f32;
@@ -606,6 +616,7 @@ fn system(w: &World, pen: &mut Pen, sid: SysId) -> Vec<Pick> {
                 }
                 pen.out.extend(ring(p, 5.5 * s, ACCENT, s));
                 pen.label(p + Vec2::new(7.0 * s, 4.0 * s), "YOU", ACCENT);
+                picks.push(Pick { pos: p, depth: pen.cam.depth(me.body.pos), r: 8.0 * s, sel: MapSel::Object(Target::Ship(me.id)) });
             }
         }
     }
@@ -901,7 +912,6 @@ fn help(sc: &Screen) -> Vec<Widget> {
         "SHIFT DRAG  RAISE / LOWER THE FOCUS",
         "MMB DRAG    (OR SPACE / X)",
         "WHEEL       ZOOM",
-        "Q/E  R/V    TURN / TILT",
         "CLICK       SELECT",
         "PRESS       RADIAL MENU OF COMMANDS",
         "DBL-CLICK   CENTRE ON IT",

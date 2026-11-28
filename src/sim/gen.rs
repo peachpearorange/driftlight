@@ -360,7 +360,8 @@ pub fn new_world(seed: u64) -> World {
             autopilot: false,
             route: vec![],
             notes: Vec::new(),
-            help: true,
+            help: false,
+            catchup: false,
             // Direct control lasts only while the right button is held.
             mouse_steer: false,
             zoom: 1.0,

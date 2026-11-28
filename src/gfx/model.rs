@@ -59,6 +59,26 @@ pub struct Mesh {
     pub tris: Vec<[u32; 3]>,
     /// Per vertex: 1 open, lower in hollows.
     pub ao: Vec<f32>,
+    /// Shade as procedural rock instead of the material's texture.
+    pub rock: Option<RockLook>,
+}
+
+// DECISION procedural-rock [deliberate]: Asteroids aren't textured at all: the shader works their surface out from 3D noise at each point of the model (grain, pits, bumps and ore veins), with as many octaves as the pixel can show, so there are no seams, no stretched texels and more detail the closer you get.
+//   why: the player found the textured rocks awful up close: the texture tore along projection seams and its texels showed as blocks.
+/// Colours and finish of a procedurally shaded rock.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RockLook {
+    /// Rock and vein albedo (sRGB).
+    pub base: Vec3,
+    pub vein: Vec3,
+    /// How much of the surface is vein, 0 to 1.
+    pub veins: f32,
+    /// Vein metalness, and its glow.
+    pub metal: f32,
+    pub emit: f32,
+    /// Base roughness of the rock.
+    pub rough: f32,
+    pub seed: f32,
 }
 
 pub fn part(shape: Shape, mat: Mat) -> Part {

@@ -179,6 +179,7 @@ pub struct Renderer {
     sky: Pipeline,
     sky_bake: Pipeline,
     glow: Pipeline,
+    plume: Pipeline,
     bloom_down: Pipeline,
     bloom_up: Pipeline,
     composite: Pipeline,
@@ -192,6 +193,7 @@ pub struct Renderer {
     models: HashMap<ModelKey, Gpu>,
     quad: (BufferId, BufferId),
     glow_stream: Stream,
+    plume_stream: Stream,
     ui_stream: Stream,
     frame: Option<Frame>,
     sky_maps: Option<SkyMaps>,
@@ -330,6 +332,13 @@ impl Renderer {
             PipelineParams { depth_test: Comparison::LessOrEqual, depth_write: false, color_blend: additive, alpha_blend: Some(BlendState::new(Equation::Add, BlendFactor::Zero, BlendFactor::One)), ..Default::default() },
         );
 
+        let plume_shader = shader(c, shaders::GLOW_VS, shaders::PLUME_FS, &[], vec![UniformDesc::new("view_proj", UniformType::Mat4)]);
+        let plume = c.new_pipeline(
+            &[BufferLayout::default()],
+            &[VertexAttribute::new("in_pos", VertexFormat::Float3), VertexAttribute::new("in_uv", VertexFormat::Float2), VertexAttribute::new("in_color", VertexFormat::Float4)],
+            plume_shader,
+            PipelineParams { depth_test: Comparison::LessOrEqual, depth_write: false, color_blend: additive, alpha_blend: Some(BlendState::new(Equation::Add, BlendFactor::Zero, BlendFactor::One)), ..Default::default() },
+        );
         let down_shader = shader(c, shaders::QUAD_VS, shaders::BLOOM_DOWN_FS, &["src"], vec![f4("params")]);
         let bloom_down = c.new_pipeline(&[BufferLayout::default()], &quad_attr, down_shader, PipelineParams::default());
         let up_shader = shader(c, shaders::QUAD_VS, shaders::BLOOM_UP_FS, &["src"], vec![f4("params")]);
@@ -352,6 +361,7 @@ impl Renderer {
 
         let worlds = planets::Worlds::new(c);
         let glow_stream = stream(c, std::mem::size_of::<GlowVertex>(), 4096);
+        let plume_stream = stream(c, std::mem::size_of::<GlowVertex>(), 16384);
         let ui_stream = stream(c, std::mem::size_of::<UiVertex>(), 32768);
 
         Renderer {
@@ -361,6 +371,7 @@ impl Renderer {
             sky,
             sky_bake,
             glow,
+            plume,
             bloom_down,
             bloom_up,
             composite,
@@ -374,6 +385,7 @@ impl Renderer {
             models: HashMap::new(),
             quad: (quad_vb, quad_ib),
             glow_stream,
+            plume_stream,
             ui_stream,
             frame: None,
             sky_maps: None,
@@ -551,7 +563,11 @@ impl Renderer {
                         if core > 0.0 {
                             sprites.push(Sprite::Point { pos: p, size: size * 0.35, color: g.color * alpha * core * 0.8 });
                         }
-                        sprites.extend(plume(p, axis, g.size * it.scale, it.throttle, t * 31.0 + g.pos.x + it.phase * 7.0, g.color));
+                        let warm = g.color.lerp(Vec3::new(0.6, 0.8, 1.4), it.charge);
+                        sprites.extend(plume(p, axis, g.size * it.scale, it.throttle + it.charge * 2.5, t * 31.0 + g.pos.x + it.phase * 7.0, warm));
+                        if it.charge > 0.0 {
+                            sprites.push(Sprite::Point { pos: p, size: size * (1.0 + 3.0 * it.charge), color: Vec3::new(0.5, 0.7, 1.0) * it.charge * 0.8 });
+                        }
                         if let Some((vel, omega)) = it.trail {
                             sprites.extend(trail(p, vel, omega, g.size * it.scale * 0.8, g.color.lerp(Vec3::ONE, 0.35) * alpha.max(0.4)));
                         }
@@ -671,6 +687,8 @@ impl Renderer {
     }
 
     fn draw_glows(&mut self, cam: &CamMats, sprites: Vec<Sprite>) {
+        let (cones, sprites): (Vec<Sprite>, Vec<Sprite>) = sprites.into_iter().partition(|s| matches!(s, Sprite::Cone { .. }));
+        self.draw_plumes(cam, &cones);
         let inv = cam.view.inverse();
         let right = inv.transform_vector3(Vec3::X);
         let up = inv.transform_vector3(Vec3::Y);
@@ -694,6 +712,7 @@ impl Renderer {
                     let c = [color.x * fade, color.y * fade, color.z * fade, 1.0];
                     [(pos - u - v, [-1.0, -1.0]), (pos + u - v, [1.0, -1.0]), (pos + u + v, [1.0, 1.0]), (pos - u + v, [-1.0, 1.0])].map(|(p, uv)| GlowVertex { pos: p.to_array(), uv, color: c })
                 }
+                Sprite::Cone { .. } => unreachable!("cones are drawn as plumes"),
                 Sprite::Beam { a, b, width, color } | Sprite::Ribbon { a, b, width, color } => {
                     let dir = b - a;
                     let side = dir.cross((a + b) * 0.5).normalize_or_zero() * width;
@@ -713,6 +732,27 @@ impl Renderer {
         self.ctx.buffer_update(self.glow_stream.ib, BufferSource::slice(&idx));
         self.ctx.apply_pipeline(&self.glow);
         self.ctx.apply_bindings(&Bindings { vertex_buffers: vec![self.glow_stream.vb], index_buffer: self.glow_stream.ib, images: vec![] });
+        self.ctx.apply_uniforms(UniformsSource::table(&cam.view_proj));
+        self.ctx.draw(0, (n * 6) as i32, 1);
+    }
+
+    fn draw_plumes(&mut self, cam: &CamMats, cones: &[Sprite]) {
+        let verts: Vec<GlowVertex> = cones
+            .iter()
+            .flat_map(|s| match *s {
+                Sprite::Cone { pos, axis, len, radius, color } => cone_quads(pos, axis, len, radius, color),
+                _ => vec![],
+            })
+            .take(self.plume_stream.cap * 4)
+            .collect();
+        if verts.is_empty() {
+            return;
+        }
+        let n = verts.len() / 4;
+        self.ctx.buffer_update(self.plume_stream.vb, BufferSource::slice(&verts));
+        self.ctx.buffer_update(self.plume_stream.ib, BufferSource::slice(&quad_indices(n)));
+        self.ctx.apply_pipeline(&self.plume);
+        self.ctx.apply_bindings(&Bindings { vertex_buffers: vec![self.plume_stream.vb], index_buffer: self.plume_stream.ib, images: vec![] });
         self.ctx.apply_uniforms(UniformsSource::table(&cam.view_proj));
         self.ctx.draw(0, (n * 6) as i32, 1);
     }
@@ -775,6 +815,8 @@ struct Item {
     aux_rot: Quat,
     /// A moving ship's velocity and world turn rate, for engine trails.
     trail: Option<(Vec3, Vec3)>,
+    /// Warp drive charge, 0 to 1 (engines flare as it spools up).
+    charge: f32,
 }
 
 enum Sprite {
@@ -784,6 +826,40 @@ enum Sprite {
     Disc { pos: Vec3, axis: Vec3, size: f32, color: Vec3 },
     /// A beam without the hot core line: soft all the way across.
     Ribbon { a: Vec3, b: Vec3, width: f32, color: Vec3 },
+    /// A glowing cone of gas from `pos` along `axis` (an exhaust jet).
+    Cone { pos: Vec3, axis: Vec3, len: f32, radius: f32, color: Vec3 },
+}
+
+/// A jet's surface as quads: each vertex knows how far along it is and how
+/// squarely it faces the eye (the camera sits at the origin).
+fn cone_quads(pos: Vec3, axis: Vec3, len: f32, radius: f32, color: Vec3) -> Vec<GlowVertex> {
+    const AROUND: usize = 12;
+    const ALONG: usize = 7;
+    let u = axis.any_orthonormal_vector();
+    let v = axis.cross(u);
+    // Nozzle-wide at the start, a slight swell, then tapering to a point.
+    let prof = |t: f32| radius * (1.0 + 0.3 * (t * 2.6).min(std::f32::consts::PI).sin()) * (1.0 - t).powf(0.7);
+    let ring_t = |j: usize| (j as f32 / ALONG as f32).powf(1.4);
+    let c = [color.x, color.y, color.z, 1.0];
+    let vert = |j: usize, k: usize| {
+        let t = ring_t(j);
+        let a = k as f32 / AROUND as f32 * std::f32::consts::TAU;
+        let radial = u * a.cos() + v * a.sin();
+        let dt = 0.02;
+        let slope = (prof((t + dt).min(1.0)) - prof(t)) / (dt * len);
+        let p = pos + axis * (len * t) + radial * prof(t);
+        let n = (radial - axis * slope).normalize_or_zero();
+        let facing = n.dot(-p.normalize_or_zero()).abs();
+        GlowVertex { pos: p.to_array(), uv: [t, facing], color: c }
+    };
+    let mut out = Vec::with_capacity(ALONG * AROUND * 4);
+    for j in 0..ALONG {
+        for k in 0..AROUND {
+            let k1 = (k + 1) % AROUND;
+            out.extend([vert(j, k), vert(j + 1, k), vert(j + 1, k1), vert(j, k1)]);
+        }
+    }
+    out
 }
 
 // DECISION engine-trails [deliberate]: Moving ships draw glowing trails from each engine, EVE-style: soft ribbons about as wide as the nozzle, spreading to three times that and fading over 1.8 s of flight. They're worked out from the ship's present velocity and turn rate (traced backwards, curving as the ship has been turning), so they need no history.
@@ -821,20 +897,14 @@ fn trail(p: Vec3, vel: Vec3, omega: Vec3, width: f32, color: Vec3) -> Vec<Sprite
 /// An engine's jet: stacked beams along `axis` from the nozzle at `p`.
 fn plume(p: Vec3, axis: Vec3, size: f32, throttle: f32, phase: f32, color: Vec3) -> Vec<Sprite> {
     let th = throttle.clamp(0.0, 3.0);
-    let flicker = 1.0 + 0.08 * (phase.sin() + 0.6 * (phase * 2.7).sin());
-    let len = size * (1.0 + 5.0 * th.min(1.0) + 2.5 * (th - 1.0).max(0.0)) * flicker;
-    let heat = (0.25 + 0.75 * th.min(1.0)) * (1.0 + 0.3 * (th - 1.0).max(0.0));
-    const N: usize = 6;
-    let mut out = Vec::with_capacity(N + 1);
-    for k in 0..N {
-        let (a, b) = (k as f32 / N as f32, (k + 1) as f32 / N as f32);
-        let f = 1.0 - a;
-        let tint = Vec3::ONE.lerp(color, a.sqrt());
-        out.push(Sprite::Ribbon { a: p + axis * (len * a), b: p + axis * (len * b), width: size * (0.75 * f + 0.1), color: tint * (f * f * 0.7 * heat) });
-    }
-    // A tight white-hot core just behind the nozzle.
-    out.push(Sprite::Beam { a: p, b: p + axis * (len * 0.3), width: size * 0.22, color: Vec3::ONE * (0.5 * heat) });
-    out
+    let flicker = 1.0 + 0.07 * (phase.sin() + 0.6 * (phase * 2.7).sin());
+    let len = size * (1.2 + 5.0 * th.min(1.0) + 2.5 * (th - 1.0).max(0.0)) * flicker;
+    let heat = (0.3 + 0.7 * th.min(1.0)) * (1.0 + 0.3 * (th - 1.0).max(0.0));
+    // A broad jet in the engine's colour round a short white-hot core.
+    vec![
+        Sprite::Cone { pos: p, axis, len, radius: size * 0.42, color: color.lerp(Vec3::ONE, 0.25) * (0.55 * heat) },
+        Sprite::Cone { pos: p, axis, len: len * 0.4, radius: size * 0.2, color: Vec3::ONE * (0.7 * heat) },
+    ]
 }
 
 /// The sun's view for the shadow map: an orthographic box around whatever
@@ -911,7 +981,7 @@ fn visible(cam: &CamMats, p: Vec3, r: f32, max: f32) -> bool {
 }
 
 fn item(key: ModelKey, cam: &CamMats, pos: Vec3, rot: Quat, scale: f32) -> Item {
-    Item { key, xform: Mat4::from_scale_rotation_translation(Vec3::splat(scale), rot, pos - cam.eye), scale, phase: 0.0, throttle: 0.0, aux_rot: Quat::IDENTITY, trail: None }
+    Item { key, xform: Mat4::from_scale_rotation_translation(Vec3::splat(scale), rot, pos - cam.eye), scale, phase: 0.0, throttle: 0.0, aux_rot: Quat::IDENTITY, trail: None, charge: 0.0 }
 }
 
 /// What to draw this frame, as plain data.
@@ -952,11 +1022,16 @@ fn scene(w: &World, cam: &CamMats, sys: &StarSystem) -> Vec<Item> {
     v.extend(w.creatures.values().filter(|c| c.system == here && visible(cam, c.body.pos, 40.0, 12_000.0)).map(|c| Item { phase: c.phase, ..item(ModelKey::Creature(c.kind), cam, c.body.pos, c.body.rot, 1.0) }));
     v.extend(w.ships.values().filter(|s| s.system == here && visible(cam, s.body.pos, s.stats().radius * 2.0, 12_000.0)).map(|s| Item {
         throttle: s.throttle,
-        trail: Some((s.body.vel, s.body.rot * Vec3::new(s.body.spin.x, s.body.spin.y, s.body.spin.z))),
+        trail: (!in_warp(s)).then_some((s.body.vel, s.body.rot * s.body.spin)),
+        charge: crate::sim::flight::warp_charge(s),
         phase: s.id as f32 * 0.37,
         ..item(ModelKey::Ship(s.design), cam, s.body.pos, s.body.rot, 1.0)
     }));
     v
+}
+
+fn in_warp(s: &Ship) -> bool {
+    matches!(s.warp, Some(Warp { stage: WarpStage::Warp { .. }, .. }))
 }
 
 /// The system map's scene: everything at true size where the camera is
@@ -980,7 +1055,8 @@ fn map_scene(w: &World, cam: &CamMats, sys: &StarSystem, sc: &Screen) -> Vec<Ite
             let r = s.stats().radius * 1.6;
             Item {
                 throttle: s.throttle,
-                trail: Some((s.body.vel, s.body.rot * s.body.spin)),
+                trail: (!in_warp(s)).then_some((s.body.vel, s.body.rot * s.body.spin)),
+                charge: crate::sim::flight::warp_charge(s),
                 phase: s.id as f32 * 0.37,
                 ..item(ModelKey::Ship(s.design), cam, s.body.pos, s.body.rot, up(s.body.pos, r, LOD_SHIP))
             }

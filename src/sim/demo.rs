@@ -37,7 +37,8 @@ pub fn stage(w: World, name: &str) -> World {
         "rock" => {
             let i = crate::content::gallery(&w.galaxy, w.here()).iter().position(|(_, n)| n.contains("asteroid")).unwrap_or(0);
             let n = std::env::var("ROCK").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
-            w.with_view(|v| View { showroom: Some(i + n), ..v })
+            // Up close, to see the surface.
+            w.with_view(|v| View { showroom: Some(i + n), zoom: 0.42, ..v })
         }
         // Coasting past the biggest rock in the system, seen from the side:
         // close-up asteroids and engine trails.

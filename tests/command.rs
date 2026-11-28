@@ -82,14 +82,18 @@ fn guns_swivel_toward_the_aim_within_the_gimbal() {
 fn the_map_opens_switches_scope_and_plots_routes() {
     let w = update(gen::new_world(45), Msg::Undock);
     let w = update(w, Msg::ToggleMap);
+    let ship = w.player.ship;
+    let (_, items) = driftlight::ui::radial::items(&w, Subject::Map(MapSel::Object(Target::Ship(ship))));
+    assert!(items.iter().any(|i| i.label == "ALL STOP"), "your own ship has its own menu on the map");
     assert_eq!(w.view.mode, Mode::Map);
     assert_eq!(w.view.map.scope, MapScope::System);
     let w = update(w, Msg::MapOrbit(Vec2::new(40.0, 10.0)));
     let w = (0..30).fold(w, |w, _| update(w, Msg::MapZoom(-1.0)));
-    let (_, far) = (0.0, w.sys(w.here()).extent() * 7.0);
-    assert!(w.view.map.cam.dist <= far + 1.0, "zoom should clamp");
-    let w = update(w, Msg::MapScope(MapScope::Galaxy));
-    assert_eq!(w.view.map.scope, MapScope::Galaxy);
+    // Zooming out past the system rises into the galaxy, and back in drops
+    // into a system again.
+    assert_eq!(w.view.map.scope, MapScope::Galaxy, "zooming out far enough shows the galaxy");
+    let back = (0..40).fold(w.clone(), |w, _| update(w, Msg::MapZoom(1.0)));
+    assert_eq!(back.view.map.scope, MapScope::System, "zooming in drops into a system");
     let to = w.galaxy.systems.iter().map(|s| s.id).find(|&s| s != w.here()).unwrap();
     let w = update(w, Msg::MapSelect(Some(MapSel::System(to))));
     let w = update(w, Msg::MapShow(to));
@@ -395,11 +399,15 @@ fn the_map_pulls_back_from_the_ship_and_returns() {
     let idle = Input { screen: Vec2::new(1600.0, 900.0), ..Input::default() };
     let w = (0..60).fold(w, |w, _| frame(w, &idle, vec![], 1, 1.0 / 30.0));
     assert!(w.view.map.shown.dist > 5_000.0, "eased out: {}", w.view.map.shown.dist);
-    // Closing eases back in, then hands back to flight.
+    // Closing goes straight back to flight while the camera blends in.
     let w = update(w, Msg::ToggleMap);
-    assert_eq!(w.view.mode, Mode::Map);
-    let w = (0..90).fold(w, |w, _| frame(w, &idle, vec![], 1, 1.0 / 30.0));
-    assert_eq!(w.view.mode, Mode::Flight, "should be back in flight");
+    assert_eq!(w.view.mode, Mode::Flight);
+    assert!(w.view.map.closing.is_some());
+    let w = frame(w, &idle, vec![], 1, 1.0 / 30.0);
+    assert!(w.view.cam.pos.distance(me(&w).body.pos) > 2_000.0, "the camera starts out where the map was");
+    let w = (0..40).fold(w, |w, _| frame(w, &idle, vec![], 1, 1.0 / 30.0));
+    assert!(w.view.map.closing.is_none(), "the blend should be done");
+    assert!(w.view.cam.pos.distance(me(&w).body.pos) < 300.0, "back on the chase camera");
 }
 
 #[test]
@@ -463,4 +471,25 @@ fn pressing_on_a_model_finds_it_not_just_its_marker() {
     let p = centre + Vec2::new(px, px * 0.3);
     let widgets = view(&w, &Screen { mouse: p, ..sc }, &cam);
     assert_eq!(hot(&widgets, p), Some(&Msg::Approach(Target::Asteroid(id))));
+}
+
+#[test]
+fn taking_direct_control_turns_the_ship_to_the_camera() {
+    use driftlight::ui::{frame, input::{messages, Input}};
+    let w = peace(update(gen::new_world(66), Msg::Undock));
+    let p = open_space(&w);
+    let w = at_rest(w, p);
+    // Look off to the side and up a little, then take the helm.
+    let w = update(w, Msg::CamOrbit(Vec2::new(-260.0, -60.0)));
+    let w = tick(w, 1.0);
+    let look = w.view.cam.rot * Vec3::NEG_Z;
+    assert!(me(&w).body.forward().dot(look) < 0.9, "the camera should look away from the nose first");
+    let held = Input { direct: true, screen: Vec2::new(1600.0, 900.0), mouse: Vec2::new(800.0, 450.0), ..Input::default() };
+    let w = (0..150).fold(w, |w, _| {
+        let msgs = messages(&w, &held);
+        frame(w, &held, msgs, 1, 1.0 / 30.0)
+    });
+    let fwd = me(&w).body.forward();
+    assert!(fwd.dot(look) > 0.99, "the ship should have turned to where the camera looked: {}", fwd.dot(look));
+    assert!(!w.view.catchup);
 }

@@ -146,13 +146,15 @@ pub fn asteroid(variant: u8, ore: Commodity) -> Model {
         })
         .collect();
     let stretch = vec3(g.range(0.85, 1.25), g.range(0.6, 0.95), g.range(0.85, 1.25));
+    // A few flat cleavage faces, so it reads as broken rock, not a lump.
+    let cuts: Vec<(Vec3, f32)> = (0..3 + (variant as usize * 3) % 5).map(|_| (g.unit_vec3(), g.range(0.78, 0.97))).collect();
     // Height at a direction, and how hollow it is there.
     let height = |n: Vec3| -> (f32, f32) {
         let base = (fbm3(n * 1.3, 3, seed) - 0.5) * 0.45;
         let bulge: f32 = lumps.iter().map(|&(d, w)| w * n.dot(d).max(0.0).powi(4)).sum();
         let ridged = {
             let r = 1.0 - (fbm3(n * 3.2, 3, seed + 7) * 2.0 - 1.0).abs();
-            r * r * 0.09
+            r * r * 0.12
         };
         let grit = (fbm3(n * 11.0, 2, seed + 13) - 0.5) * 0.035;
         let mut crater = 0.0;
@@ -168,7 +170,20 @@ pub fn asteroid(variant: u8, ore: Commodity) -> Model {
                 crater += depth * 0.35 * rim;
             }
         }
-        (1.0 + base + bulge + ridged + grit + crater, hollow)
+        let h = 1.0 + base + bulge + ridged + grit + crater;
+        // Cleaved: no further out along each cut's normal than its plane
+        // (a soft minimum, so the edges are worn rather than knife-sharp).
+        let h = cuts.iter().fold(h, |h, &(d, c)| {
+            let k = n.dot(d);
+            if k <= 0.05 {
+                return h;
+            }
+            let lim = c / k + grit * 0.5;
+            let s = 0.04;
+            let t = ((lim - h) / s * 0.5 + 0.5).clamp(0.0, 1.0);
+            lim + (h - lim) * t - s * t * (1.0 - t)
+        });
+        (h, hollow)
     };
     let shaped: Vec<(Vec3, f32)> = verts.iter().map(|&n| {
         let (h, hollow) = height(n);
@@ -192,10 +207,16 @@ pub fn asteroid(variant: u8, ore: Commodity) -> Model {
         let low = ((mean - p.length()) / 0.15).clamp(0.0, 1.0);
         (1.0 - 0.35 * hollow - 0.3 * low).clamp(0.35, 1.0)
     }).collect();
-    let mesh = Mesh { verts: pos, normals, tris, ao };
-    // Fine texture: its painted pits and veins read as grain under the
-    // mesh's own craters.
-    Model::new().with(mesh_part(mesh, mat).uv(42.0))
+    let hex = |c: u32| vec3(((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0);
+    let seed = variant as f32 * 0.37 + 0.11;
+    let look = match mat {
+        OreRock => crate::gfx::model::RockLook { base: hex(0x5a524b), vein: hex(0xd9b46e), veins: 0.75, metal: 0.9, emit: 0.1, rough: 0.82, seed },
+        IceRock => crate::gfx::model::RockLook { base: hex(0xaecbdb), vein: hex(0x3f7393), veins: 0.6, metal: 0.0, emit: 0.0, rough: 0.32, seed },
+        CrystalRock => crate::gfx::model::RockLook { base: hex(0x423b48), vein: hex(0xb46ae6), veins: 0.9, metal: 0.0, emit: 0.7, rough: 0.78, seed },
+        _ => crate::gfx::model::RockLook { base: hex(0x645a51), vein: hex(0x463e37), veins: 0.35, metal: 0.0, emit: 0.0, rough: 0.88, seed },
+    };
+    let mesh = Mesh { verts: pos, normals, tris, ao, rock: Some(look) };
+    Model::new().with(mesh_part(mesh, mat))
 }
 
 /// A unit icosphere subdivided `level` times: (vertices, triangles).

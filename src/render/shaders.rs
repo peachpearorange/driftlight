@@ -89,6 +89,12 @@ void main() {
     // w: one screen pixel in the mask's (model) units.
     v_mask = vec4(in_mask.xyz, pix / sc);
     v_band = in_band;
+    if (in_layer.w > 4.5) {
+        // Procedural rock: hand the shader the model's axes in the world,
+        // so its noise gradient (in model space) can bump the surface.
+        v_t = vec4(m[0].xyz / sc, 1.0);
+        v_edge = vec4(m[1].xyz / sc, 0.0);
+    }
     float pk = in_frame.w;
     float r = floor(pk / 65536.0);
     float g = floor((pk - r * 65536.0) / 256.0);
@@ -433,6 +439,52 @@ void main() {
         }
     }
 
+    if (kind > 4.5) {
+        // ---- procedural rock (see gfx::model::RockLook) ----
+        highp vec3 p = v_mask.xyz * 5.0 + vec3(v_band.x * 31.7, v_band.x * 17.3, v_band.x * 5.1);
+        float pxn = v_mask.w * 5.0;
+        float h = 0.0;
+        vec3 g = vec3(0.0);
+        float amp = 0.5;
+        float fr = 1.0;
+        for (int i = 0; i < 8; i++) {
+            float fadeo = 1.0 - smoothstep(0.18, 0.5, pxn * fr);
+            if (fadeo <= 0.0) break;
+            highp vec3 q = p * fr + float(i) * 7.31;
+            float n0 = noise3(q);
+            float e = 0.08;
+            vec3 d = vec3(noise3(q + vec3(e, 0.0, 0.0)), noise3(q + vec3(0.0, e, 0.0)), noise3(q + vec3(0.0, 0.0, e))) - n0;
+            // Ridged in the middle octaves: sharp little ledges and grit.
+            float sgn = (i > 1 && i < 5) ? sign(n0 - 0.5) : 1.0;
+            h += (n0 - 0.5) * amp * fadeo;
+            g += d / e * fr * amp * fadeo * sgn;
+            amp *= 0.52;
+            fr *= 2.07;
+        }
+        // Large-scale tone and the ore veins (where a noise field crosses
+        // its midline), antialiased to the pixel.
+        float tonev = noise3(p * 0.35 + 3.1);
+        float vn = noise3(p * 0.55 + 11.0) * 0.65 + noise3(p * 1.3 + 4.0) * 0.35;
+        float vw = 0.012 * v_layer.x + 0.003;
+        float aa = max(pxn * 0.35, 0.004);
+        float vein = (1.0 - smoothstep(vw, vw + aa, abs(vn - 0.5))) * clamp(vw / aa * 1.5, 0.0, 1.0) * step(0.01, v_layer.x);
+        // Veins come and go along their length, beaded and uneven.
+        vein *= smoothstep(0.35, 0.6, noise3(p * 0.25 + 21.0)) * smoothstep(0.25, 0.5, noise3(p * 2.6 + 5.0));
+        float pit = smoothstep(0.08, -0.2, h);
+        float patchv = smoothstep(0.3, 0.7, noise3(p * 0.9 + 40.0));
+        vec3 rockc = v_tint.rgb * (0.72 + 0.45 * tonev) * mix(0.78, 1.12, patchv) * (0.85 + 0.6 * h) * (1.0 - 0.3 * pit);
+        vec3 veinc = v_tint2.rgb * (0.65 + 0.6 * noise3(p * 7.0 + 2.0));
+        A = vec4(mix(rockc, veinc, vein), 1.0);
+        S = vec4(clamp(v_band.y + 0.15 * h - 0.4 * vein, 0.05, 1.0), v_layer.y * vein, 1.0 - 0.35 * pit, 0.0);
+        vec3 X = v_t.xyz;
+        vec3 Y = v_edge.xyz;
+        vec3 Z = cross(X, Y);
+        vec3 gw = (X * g.x + Y * g.y + Z * g.z) * (0.22 * (1.0 - 0.7 * vein));
+        bump = gw - Ng0 * dot(gw, Ng0);
+        tint = vec3(1.0);
+        wet = 0.0;
+        emis = v_layer.z * vein;
+    }
     vec3 N = normalize(normalize(v_normal) - bump);
     vec3 albedo = pow(A.rgb * tint, vec3(2.2));
     float rough = clamp(mix(S.r, 0.07, wet), 0.045, 1.0);
@@ -683,6 +735,22 @@ void main() {
     float core = smoothstep(0.22, 0.05, r) * 1.2;
     // Alpha weights the hot core line (0: a soft ribbon with no core).
     gl_FragColor = vec4(v_color.rgb * (a + core * v_color.a), 1.0);
+}
+"#;
+
+// DECISION volumetric-plumes [deliberate]: Exhaust plumes are real cone meshes, not billboards: each vertex carries how squarely the surface faces the eye (worked out on the CPU), and the shader brightens where the line of sight crosses the most gas and fades along the length, so a plume reads as a glowing jet from any side.
+//   why: the player could see the earlier plume was a flat, pixelly billboard.
+/// Exhaust plume: `uv.x` = along the jet (0 nozzle, 1 tip), `uv.y` = how
+/// squarely the surface faces the eye.
+pub const PLUME_FS: &str = r#"#version 100
+precision mediump float;
+varying vec2 v_uv;
+varying vec4 v_color;
+void main() {
+    float t = clamp(v_uv.x, 0.0, 1.0);
+    float f = clamp(v_uv.y, 0.0, 1.0);
+    float a = pow(f, 1.8) * pow(1.0 - t, 1.5) * smoothstep(0.0, 0.06, t + 0.01);
+    gl_FragColor = vec4(v_color.rgb * a, 1.0);
 }
 "#;
 

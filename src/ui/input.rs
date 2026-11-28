@@ -132,10 +132,6 @@ fn map_messages(w: &World, input: &Input) -> Vec<Msg> {
     if pan != Vec2::ZERO {
         out.push(Msg::MapPan(-pan * 9.0));
     }
-    let turn = Vec2::new(input.axis(Q, E), input.axis(R, V));
-    if turn != Vec2::ZERO {
-        out.push(Msg::MapOrbit(turn * 6.0));
-    }
     if input.click.is_some() {
         out.push(Msg::MapSelect(None));
     }
@@ -244,6 +240,19 @@ pub fn pilot(w: World, input: &Input) -> World {
         turn.y -= curve(off.x);
         turn.x -= curve(off.y);
     }
+    // DECISION direct-catchup [deliberate]: Taking direct control (holding the right button) doesn't swing the camera round behind the ship: the camera holds where it's looking and the ship turns to face that way first (keys still work), then the camera follows the ship as usual.
+    //   why: the player wanted the ship to catch up to the camera, not the view to jump to the ship.
+    let (turn, w) = if direct && w.view.catchup {
+        let want = me.body.rot.inverse() * (w.view.cam.rot * Vec3::NEG_Z);
+        // Right behind: just turn (right) until it comes round.
+        let yaw = if want.z > 0.0 && want.x.abs() < 0.2 { -1.0 } else { (-want.x * 3.0).clamp(-1.0, 1.0) };
+        let pitch = (want.y * 3.0).clamp(-1.0, 1.0);
+        let done = want.z < -0.998;
+        let w = if done { w.with_view(|v| View { catchup: false, ..v }) } else { w };
+        (if done { turn } else { Vec3::new(pitch, yaw, turn.z) }, w)
+    } else {
+        (turn, w)
+    };
     let manual = thrust != Vec3::ZERO || turn != Vec3::ZERO;
     // DECISION warp-helm [deliberate]: Any helm input while aligning for warp cancels the warp; in warp the helm does nothing until the ship drops out.
     //   why: as in EVE, the align can be aborted but the warp itself can't.

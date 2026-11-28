@@ -220,6 +220,27 @@ fn bake_indexed(part: &super::model::Part, m: &super::model::Mesh, mi: MatInfo, 
                     _ => [p.x, -p.y],
                 };
                 let tint = part.field.as_ref().map_or(Vec4::new(1.0, 1.0, 1.0, 0.0), |f| f(p));
+                let ao = m.ao.get(i as usize).copied().unwrap_or(1.0);
+                if let Some(r) = m.rock {
+                    // Procedural rock: model position for the noise; the
+                    // shader finds the model's axes itself (see MESH_VS).
+                    verts.push(Vertex {
+                        pos: p.to_array(),
+                        normal: sn.to_array(),
+                        uv: uv.map(|c| c * tpu),
+                        tint: r.base.extend(0.0).to_array(),
+                        tint2: r.vein.extend(0.0).to_array(),
+                        misc: [mi.tile.0 as f32, mi.tile.1 as f32, 0.0, part.bone as f32],
+                        frame: [axis as f32, tpu, 0.0, 0.0],
+                        layer: [r.veins, r.metal, r.emit, 5.0],
+                        mask: [p.x, p.y, p.z, ao],
+                        band: [r.seed, r.rough, 0.0, 0.0],
+                        edge: [0.0; 4],
+                        cells: [0.0; 4],
+                        tan: [1.0, 0.0, 0.0, 1.0],
+                    });
+                    return verts.len() as u32 - 1;
+                }
                 verts.push(Vertex {
                     pos: p.to_array(),
                     normal: sn.to_array(),
@@ -229,7 +250,7 @@ fn bake_indexed(part: &super::model::Part, m: &super::model::Mesh, mi: MatInfo, 
                     misc: [mi.tile.0 as f32, mi.tile.1 as f32, mi.emissive, part.bone as f32],
                     frame: [axis as f32, tpu, 0.0, 0.0],
                     layer: [0.0; 4],
-                    mask: [0.0, 0.0, 0.0, m.ao.get(i as usize).copied().unwrap_or(1.0)],
+                    mask: [0.0, 0.0, 0.0, ao],
                     band: [0.0; 4],
                     edge: [0.0; 4],
                     cells: [0.0; 4],

@@ -47,6 +47,23 @@ fn warp_curve(u: f32) -> (f32, f32) {
 
 // DECISION warp-timing [deliberate]: A warp takes 2.5 s plus 1.6 s per e-fold of distance over 2 km (about 4 s for 3 km, 7 s for 30 km, 10 s for 200 km), on a smootherstep curve. Before it the ship must point within 6 degrees of the destination at 75% of top speed; after it, it drops out at a quarter of top speed.
 //   why: EVE's align-then-warp rhythm, scaled to this game's system sizes; long trips take seconds, not minutes, without a cruise mode.
+// DECISION warp-charge [deliberate]: The warp drive's light builds while the ship aligns (with how close its nose is to the line and how near it is to warp speed), peaks as it enters warp and dies away in the first moments of the jump; in warp itself the ship shows no glow or trails.
+//   why: the player wanted the warp light before the warp, as the drive spools up, not during it.
+/// How charged the warp drive looks, 0 to 1.
+pub fn warp_charge(s: &Ship) -> f32 {
+    match s.warp {
+        Some(Warp { to, stage: WarpStage::Align }) => {
+            let st = s.stats();
+            let dir = (to - s.body.pos).normalize_or_zero();
+            let aim = ((s.body.forward().dot(dir) - 0.9) / (0.9945 - 0.9)).clamp(0.0, 1.0);
+            let speed = (s.body.vel.dot(s.body.forward()) / (st.speed * 0.75)).clamp(0.0, 1.0);
+            (aim * speed).powf(1.5)
+        }
+        Some(Warp { stage: WarpStage::Warp { t, .. }, .. }) => (1.0 - t / 0.35).max(0.0),
+        None => 0.0,
+    }
+}
+
 pub fn warp_time(d: f32) -> f32 {
     2.5 + 1.6 * (1.0 + d / 2_000.0).ln()
 }
@@ -64,7 +81,7 @@ fn fly_ship(st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship {
             return Ship { body, warp: None, throttle: 0.0, ..s };
         }
         let body = Body { pos: from + (to - from) * k, vel: (to - from) * rate / dur, rot, spin: Vec3::ZERO };
-        return Ship { body, warp: Some(Warp { to, stage: WarpStage::Warp { from, t, dur } }), throttle: 6.0, ..s };
+        return Ship { body, warp: Some(Warp { to, stage: WarpStage::Warp { from, t, dur } }), throttle: 1.0, ..s };
     }
     let aligning = matches!(s.warp, Some(Warp { stage: WarpStage::Align, .. }));
     let c = match s.warp {
