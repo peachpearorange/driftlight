@@ -18,8 +18,18 @@
   load("driftlight.wasm");
   // The first frame paints over the canvas; drop the boot text once we're running.
   (function wait() { if (window.wasm_exports) { setTimeout(() => document.getElementById("boot").remove(), 300); } else { setTimeout(wait, 100); } })();
-  document.getElementById("glcanvas").addEventListener("contextmenu", e => e.preventDefault());
-  document.getElementById("glcanvas").focus();
+  canvas.addEventListener("contextmenu", e => e.preventDefault());
+  // Every click (re)takes fullscreen and pointer lock, so leaving either with
+  // Esc is undone by the next click. Both can reject (e.g. Chrome refuses
+  // pointer lock for a moment after the user exits it); the next click retries.
+  const quiet = r => { if (r && r.catch) r.catch(() => {}); };
+  // Pointer lock first: Chrome's requestFullscreen uses up the click's user
+  // activation, and a pointer-lock request after it is refused.
+  canvas.addEventListener("mousedown", () => {
+    if (document.pointerLockElement !== canvas) quiet(canvas.requestPointerLock());
+    if (!document.fullscreenElement) quiet(document.documentElement.requestFullscreen());
+  });
+  canvas.focus();
 </script>
 </body>
 </html>

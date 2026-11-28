@@ -59,7 +59,7 @@ struct SkyBakeUniforms {
 
 #[repr(C)]
 struct SkyUniforms {
-    inv_view_proj: Mat4,
+    sky_basis: Mat4,
     sky_axis: [f32; 4],
     sun_dir: [f32; 4],
     sun_color: [f32; 4],
@@ -314,7 +314,7 @@ impl Renderer {
             shaders::SKY_VS,
             &sky_fs,
             &["sky_tex"],
-            vec![UniformDesc::new("inv_view_proj", UniformType::Mat4), f4("sky_axis"), f4("sun_dir"), f4("sun_color"), f4("sky_params")],
+            vec![UniformDesc::new("sky_basis", UniformType::Mat4), f4("sky_axis"), f4("sun_dir"), f4("sun_color"), f4("sky_params")],
         );
         let sky = c.new_pipeline(&[BufferLayout::default()], &quad_attr, sky_shader, PipelineParams::default());
         let bake_fs = shaders::sky_bake_fs();
@@ -542,8 +542,12 @@ impl Renderer {
 
     fn draw_sky(&mut self, cam: &CamMats, sys: &StarSystem, target_h: f32) {
         let sun = (-cam.eye).normalize_or_zero();
+        // DECISION sky-dir-from-rotation [deliberate]: The sky's view direction per pixel comes from the camera rotation and lens scale, not from inverting the view-projection.
+        //   why: with a 400 km far plane the inverse loses so much precision that the sky warped by up to ~17 px and wobbled as the camera turned.
+        // Screen corner (x, y) -> world direction: rotation * (x * tan * aspect, y * tan, -1).
+        let lens = Vec3::new(1.0 / cam.proj.x_axis.x, 1.0 / cam.proj.y_axis.y, 1.0);
         let u = SkyUniforms {
-            inv_view_proj: cam.view_proj.inverse(),
+            sky_basis: cam.view.transpose() * Mat4::from_scale(lens),
             sky_axis: v4(sys.sky.axis, sys.sky.seed),
             sun_dir: v4(sun, 0.0),
             sun_color: v4(sys.star.color, 1.0),

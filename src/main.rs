@@ -34,6 +34,9 @@ impl App {
             Some(stage) => driftlight::sim::demo::stage(world, stage),
             None => world,
         };
+        if cfg!(target_arch = "wasm32") {
+            window::show_mouse(false);
+        }
         App { world: Some(world), renderer: Renderer::new(), input: Input::default(), clicks: vec![], widgets: vec![], last: date::now(), acc: 0.0 }
     }
 
@@ -67,6 +70,9 @@ impl EventHandler for App {
         let w = self.world.as_ref().expect("world");
         let cam = camera(w, sc.w / sc.h);
         self.widgets = view(w, &sc, &cam);
+        if cfg!(target_arch = "wasm32") {
+            self.widgets.extend(cursor(self.input.mouse, sc.s));
+        }
         self.renderer.draw(w, &self.widgets, &sc, self.input.mouse);
     }
 
@@ -110,6 +116,16 @@ impl EventHandler for App {
     fn key_up_event(&mut self, k: KeyCode, _m: KeyMods) {
         self.input.held.remove(&k);
     }
+}
+
+// DECISION drawn-cursor [deliberate]: On the web the game hides the OS cursor and draws its own arrow, because a click takes pointer lock (and fullscreen), and under lock the browser hides the cursor and stops reporting its position. `web/gl.js` moves a virtual cursor by the raw mouse motion instead.
+//   why: mouse look and steering never hit the screen edge, and the cursor looks the same locked or not.
+/// A small arrow with its tip at `p`, outlined for contrast.
+fn cursor(p: Vec2, s: f32) -> Vec<widgets::Widget> {
+    let pts = [p, p + Vec2::new(0.0, 11.0) * s, p + Vec2::new(3.0, 8.0) * s, p + Vec2::new(8.0, 8.0) * s];
+    let edges = [(0, 1), (1, 2), (2, 3), (3, 0)];
+    let pass = |c: glam::Vec4, wd: f32| edges.map(|(a, b)| widgets::line(pts[a], pts[b], c, wd));
+    pass(glam::Vec4::new(0.0, 0.0, 0.0, 0.85), 3.0 * s).into_iter().chain(pass(widgets::TEXT, s)).collect()
 }
 
 fn main() {

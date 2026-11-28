@@ -602,11 +602,11 @@ pub fn sky_bake_fs() -> String {
 
 pub const SKY_VS: &str = r#"#version 100
 attribute vec2 in_pos;
-uniform mat4 inv_view_proj;
+uniform mat4 sky_basis;
 varying vec3 v_dir;
 void main() {
-    vec4 p = inv_view_proj * vec4(in_pos, 1.0, 1.0);
-    v_dir = p.xyz / p.w;
+    // Linear in screen position, so interpolation is exact.
+    v_dir = (sky_basis * vec4(in_pos, -1.0, 0.0)).xyz;
     gl_Position = vec4(in_pos, 0.9999, 1.0);
 }
 "#;
