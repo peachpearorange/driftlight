@@ -734,10 +734,9 @@ void main() {
 }
 "#;
 
-// DECISION final-grade [inferred]: The final image adds bloom, applies exposure and ACES tonemapping, a touch of saturation, a slight cool lift in the shadows, vignette and dither. In pixel-art mode it snaps to scene texels while bloom stays smooth.
+// DECISION final-grade [inferred]: The final image adds bloom, applies exposure and ACES tonemapping, a touch of saturation, a slight cool lift in the shadows, vignette and dither. 
 /// Final image: scene + bloom, exposure, ACES, grade, vignette, dither.
-/// `params.xy` = scene size (texels), `params.z` = 1 snaps to texel centres
-/// (pixel-art mode), `params.w` = exposure. `grade.x` = bloom strength.
+/// `params.xy` = scene size (texels), `params.w` = exposure. `grade.x` = bloom strength.
 pub const COMPOSITE_FS: &str = r#"#version 100
 precision highp float;
 varying vec2 v_uv;
@@ -754,9 +753,7 @@ float hash12(vec2 p) {
     return fract((p3.x + p3.y) * p3.z);
 }
 void main() {
-    vec2 uv = v_uv;
-    if (params.z > 0.5) uv = (floor(uv * params.xy) + 0.5) / params.xy;
-    vec3 c = texture2D(scene, uv).rgb;
+    vec3 c = texture2D(scene, v_uv).rgb;
     vec3 b = texture2D(bloom, v_uv).rgb;
     c = c + b * grade.x;
     c *= params.w;

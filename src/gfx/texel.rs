@@ -1,8 +1,7 @@
-//! A tiny language for pixel textures.
+//! A tiny language for procedural surface textures.
 //!
-//! A material's surface is a pure function `point -> Texel`, authored on a
-//! 32×32 design grid and evaluated at `RES`×`RES` (4× finer) at startup, so
-//! patterns stay legible as "pixel" designs but render with high fidelity. A texel carries *all* PBR
+//! A material's surface is a pure function `point -> Texel`, authored in a
+//! 32-unit tile and evaluated at `RES`×`RES` at startup. A texel carries *all* PBR
 //! channels together, so patterns stay coherent: a rust spot is browner,
 //! rougher and less metallic in one place, because one expression said so.
 //!
@@ -12,8 +11,8 @@ use crate::rng::hash01;
 use glam::{Vec2, Vec3};
 
 pub const TILE: u32 = 32;
-// DECISION pixel-materials [deliberate]: Materials are pure functions from a point to every PBR channel at once, authored on a 32x32 pixel-art grid and baked 4x finer.
-//   why: one expression drives colour, roughness, metal and relief together, so a rust spot is browner, rougher and less metallic in the same place; the grid keeps a pixel-art feel.
+// DECISION function-materials [deliberate]: Materials are pure functions from a point to every PBR channel at once, authored in a 32-unit tile and baked at 128 texels per tile. Noise is used smooth, not posterized; only discrete things (one panel's tone, a window's colour) take stepped values.
+//   why: one expression drives colour, roughness, metal and relief together, so a rust spot is browner, rougher and less metallic in the same place; smooth noise keeps surfaces high-definition rather than pixel-art.
 /// Baked resolution of one tile.
 pub const RES: u32 = 128;
 const T: f32 = TILE as f32;
@@ -67,9 +66,9 @@ impl Texel {
         }
     }
 
-    // DECISION crisp-masks [inferred]: Pattern masks are hard-edged choices rather than soft blends.
-    //   why: pixel art reads better with crisp masks.
-    /// Hard choice — pixel art prefers crisp masks to soft blends.
+    // DECISION crisp-masks [inferred]: Pattern masks (seams, stripes, rivets) are hard-edged choices rather than soft blends.
+    //   why: panel lines and markings are sharp-edged in reality; the 128-texel bake and filtering soften them by a texel.
+    /// Hard choice between two texels.
     pub fn pick(self, b: Texel, use_b: bool) -> Texel {
         if use_b { b } else { self }
     }
@@ -80,7 +79,7 @@ pub const fn hex(c: u32) -> Vec3 {
     Vec3::new(((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0)
 }
 
-/// Quantize to `n` levels — the pixel-art posterize.
+/// Quantize to `n` levels, for discrete per-panel or per-cell values.
 pub fn steps(x: f32, n: f32) -> f32 {
     (x * n).floor() / n
 }

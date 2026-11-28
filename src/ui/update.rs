@@ -233,8 +233,6 @@ pub fn update(w: World, msg: Msg) -> World {
             None => w,
         },
         Msg::PlotRoute(to) => plot(w, to),
-        // DECISION pixel-scale-toggle [inferred]: P cycles the scene's pixel size from 1 to 4.
-        Msg::PixelScale => w.with_view(|v| View { pixel: v.pixel % 4 + 1, ..v }),
         Msg::Showroom(step) => {
             let n = crate::content::gallery(&w.galaxy, w.here()).len() as i32;
             let next = w.view.showroom.map_or(0, |i| (i as i32 + step).rem_euclid(n)) as usize;

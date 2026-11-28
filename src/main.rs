@@ -133,9 +133,10 @@ fn main() {
         window_title: "Driftlight".to_owned(),
         window_width: 1280,
         window_height: 720,
-        // DECISION no-high-dpi [inferred]: The window renders at logical pixels, not the display's full resolution.
-        //   why: cheaper fill on high-DPI screens, and the look is low-res and pixelly by design.
-        high_dpi: false,
+        // DECISION native-resolution [deliberate]: The game renders at the display's full physical resolution, high-DPI included.
+        //   why: the look is high-definition; nothing is meant to be pixelly.
+        //   alt: render the 3D scene at a fraction of the resolution on slow machines and upscale smoothly.
+        high_dpi: true,
         window_resizable: true,
         platform: conf::Platform { webgl_version: conf::WebGLVersion::WebGL2, ..Default::default() },
         ..Default::default()

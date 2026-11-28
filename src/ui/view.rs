@@ -462,9 +462,10 @@ fn help(sc: &Screen) -> Vec<Widget> {
         "B (HOLD) SCAN FOR SIGNATURES",
         "V       TACS: AIM AT SUBSYSTEMS",
         "Y/U     WING: ENGAGE / FORM UP",
-        "N MOUSE STEER  P PIXELS  H HELP",
+        "N MOUSE STEER  H HELP",
     ];
-    let r = Rect::new(8.0 * s, 8.0 * s + l * 3.0 + 16.0 * s, 160.0 * s, l * lines.len() as f32 + 6.0 * s);
+    let wide = lines.iter().map(|t| sc.text_w(t, 1.0)).fold(0.0, f32::max);
+    let r = Rect::new(8.0 * s, 8.0 * s + l * 3.0 + 16.0 * s, wide + 8.0 * s, l * lines.len() as f32 + 6.0 * s);
     let mut v: Vec<Widget> = panel(r).into();
     v.extend(lines.iter().enumerate().map(|(i, t)| text(r.x + 4.0 * s, r.y + 3.0 * s + l * i as f32, *t, DIM)));
     v
@@ -476,7 +477,10 @@ fn notes(w: &World, sc: &Screen) -> Vec<Widget> {
     // DECISION transient-notes [inferred]: Messages show centred on screen, the last five at most, fading out after 10 to 14 s.
     let recent: Vec<&Note> = w.view.notes.iter().filter(|n| w.time - n.t < 14.0).collect();
     let recent = &recent[recent.len().saturating_sub(5)..];
-    let base = if matches!(w.view.mode, Mode::Docked { .. } | Mode::Map) { sc.h - l * 6.0 - 26.0 * s } else { 26.0 * s };
+    let docked = matches!(w.view.mode, Mode::Docked { .. } | Mode::Map);
+    let base = if docked { sc.h - l * 6.0 - 26.0 * s } else { 26.0 * s };
+    // In flight, centre in the band right of the system panel so long lines don't run under it.
+    let (x0, x1) = if docked { (0.0, sc.w) } else { (166.0 * s, sc.w - 8.0 * s) };
     recent
         .iter()
         .enumerate()
@@ -485,7 +489,7 @@ fn notes(w: &World, sc: &Screen) -> Vec<Widget> {
             let alpha = (1.0 - (age - 10.0) / 4.0).clamp(0.0, 1.0);
             let t = n.text.to_uppercase();
             let tw = sc.text_w(&t, 1.0);
-            text((sc.w - tw) * 0.5, base + l * i as f32, t, rgb(n.color) * Vec4::new(1.0, 1.0, 1.0, alpha))
+            text((x0 + (x1 - x0 - tw) * 0.5).max(x0), base + l * i as f32, t, rgb(n.color) * Vec4::new(1.0, 1.0, 1.0, alpha))
         })
         .collect()
 }
@@ -927,7 +931,7 @@ fn showroom(w: &World, sc: &Screen, i: usize) -> Vec<Widget> {
     let title = format!("SHOWROOM {}/{}: {}", i + 1, list.len(), name);
     let tw = sc.text_w(&title, 1.5);
     v.push(fancy((sc.w - tw) * 0.5, 14.0 * s, title, Vec4::new(0.9, 1.0, 1.0, 1.0), Vec4::new(0.3, 0.65, 1.0, 1.0), 1.5));
-    let hint = "[ ] OR ARROWS: BROWSE   WHEEL: ZOOM   P: PIXEL SIZE   K: BACK TO THE GAME";
+    let hint = "[ ] OR ARROWS: BROWSE   WHEEL: ZOOM   K: BACK TO THE GAME";
     let hw = sc.text_w(hint, 1.0);
     v.push(text((sc.w - hw) * 0.5, sc.h - l - 10.0 * s, hint, DIM));
     v.push(button(Rect::new(14.0 * s, sc.h * 0.5 - l, 22.0 * s, 2.0 * l), "<", Msg::Showroom(-1), true));

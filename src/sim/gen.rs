@@ -342,7 +342,6 @@ pub fn new_world(seed: u64) -> World {
             cruise: false,
             shields: true,
             mouse_steer: true,
-            pixel: 1,
             zoom: 1.0,
             showroom: None,
             scanning: false,

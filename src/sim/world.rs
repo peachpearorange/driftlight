@@ -1018,7 +1018,6 @@ pub struct View {
     /// The player's shield toggle.
     pub shields: bool,
     pub mouse_steer: bool,
-    pub pixel: u8,
     pub zoom: f32,
     /// Model viewer: index into `content::gallery`.
     pub showroom: Option<usize>,

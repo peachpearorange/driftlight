@@ -49,7 +49,6 @@ pub fn key_msg(mode: Mode, k: KeyCode) -> Option<Msg> {
         V if flying => Msg::Tacs,
         N => Msg::ToggleMouseSteer,
         K => Msg::Showroom(0),
-        P => Msg::PixelScale,
         Escape if matches!(mode, Mode::Map) => Msg::ToggleMap,
         Escape | Enter if matches!(mode, Mode::Docked { .. }) => Msg::Undock,
         Key1 if !flying => Msg::Tab(crate::sim::world::Tab::Market),
@@ -68,7 +67,6 @@ fn showroom_msg(k: KeyCode) -> Option<Msg> {
         KeyCode::K | KeyCode::Escape => Some(Msg::CloseShowroom),
         KeyCode::RightBracket | KeyCode::Period | KeyCode::Right => Some(Msg::Showroom(1)),
         KeyCode::LeftBracket | KeyCode::Comma | KeyCode::Left => Some(Msg::Showroom(-1)),
-        KeyCode::P => Some(Msg::PixelScale),
         _ => None,
     }
 }

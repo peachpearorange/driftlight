@@ -10,15 +10,15 @@ pub const GLYPH_H: f32 = 9.0;
 pub struct Screen {
     pub w: f32,
     pub h: f32,
-    /// Size of one font pixel on screen.
+    /// One UI unit in screen pixels (a character cell is 6 x 9 units).
     pub s: f32,
 }
 
 impl Screen {
-    // DECISION integer-ui-scale [inferred]: The UI scales by whole font pixels: one font pixel is the screen height divided by 330, rounded down.
-    //   why: the pixel font stays crisp at every window size.
+    // DECISION ui-scale [deliberate]: The UI is laid out in units of one 330th of the screen height, so it is the same size relative to the screen at any resolution. Glyphs are rasterized for that exact size rather than scaled.
+    //   why: the vector font is sharp at any size, so there is no reason to snap the scale.
     pub fn new(w: f32, h: f32) -> Screen {
-        Screen { w, h, s: (h / 330.0).floor().max(1.0) }
+        Screen { w, h, s: (h / 330.0).max(1.0) }
     }
     pub fn size(&self) -> Vec2 {
         Vec2::new(self.w, self.h)
@@ -51,8 +51,8 @@ impl Rect {
     }
 }
 
-/// Pixel-art pictograms (see `render::icons`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Abstract symbols (see `render::icons`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icon {
     Credits,
     Cargo,
