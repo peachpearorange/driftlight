@@ -1,3 +1,5 @@
+Pages: https://peachpearorange.github.io/driftlight/
+
 # Driftlight
 
 A sandbox space sim in Rust, in the spirit of open-ended "fly anywhere, be anyone"
