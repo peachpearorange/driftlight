@@ -9,6 +9,8 @@ pub type System = fn(World, f32) -> World;
 
 /// Order matters and is explicit: think, move, shoot, resolve, then the
 /// slow processes of economy and life, then presentation.
+// DECISION system-order [deliberate]: Each tick runs in a fixed order: autopilot, AI, flight, guns, projectiles, mining, then salvage, economy, industry, population, sites, fleets, TACS, fauna, effects, contracts, wages, respawn, camera, clock.
+//   why: think, move, shoot, resolve, then the slow processes, so nothing acts on stale positions within a tick.
 pub const SYSTEMS: &[(&str, System)] = &[
     ("autopilot", autopilot),
     ("ai", ai::think),
@@ -48,6 +50,8 @@ pub fn autopilot_goal(w: &World) -> Option<(SysId, Vec3, f32)> {
         return Some((dest, centre, 300.0)).filter(|_| dest != s.system).or(None);
     }
     let t = w.view.target?;
+    // DECISION autopilot-stops [inferred]: The autopilot stops at a sensible distance for each target: half docking range for stations, flies straight into gates, 150 m from asteroids, 120 m from caches, close to rooms of a site and 1.2 km off others.
+    //   why: it should leave you ready to act, not on top of the thing.
     let stop = match t {
         Target::Station(_) => DOCK_RANGE * 0.5,
         Target::Gate(_) => 0.0,
@@ -67,6 +71,8 @@ fn autopilot(w: World, _dt: f32) -> World {
     let Some((sys, pos, stop)) = autopilot_goal(&w) else {
         return w.with_view(|v| View { autopilot: false, route: vec![], ..v }).note("Autopilot: arrived.", Vec3::new(0.7, 0.9, 1.0));
     };
+    // DECISION autopilot-threat [inferred]: The autopilot won't cruise with a hostile within 1.5 km, and it keeps your fire, mining, shield and vent controls in your hands.
+    //   why: you can fight while it flies, and it won't carry you through a fight at cruise speed.
     let threat = w.ships.values().any(|o| o.system == s.system && o.body.pos.distance(s.body.pos) < 1_500.0 && combat::hostile(&w, &s, o));
     // Direct gate targets: fly into the ring rather than stopping short.
     let gate_target = matches!(w.view.target, Some(Target::Gate(_))) && w.view.route.is_empty();
@@ -89,6 +95,9 @@ fn autopilot(w: World, _dt: f32) -> World {
 
 fn respawn(w: World, _dt: f32) -> World {
     let Mode::Dead { since } = w.view.mode else { return w };
+    // DECISION insured-respawn [inferred]: Five seconds after death you wake at your home station in a fresh starter ship, the "Second Wind", for a fee of 10% of your credits. The lost ship, its fittings and its cargo are gone.
+    //   why: death hurts but never ends a run.
+    //   alt: a heavier fee; insurance you buy per ship; permadeath.
     if w.time - since < 5.0 {
         return w;
     }
@@ -105,6 +114,8 @@ fn respawn(w: World, _dt: f32) -> World {
         .note(format!("Your insurer pulls you from the wreckage. A fresh {} awaits at {} (fee {} cr).", hull, st.name, fee), Vec3::new(0.9, 0.8, 0.5))
 }
 
+// DECISION chase-camera [deliberate]: The flight camera trails in rotation only, never in position. Docked, it slowly orbits the station.
+//   why: positional lag feels awful at cruise speeds.
 /// Chase camera with lag in rotation only (no positional rubber-banding,
 /// which would feel awful at cruise speeds). Docked: a slow orbit.
 fn camera(w: World, dt: f32) -> World {

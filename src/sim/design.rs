@@ -20,6 +20,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+// DECISION roles-and-tiers [inferred]: Six hull roles (courier, fighter, gunship, hauler, miner, capital), each in three tiers (light, standard, heavy) with their own class names.
+//   why: covers the jobs the game has (travel, fight, trade, mine) with a size ladder to climb.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
     Courier,
@@ -56,6 +58,8 @@ impl Role {
     }
 }
 
+// DECISION form-and-motifs-describe [deliberate]: A design's form (one of eight) and its one to three motifs (of seventeen) are read off its genome, not chosen. They describe the shape on the spec sheet and bend its stats, so what a ship looks like is what it does.
+//   why: no mismatch between looks and numbers, and stats stay as varied as shapes.
 /// The overall shape of the main hull.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Form {
@@ -250,6 +254,8 @@ impl Genome {
         self.0[i] = (self.0[i] + d).clamp(0.0, 1.0);
         self
     }
+    // DECISION role-bends-genome [deliberate]: The role nudges a design's genome: fighters toward blades, haulers toward pods and boxes, capitals toward depth and detail, couriers toward long and plain. Higher tiers grow deeper.
+    //   why: a faction's hauler and fighter still look related, but each reads as its job.
     /// The job bends the shape: haulers grow pods, fighters blades, capitals depth.
     pub fn for_role(self, role: Role, tier: u8) -> Genome {
         let g = match role {
@@ -308,6 +314,7 @@ impl Genome {
             (Motif::Crystal, (1.0 - x(FACETS)) * (1.0 - x(ROUND)) * (1.0 - x(SQUARE)) * 2.2),
         ];
         scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+        // DECISION motif-threshold [default]: A design shows up to three motifs scoring above 0.55, and always at least one.
         let mut v: Vec<Motif> = scored.iter().take(3).filter(|m| m.1 > 0.55).map(|m| m.0).collect();
         if v.is_empty() {
             v.push(scored[0].0);
@@ -387,6 +394,7 @@ const WORDS: [&[&str]; 6] = [
 const SYL_A: &[&str] = &["Ka", "Ve", "Or", "Tal", "Su", "Mir", "Dra", "El", "Ny", "Qua", "Is", "Ro", "Ath", "Bel", "Cy", "Zan", "Hel", "Ul", "Pra", "Ost", "Vex", "Tor", "Sar", "Ix"];
 const SYL_B: &[&str] = &["ar", "on", "is", "ae", "or", "un", "ix", "an", "el", "ith", "os", "ur", "ane", "ex"];
 
+// DECISION model-names [inferred]: Model names are a role-flavoured word (Kestrel, Mule, Leviathan) or a made-up two-syllable name, sometimes with a mark ("Mk III") or a number ("-47").
 fn model_name(g: &mut Gen, role: Role) -> String {
     let word = if g.chance(0.55) {
         g.pick(WORDS[role as usize]).to_string()
@@ -400,6 +408,8 @@ fn model_name(g: &mut Gen, role: Role) -> String {
     }
 }
 
+// DECISION role-baselines [default]: Every role and tier has a hand-set baseline (radius, hull, flux, speed, hold, slots, powergrid, CPU, crew, price and standing to buy) that the form and motifs then bend.
+//   why: the tables are where balance lives; everything generated varies around them.
 /// Baseline per role and tier.
 fn baseline(role: Role, tier: u8) -> HullStats {
     let t = tier.min(2) as usize;
@@ -456,6 +466,8 @@ struct Mods {
 
 const ONE: Mods = Mods { hull: 1.0, speed: 1.0, accel: 1.0, turn: 1.0, hold: 1.0, flux_cap: 1.0, flux_diss: 1.0, shield: 1.0, power: 1.0, cpu: 1.0, mass: 1.0, sig: 1.0, price: 1.0 };
 
+// DECISION shape-stat-mods [deliberate]: Forms and motifs multiply stats by a few percent each: armoured hulls are tough and slow, trussed ones roomy and fragile, winged ones turn, podded ones accelerate, ringed ones hold more flux, crystalline ones have more power.
+//   why: shape choices have consequences, and stacking several small effects gives each design a personality.
 fn form_mods(f: Form) -> Mods {
     match f {
         Form::Spine => ONE,
@@ -530,6 +542,7 @@ impl Design {
             h.sig *= m.sig;
             price *= m.price;
         }
+        // DECISION stat-jitter [default]: On top of shape, each design's main stats are jittered by up to 7%.
         h.hull *= jit(&mut g);
         h.speed *= jit(&mut g);
         h.accel *= jit(&mut g);
@@ -539,6 +552,8 @@ impl Design {
         h.power = (h.power * jit(&mut g)).round();
         h.cpu = (h.cpu * jit(&mut g)).round();
         h.radius *= g.range(0.95, 1.06);
+        // DECISION slot-bending [inferred]: Motifs can change the slot layout: spined warships may gain a high slot, industrial or stacked hulls a low, monolithic ones a mid, and a quarter of hulls trade a mid for a low or back.
+        //   why: every hull has a lean, so fitting choices differ between designs of the same class.
         // Slot layout bends with the motifs.
         let warlike = matches!(key.role, Role::Fighter | Role::Gunship | Role::Capital);
         if motifs.contains(&Motif::Spined) && warlike && g.chance(0.6) {
@@ -561,6 +576,7 @@ impl Design {
                 h.mid += 1;
             }
         }
+        // DECISION builder-pricing [inferred]: Mercantile factions charge 8% more for their ships, industrial ones 8% less and pirates 15% less.
         // Wealthy builders charge for it.
         let wealth = match f.ethos {
             Ethos::Mercantile => 1.08,
@@ -598,6 +614,8 @@ impl Design {
         format!("{} {}", self.model, self.class)
     }
 
+    // DECISION stock-fits [inferred]: Every new hull comes with a stock fit chosen for its role, with the faction's favourite gun up front (railguns for militaries, autocannons for pirates and industrials, lasers otherwise), trimmed until it fits the grid.
+    //   why: a bought ship flies straight out of the yard, and NPCs use the same fits.
     /// What it leaves the yard with: weapons in the highs, modules in the
     /// mids and lows, chosen for the role and trimmed to fit the grid.
     pub fn stock_fit(&self) -> (Vec<WeaponKind>, Vec<ModuleKind>) {
@@ -657,12 +675,15 @@ impl Design {
 // ---- modules ------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+// DECISION eve-fitting [deliberate]: Fitting works as in EVE: hulls have powergrid, CPU, internal volume and high, mid and low slots. Weapons go in highs and utility modules in mids and lows; every fitting draws power and CPU, and its volume comes out of the cargo hold.
+//   why: a well-understood fitting puzzle where trade-offs come from the hull.
 pub enum Slot {
     High,
     Mid,
     Low,
 }
 
+// DECISION module-roster [inferred]: Twelve modules. Mids: shield booster, flux capacitor, afterburner, mining laser, survey scanner, relic analyzer. Lows: armour plate, heat sink, cargo expander, gyrostabilizer, nanofiber frame, power relay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ModuleKind {
     ShieldBooster,
@@ -741,6 +762,8 @@ pub fn weapon_fit(k: WeaponKind) -> (f32, f32, f32) {
     }
 }
 
+// DECISION stacking-penalties [deliberate]: Repeated copies of a module are worth 100%, 87%, 57%, 28%, then 10%, as in EVE.
+//   why: stops a fit from stacking one module to absurd values.
 /// EVE-style diminishing returns for the `n`-th copy of a module (0-based).
 fn stacking(n: usize) -> f32 {
     [1.0, 0.87, 0.57, 0.28, 0.1].get(n).copied().unwrap_or(0.05)
@@ -891,6 +914,8 @@ pub fn fitted(h: &HullStats, guns: &[WeaponKind], mods: &[ModuleKind]) -> ShipSt
 
 /// Game days per design generation: every few days each faction's bureaus
 /// release new hulls (older ones keep flying).
+// DECISION design-generations [deliberate]: Each faction keeps a few design lines per role and tier, and every 4 game days one line is renewed with a new design. Older models keep flying.
+//   why: the yards and the traffic change over time, so there are always new ships to see.
 pub const GENERATION_DAYS: u32 = 4;
 
 /// The designs a faction currently builds for a role and tier.

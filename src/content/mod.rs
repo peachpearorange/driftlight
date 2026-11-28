@@ -14,6 +14,8 @@ use crate::sim::design::{catalog, Design, DesignKey, Role};
 use crate::sim::world::{CacheKind, CreatureKind, Galaxy, SysId};
 use glam::Quat;
 
+// DECISION models-are-keyed-values [deliberate]: Every drawable thing is named by a small key value (a ship's design key, a station's kind and faction, an asteroid variant), and its model is a pure function of that key.
+//   why: models are built once per key and cached, and nothing about them is stored in the world.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ModelKey {
     /// A generated ship design.
@@ -50,6 +52,7 @@ pub fn build(key: ModelKey, galaxy: &Galaxy) -> Model {
     }
 }
 
+// DECISION spinning-structures [inferred]: Station rings turn slowly (each at its own phase), jump gate rings turn, and acceleration gates spin three times faster.
 /// Animation for a model at time `t` (seconds) with per-instance `phase`.
 pub fn pose(key: ModelKey, bones: usize, t: f32, phase: f32) -> Pose {
     match key {
@@ -62,6 +65,8 @@ pub fn pose(key: ModelKey, bones: usize, t: f32, phase: f32) -> Pose {
     }
 }
 
+// DECISION showroom-parade [deliberate]: The showroom shows this galaxy's current fleets, then a parade of 16 factions from other galaxies, then other factions' stations, gates, caches, facilities, asteroids and every planet in the galaxy.
+//   why: shows off how far the generator reaches beyond what one galaxy uses.
 /// Factions from other galaxies in the showroom parade.
 const PARADE: usize = 16;
 

@@ -25,6 +25,8 @@ use crate::rng::Gen;
 use glam::{Quat, Vec3};
 
 const SITE_TICK: f32 = 20.0;
+// DECISION site-lifetime [inferred]: Sites last about three game days (give or take 30%), but never vanish while you're in or near them; a cleared site fades within half a day.
+//   why: the map refreshes, and sites don't disappear mid-run.
 /// How long a site lingers before the galaxy forgets it.
 const SITE_LIFE: f64 = DAY_LENGTH * 3.0;
 
@@ -44,6 +46,7 @@ fn site_name(g: &mut Gen, kind: SiteKind) -> String {
 }
 
 /// Add a site of `kind` to `sys`.
+// DECISION site-placement [inferred]: Sites lie 12 to 40 km from the star, are held by whichever pirates raid that system, and have a level from 1 to 3. Their pockets lie 160 km off the ecliptic.
 pub fn spawn_site(w: World, sys: SysId, kind: SiteKind, at: Option<Vec3>) -> World {
     let (id, w) = w.fresh_id();
     let faction = w.galaxy.pirates_near(sys);
@@ -76,6 +79,7 @@ pub fn spawn_site(w: World, sys: SysId, kind: SiteKind, at: Option<Vec3>) -> Wor
     }
 }
 
+// DECISION sites-per-system [inferred]: Every system always has one pirate base and one set of ruins; lawless systems (independent, pirate, or bordering pirate space) also have a hideout. Battle wreckage only appears after fleet battles.
 /// What each system should have on offer.
 fn wanted(w: &World, sys: &StarSystem) -> Vec<SiteKind> {
     let lawless = sys.owner == INDEPENDENT || sys.owner.is_pirate() || sys.lanes.iter().any(|&l| w.sys(l).owner.is_pirate());
@@ -113,6 +117,8 @@ fn upkeep(w: World) -> World {
 
 // ---- scanning ------------------------------------------------------------------------
 
+// DECISION scanning [deliberate]: Holding the scanner resolves every signature in the system at once, faster the closer you are. The HUD shows a fuzzy circle that starts up to 22 km off and shrinks as the scan converges, so you triangulate by flying toward it.
+//   why: scanning is a flying activity, not a minigame.
 /// How long a full resolve takes at range `d` with strength `k`: seconds.
 pub fn scan_rate(sig: f32, d: f32, k: f32) -> f32 {
     k * 0.06 / (sig * (1.0 + d / 25_000.0))
@@ -165,6 +171,7 @@ fn guard_design(g: &mut Gen, f: FactionId, generation: u32, heavy: bool) -> Desi
     *g.pick(&catalog(f, role, tier, generation, 3))
 }
 
+// DECISION legendary-ships [deliberate]: Legendary ships have 2.5x hull and 1.5x flux capacity, and every gun carries the same legendary effect.
 /// Make `s` a legendary: tougher, legendary guns, a star on the name.
 pub fn legendary(s: Ship, fx_: LegendFx) -> Ship {
     let fit = ShipStats { hull: s.fit.hull * 2.5, flux_cap: s.fit.flux_cap * 1.5, ..s.fit };
@@ -188,6 +195,7 @@ fn add_cache(w: World, site: &Site, kind: CacheKind, pos: Vec3) -> World {
     World { caches: w.caches.update(id, c), ..w }
 }
 
+// DECISION site-contents [inferred]: Hideouts hold 1 + level guards and a strongbox. Base pockets hold 2 + level + depth guards, getting heavier deeper in, and the last holds a legendary commander and his strongbox. Ruins hold a few guards and relic and data caches; battle wreckage holds 4 + level hulks.
 /// Populate pocket `k` of a gated site (or, for open sites, the site itself).
 fn populate(w: World, site: &Site, k: u8) -> World {
     let centre = if site.kind.rooms() > 0 { site.room_centre(k) } else { site.pos };
@@ -224,6 +232,8 @@ pub fn room_clear(w: &World, site: &Site, k: u8) -> bool {
     !w.ships.values().any(|s| matches!(s.brain, Brain::Guard { site: id, .. } if id == site.id) && site.room_at(s.body.pos) == Some(k))
 }
 
+// DECISION lazy-sites [inferred]: A site's guards and caches only appear when the player comes within 9 km or enters its pocket.
+//   why: no cost for sites nobody visits.
 /// Open sites come alive as the player arrives.
 fn wake(w: World) -> World {
     let Some(me) = w.player_ship().cloned() else { return w };
@@ -244,6 +254,8 @@ pub fn gate_here(w: &World) -> Option<(Site, Option<u8>)> {
     })
 }
 
+// DECISION locked-pocket-gates [deliberate]: An acceleration gate out of a pocket stays locked until every guard in that pocket is dead. The last pocket's gate leads home.
+//   why: each pocket is a fight you must win to go deeper.
 /// Ride an acceleration gate (the player and their wingmen).
 pub fn accelerate(w: World, site: &Site, from: Option<u8>) -> World {
     let rooms = site.kind.rooms();
@@ -298,6 +310,7 @@ pub fn start_cracking(w: World, id: Id) -> World {
     w.with_player(|p| Player { cracking: Some(id), ..p }).note(msg, INFO)
 }
 
+// DECISION cache-loot [inferred]: Relic caches yield exotics, optics, crystal and sometimes a legendary weapon (more likely at higher levels); data cores yield credits, circuits and electronics; strongboxes credits, munitions, components and a level-scaled chance of a legendary; hulks lots of components and rarely a legendary.
 fn loot(w: World, c: &Cache) -> World {
     let lvl = c.level as f32;
     let ((cargo, credits, scrap, items), w) = w.roll(|g| {
@@ -349,6 +362,8 @@ fn crack(w: World, dt: f32) -> World {
     if w.view.mode != Mode::Flight || me.system != c.system || c.pos.distance(me.body.pos) > CACHE_RANGE + me.stats().radius + 40.0 {
         return stop(w, "Cracking interrupted: out of range.");
     }
+    // DECISION hold-still-to-crack [deliberate]: Cracking a cache needs you to stay within range and almost still. Relic and data caches throw security spikes that wear down integrity, and at zero the contents are destroyed. Analyzers and engineers crack faster and soften the spikes.
+    //   why: cracking is a tense pause, best done once the area is clear.
     if me.body.vel.length() > 45.0 {
         return stop(w, "Cracking interrupted: hold still.");
     }

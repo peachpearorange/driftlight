@@ -14,10 +14,12 @@ use glam::Vec3;
 const BAD: Vec3 = Vec3::new(1.0, 0.5, 0.4);
 const GOOD: Vec3 = Vec3::new(0.5, 1.0, 0.6);
 
+// DECISION trade-in [inferred]: Buying a ship trades in your old hull for half its price, along with its stock fittings. Legendary and tuned guns go to your stash instead, crew beyond the new hull's bunks stay behind, and cargo that won't fit is lost.
 pub fn trade_in(s: &Ship) -> i64 {
     s.stats().price / 2
 }
 
+// DECISION yard-stock [inferred]: A yard offers up to six of its faction's current designs for the roles it builds, rotating daily. Each hull needs a minimum standing with the faction to buy.
 /// The hulls on offer at a station today (at most six).
 pub fn offers(w: &World, station: Id) -> Vec<DesignKey> {
     let Some(st) = w.stations.get(&station) else { return vec![] };
@@ -95,6 +97,7 @@ pub fn buy(w: World, station: Id, key: DesignKey) -> World {
     }
 }
 
+// DECISION half-price-resale [inferred]: Weapons and modules resell for half price.
 /// Half price back for anything you unbolt.
 pub fn resale(k: WeaponKind) -> i64 {
     k.stats().price / 2
@@ -180,6 +183,7 @@ pub fn fit_module(w: World, station: Id, kind: ModuleKind) -> World {
         return w.note(why_not(&r), BAD);
     }
     let next = next.refit();
+    // DECISION fittings-vs-cargo [inferred]: You can't fit or remove a module if the change would leave your cargo with nowhere to go; sell some first.
     // Fittings that eat the hold can leave cargo with nowhere to go.
     if crate::sim::world::cargo_total(&next.cargo) > next.stats().cargo {
         return w.note("That would crowd out your cargo. Sell some first.", BAD);

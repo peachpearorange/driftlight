@@ -8,6 +8,8 @@ use glam::{Quat, Vec2, Vec3};
 use im::{OrdMap, Vector};
 use std::rc::Rc;
 
+// DECISION eight-systems [default]: A galaxy has 8 star systems.
+//   alt: more systems, now that factions and ships are unlimited.
 const SYSTEM_COUNT: usize = 8;
 
 /// A ship fresh from the yard: the design's stock fit, full hull, empty hold.
@@ -30,6 +32,7 @@ pub fn new_ship(id: Id, name: &str, design: DesignKey, system: SysId, body: Body
         fit: Design::of(design).hull_stats_unfitted(),
         cargo: OrdMap::new(),
         ore_acc: 0.0,
+        // DECISION npc-wallets [default]: Every new NPC ship starts with 6,000 cr to trade with.
         credits: 6_000,
         brain,
         controls: Controls::default(),
@@ -48,11 +51,13 @@ pub fn new_ship(id: Id, name: &str, design: DesignKey, system: SysId, body: Body
     Ship { hull: ship.fit.hull, ..ship }
 }
 
+// DECISION starter-ship [inferred]: Players start, and restart after death, in a light independent courier: one of 7 designs, picked by the galaxy seed.
 /// The hull a new pilot starts in: a light independent courier.
 pub fn starter(seed: u64) -> DesignKey {
     DesignKey { faction: INDEPENDENT, role: Role::Courier, tier: 0, seed: (seed % 7) as u32 }
 }
 
+// DECISION star-classes [inferred]: Each system has one star: a yellow, orange or red dwarf, a white star, or a blue giant, sized to match.
 fn star_for(g: &mut Gen) -> Star {
     let (class, color, r): (&'static str, Vec3, (f32, f32)) = *g.pick(&[
         ("G yellow dwarf", Vec3::new(1.0, 0.9, 0.72), (1800.0, 2400.0)),
@@ -77,6 +82,8 @@ fn sky_for(g: &mut Gen) -> Sky {
     Sky { a: crate::gfx::texel::hex(a), b: crate::gfx::texel::hex(b), axis: g.unit_vec3(), seed: g.range(0.0, 100.0) }
 }
 
+// DECISION planet-layout [inferred]: Each system has 2 to 4 planets 10 km apart: hot rocky worlds innermost, temperate or icy ones next, gas and ice giants further out. Most giants and a few ice worlds have rings.
+//   why: a plausible-looking system at a glance.
 fn planets_for(g: &mut Gen, sys_name: &str) -> Vec<Planet> {
     let n = g.int(2, 4) as usize;
     (0..n)
@@ -106,6 +113,8 @@ fn planets_for(g: &mut Gen, sys_name: &str) -> Vec<Planet> {
         .collect()
 }
 
+// DECISION lane-network [inferred]: Systems are scattered on the map at least 18 units apart and joined by a minimum spanning tree plus the three shortest extra lanes.
+//   why: every system is reachable and there are a few loops, so routes have alternatives.
 /// Lay out system positions on the map and connect them with a minimum
 /// spanning tree plus a few extra short lanes (so there are loops).
 fn layout(g: &mut Gen) -> (Vec<Vec2>, Vec<(usize, usize)>) {
@@ -133,6 +142,7 @@ fn layout(g: &mut Gen) -> (Vec<Vec2>, Vec<(usize, usize)>) {
     (pts, edges)
 }
 
+// DECISION settlement-by-ethos [deliberate]: Which stations a system gets depends on its owner: traders build hubs, farms and foundries; industrials outposts, refineries and foundries; navies shipyards and hubs; pirates dens and outposts; collectives farms, shipyards and refineries. Each system gets 2 or 3.
 fn station_kinds(owner: FactionId) -> &'static [StationKind] {
     if owner == INDEPENDENT {
         return &[StationKind::Hub, StationKind::Refinery, StationKind::Shipyard];
@@ -146,6 +156,8 @@ fn station_kinds(owner: FactionId) -> &'static [StationKind] {
     }
 }
 
+// DECISION galaxy-factions [deliberate]: Each galaxy picks one faction of each ethos the economy needs (mercantile, industrial, military, pirate) plus one or two wildcards, from the whole id space.
+//   why: the economy always works, and no two galaxies have the same factions.
 /// Which factions live in this galaxy: one of each temperament the economy
 /// needs, plus one or two wildcards. All drawn from the endless id space.
 fn factions_for(g: &mut Gen) -> Vec<FactionId> {
@@ -172,6 +184,8 @@ pub fn new_world(seed: u64) -> World {
     let mut g = Gen::seeded(seed);
     let (map, lanes) = layout(&mut g);
 
+    // DECISION territories [inferred]: The start system belongs to the trading faction, one system is independent, every galaxy faction owns at least one, and the rest go to the four core factions.
+    //   why: a safe, well-supplied start.
     // Faction territories: the start system belongs to a trading power.
     let factions = factions_for(&mut g);
     let mut owners: Vec<FactionId> = factions.iter().copied().chain([INDEPENDENT]).collect();
@@ -192,6 +206,7 @@ pub fn new_world(seed: u64) -> World {
             let id = SysId(i as u8);
             let star = star_for(&mut g);
             let clear = star.radius + 1_500.0;
+            // DECISION asteroid-fields [inferred]: Each system has 1 or 2 asteroid fields (always 2 under an industrial owner) of 22 to 32 rocks, each mixing ore with ice or crystal.
             let n_fields = if owners[i].ethos() == Ethos::Industrial && owners[i] != INDEPENDENT { 2 } else { g.int(1, 2) as usize };
             let field_ids = (0..n_fields)
                 .map(|_| {
@@ -219,6 +234,8 @@ pub fn new_world(seed: u64) -> World {
             }
         })
         .collect();
+    // DECISION fauna [inferred]: Lumen rays live in the start system and every third system after it; void eels in about 60% of another third.
+    //   why: something to look at near the start.
     // Fauna in a few quiet systems.
     for (i, sys) in systems.iter_mut().enumerate().skip(1) {
         if i % 3 == 1 {
@@ -251,6 +268,8 @@ pub fn new_world(seed: u64) -> World {
         }
     }
 
+    // DECISION gate-placement [deliberate]: Each gate sits in the direction of the system it leads to on the galaxy map, 7 km past the star.
+    //   why: the map and the sky agree, so you can navigate by eye.
     // Gates face the neighbouring system's map direction.
     let mut gates = OrdMap::new();
     for sys in &galaxy.systems {
@@ -271,6 +290,7 @@ pub fn new_world(seed: u64) -> World {
         }
     }
 
+    // DECISION starting-state [inferred]: The player starts docked at the start system's hub with 3,000 cr, a starter courier, help shown, and -30 standing with pirates.
     // The player starts docked at a hub in system 0.
     let home = stations.values().find(|s| s.system == SysId(0)).map(|s| s.id).unwrap();
     let home_pos = stations[&home].pos;
@@ -331,6 +351,7 @@ pub fn new_world(seed: u64) -> World {
         timers: Timers::default(),
     };
     let world = World { next_id: next, ..world };
+    // DECISION prepopulated-world [inferred]: Traffic and sites are spawned before the player first looks, so the galaxy is already busy.
     // Let the economy and traffic settle before the player looks.
     let world = super::spawn::populate_all(world);
     let world = super::sites::seed(world);
@@ -344,6 +365,7 @@ pub fn spawn_asteroid(g: &mut Gen, id: Id, field: usize, f: &AsteroidField) -> A
     let roll = g.f32();
     let mut acc = 0.0;
     let ore = f.ores.iter().find(|(_, p)| { acc += p; roll < acc }).map_or(Commodity::Ore, |(c, _)| *c);
+    // DECISION asteroid-sizes [default]: Asteroids are 6 to 34 m across, with one in eight boulders 2.2x bigger; ore content grows with size squared.
     let radius = g.range(6.0, 34.0) * if g.chance(0.12) { 2.2 } else { 1.0 };
     Asteroid {
         id,

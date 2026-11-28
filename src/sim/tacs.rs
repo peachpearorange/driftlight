@@ -15,10 +15,14 @@ use super::world::*;
 use glam::Vec3;
 
 /// TACS works out to this range.
+// DECISION tacs-range-and-ap [inferred]: TACS works on a ship within 3 km, and action points regain 6 a second in sim time, so they barely refill while TACS slows time.
+//   why: you can't chain TACS turns back to back.
 pub const TACS_RANGE: f32 = 3_000.0;
 /// Action points regained per second (sim time, so they crawl in TACS too).
 const AP_REGEN: f32 = 6.0;
 
+// DECISION tacs-hit-chance [deliberate]: TACS hit chance falls with range and with the target's speed relative to you, rises with its size and your gunners' skill, and is scaled by the subsystem's exposure, always between 5% and 95%.
+//   why: the numbers are shown before you commit, as in VATS, so the odds have to be legible.
 /// Chance to hit `sub` on `t` from `me`.
 pub fn chance(w: &World, me: &Ship, t: &Ship, sub: Subsystem) -> f32 {
     let d = me.body.pos.distance(t.body.pos);
@@ -65,6 +69,7 @@ pub fn execute(w: World) -> World {
         return w;
     }
     let st = effective_stats(&w, &me);
+    // DECISION tacs-shots [inferred]: A TACS hit is worth 60% of your guns' combined damage per second: it knocks a chunk off the subsystem and deals 80% of that as energy damage. Disabling shields drops them, and disabling the reactor overloads the ship.
     let punch = me.mounts.iter().map(|m| m.stats()).filter(|s| !s.guided).map(|s| s.damage / s.cooldown.max(0.1)).sum::<f32>().max(20.0) * 0.6 * st.gunnery;
     let n = t.queue.len() as f32;
     let w = w.with_player(|p| Player { ap: p.ap - TACS_COST * n, ..p });

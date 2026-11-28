@@ -19,6 +19,8 @@ use std::rc::Rc;
 /// (0 = as authored, 1 = mirror-smooth). Lets one hull carry continents.
 pub type Field = Rc<dyn Fn(Vec3) -> Vec4>;
 
+// DECISION convex-parts [deliberate]: Every model is a list of convex hulls, each with one material and riding one bone. Shapes are point clouds whose surface is their convex hull.
+//   why: one robust primitive composes into anything, models stay plain values, and convex parts make rigid skinning, bevels and ray casts simple.
 #[derive(Clone)]
 pub struct Part {
     pub shape: Shape,
@@ -53,6 +55,8 @@ pub fn part(shape: Shape, mat: Mat) -> Part {
 // ---- layered materials ------------------------------------------------------------
 
 /// How a layer paints its band.
+// DECISION placement-layers [deliberate]: A part can carry one layer: a second material (overlay, lit windows, light strip or trim paint) confined by a rule: an axis, a band along it, which faces qualify, and whether spacing runs straight or around an axis.
+//   why: windows land on walls and trim on bands without hand-placing them, and panes keep their pitch around rings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LayerKind {
     /// The layer material replaces the base inside the band.

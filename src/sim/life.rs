@@ -6,6 +6,8 @@ use crate::rng::hash01;
 use glam::{Quat, Vec3};
 use im::Vector;
 
+// DECISION creature-behaviour [inferred]: Creatures drift slowly between points near their home and ignore you until hurt; then they flee from the player at 3.5x speed, beating faster, for 12 s.
+//   why: harmless scenery that reacts, not monsters.
 fn swim(c: Creature, w: &World, dt: f32) -> Creature {
     let speed = match c.kind {
         CreatureKind::LumenRay => 28.0,

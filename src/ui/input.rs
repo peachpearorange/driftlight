@@ -30,6 +30,7 @@ impl Input {
     }
 }
 
+// DECISION key-bindings [inferred]: Controls follow common space-sim habits: WASD to thrust and strafe, Space and Ctrl to lift, Q/E to roll, Shift to boost, C for cruise, Tab/T to target, G for autopilot, F to dock or interact, J to jump, M for the map, Z for shields, X to vent, B to scan, V for TACS, number keys for station tabs.
 pub fn key_msg(mode: Mode, k: KeyCode) -> Option<Msg> {
     use KeyCode::*;
     let flying = matches!(mode, Mode::Flight);
@@ -106,6 +107,7 @@ pub fn pilot(w: World, input: &Input) -> World {
     let Some(me) = w.player_ship().cloned() else { return w };
     let thrust = Vec3::new(input.axis(A, D), input.axis(LeftControl, Space), input.axis(W, S));
     let mut turn = Vec3::new(input.axis(Down, Up), input.axis(Right, Left), input.axis(E, Q));
+    // DECISION mouse-steering [inferred]: By default the mouse steers like a virtual joystick: the offset from screen centre sets the turn rate, with a small dead zone. N toggles it off for arrow-key steering.
     if w.view.mouse_steer && !input.over_ui && input.screen.y > 0.0 {
         let off = (input.mouse - input.screen * 0.5) / (input.screen.y * 0.32);
         let dead = |x: f32| if x.abs() < 0.06 { 0.0 } else { (x - 0.06 * x.signum()) / 0.94 };
@@ -114,10 +116,14 @@ pub fn pilot(w: World, input: &Input) -> World {
     }
     let manual = thrust != Vec3::ZERO || input.axis(Down, Up) != 0.0 || input.axis(Right, Left) != 0.0;
     let threat = w.ships.values().any(|o| o.system == me.system && o.body.pos.distance(me.body.pos) < 1_500.0 && hostile(&w, &me, o));
+    // DECISION cruise-cutout [deliberate]: Cruise drops out automatically when a hostile comes within 1.5 km.
+    //   why: you can't be ambushed at nine times speed with no way to react, and you can't skip fights by cruising through them.
     let w = if threat && w.view.cruise { w.with_view(|v| View { cruise: false, ..v }).note("Hostiles near: cruise disengaged.", Vec3::new(1.0, 0.5, 0.4)) } else { w };
+    // DECISION manual-overrides-autopilot [inferred]: Any thrust or keyboard steering cancels the autopilot.
     let w = if manual && w.view.autopilot { w.with_view(|v| View { autopilot: false, ..v }) } else { w };
     let fire = input.buttons[0] && !input.over_ui;
     let mine = input.buttons[1] && !input.over_ui;
+    // DECISION mouse-buttons [inferred]: Left mouse fires guns, right mouse runs the mining beam, middle mouse or R fires missiles; clicks over UI never shoot.
     let fire2 = (input.buttons[2] && !input.over_ui) || input.down(R);
     let (shield, vent) = (w.view.shields, input.down(X));
     if w.view.autopilot {

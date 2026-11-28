@@ -6,6 +6,7 @@ use super::world::*;
 use crate::fp::filter_vals;
 use glam::Vec3;
 
+// DECISION scoop-pods [inferred]: Pods are scooped automatically when you fly within 70 m (plus your radius), taking what fits in the hold. Pods last 4 minutes, or 16 if they hold loot.
 pub const SCOOP_RANGE: f32 = 70.0;
 pub const POD_LIFETIME: f32 = 240.0;
 
@@ -28,6 +29,7 @@ pub fn scrap_from(g: &mut crate::rng::Gen, r: f32, rich: f32) -> Parts {
     p
 }
 
+// DECISION wreck-loot [inferred]: A destroyed ship drops a pod holding 20-60% of its cargo, some salvaged alloy, electronics or munitions, components by hull size, up to 8% of its credits and, from a legendary, its legendary weapon (half the time already tuned). Legendaries drop three times the components.
 /// What a destroyed ship leaves behind: some of its hold, components, and
 /// — from a legendary — its weapon.
 pub fn wreck(w: World, s: &Ship) -> World {
@@ -104,6 +106,7 @@ fn scoop(w: World, pod: Pod) -> World {
     if scrap_n > 0 { super::fleets::affinity(w, "salvage") } else { w }
 }
 
+// DECISION scavenger-bonus [inferred]: With a Scavenger wingman at full affinity, every component pickup is 50% bigger.
 /// Add components to the player's lockers (Scavengers find more).
 pub fn gain_scrap(w: World, scrap: &Parts, n: u32) -> (World, u32) {
     let k = if w.player.perk(Persona::Scavenger) { 1.5 } else { 1.0 };

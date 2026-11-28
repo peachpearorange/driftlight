@@ -30,6 +30,8 @@ fn fmt_dist(d: f32) -> String {
     if d >= 10_000.0 { format!("{:.0}km", d / 1000.0) } else if d >= 1000.0 { format!("{:.1}km", d / 1000.0) } else { format!("{:.0}m", d) }
 }
 
+// DECISION stance-colours [inferred]: Contacts are coloured by stance: hostile ships red, others in their faction's colour, gates violet, creatures cyan, your facilities green, pods and caches gold, sites purple.
+//   why: friend or foe at a glance.
 fn stance_color(w: &World, me: &Ship, t: Target) -> Vec4 {
     match t {
         Target::Ship(id) => match w.ships.get(&id) {
@@ -79,11 +81,14 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
     v.push(line(c + Vec2::new(k, 0.0), c + Vec2::new(k * 0.4, 0.0), ACCENT, s));
     v.push(line(c - Vec2::new(0.0, k), c - Vec2::new(0.0, k * 0.4), ACCENT, s));
     v.push(line(c + Vec2::new(0.0, k), c + Vec2::new(0.0, k * 0.4), ACCENT, s));
+    // DECISION nose-marker [inferred]: A small marker shows where the nose (and the guns) point, separate from the crosshair at screen centre, since the camera lags the ship's turn.
     // Nose direction (where the guns point) can drift from the camera centre.
     if let Some(p) = cam.project(me.body.pos + me.body.forward() * 1_000.0, sc.size()) {
         v.push(Widget::Frame { r: Rect::new(p.x - 2.0 * s, p.y - 2.0 * s, 4.0 * s, 4.0 * s), c: GOOD });
     }
 
+    // DECISION contact-markers [inferred]: The HUD brackets up to 60 contacts: stations, gates and sites at any range, everything else within 6 km. Labels show only for the selected target, anything within 1.5 km and landmarks. An arrow at the screen edge points to an off-screen target, and legendaries get a gold star.
+    //   why: keeps the screen readable in a busy system.
     // Markers on contacts.
     let all = contacts(w);
     for &(t, d) in all.iter().take(60) {
@@ -177,6 +182,8 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
         }
     }
 
+    // DECISION context-prompts [inferred]: One prompt under the crosshair says what you can do right here, in priority order: an acceleration gate (or why it's locked), a cache to crack, a station to dock at (or why you can't), a jump gate.
+    //   why: the next action is always on screen, so few keys need memorising.
     // Context prompts.
     let accel = sites::gate_here(w).map(|(site, from)| match from {
         Some(k) if !sites::room_clear(w, &site, k) => ("ACCELERATION GATE LOCKED - CLEAR THE POCKET".to_string(), BAD),
@@ -466,6 +473,7 @@ fn help(sc: &Screen) -> Vec<Widget> {
 fn notes(w: &World, sc: &Screen) -> Vec<Widget> {
     let s = sc.s;
     let l = sc.line();
+    // DECISION transient-notes [inferred]: Messages show centred on screen, the last five at most, fading out after 10 to 14 s.
     let recent: Vec<&Note> = w.view.notes.iter().filter(|n| w.time - n.t < 14.0).collect();
     let recent = &recent[recent.len().saturating_sub(5)..];
     let base = if matches!(w.view.mode, Mode::Docked { .. } | Mode::Map) { sc.h - l * 6.0 - 26.0 * s } else { 26.0 * s };
@@ -505,6 +513,8 @@ fn map(w: &World, sc: &Screen) -> Vec<Widget> {
             }
         }
     }
+    // DECISION map-annotations [inferred]: The galaxy map shows each system's owner and stations, marks systems with your contracts in gold, flags hostile pirate space, fauna and ongoing battles, and lists every faction with your standing.
+    //   why: the map is where you plan, so it shows what matters for planning.
     let mission_systems: Vec<SysId> = w
         .player
         .missions

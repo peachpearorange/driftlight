@@ -81,6 +81,8 @@ pub enum MineStage {
     Sell { at: Id },
 }
 
+// DECISION brains-are-data [deliberate]: An NPC's whole mind is a plain value stored in its ship: trader, miner, patrol, pirate, escort, guard, assault flagship or raider, each with its current stage.
+//   why: AI state can be inspected, saved and tested like anything else.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Brain {
     Player,
@@ -165,6 +167,8 @@ impl Subsystem {
             Subsystem::Reactor => "REACTOR",
         }
     }
+    // DECISION subsystem-exposure [inferred]: In TACS, engines are the easiest subsystem to hit after shields, weapons are harder, and the reactor hardest, at half the base chance.
+    //   why: the reactor is the high-value shot (1.5x damage taken), so it should be the hard one.
     /// How hard it is to hit (multiplies the base chance).
     pub fn exposure(self) -> f32 {
         match self {
@@ -176,6 +180,7 @@ impl Subsystem {
     }
 }
 
+// DECISION legendary-effect-pool [inferred]: Six legendary effects: Twinned, Vampiric, Explosive, Overcharged (+35% damage, +30% flux), Rapid (30% faster) and Lucky.
 /// What makes a legendary weapon legendary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LegendFx {
@@ -224,6 +229,8 @@ pub struct Legend {
     pub mutated: bool,
 }
 
+// DECISION weapon-tunes [inferred]: Each weapon takes one workshop tune: long barrel (+40% range), capacitor (+20% damage), coolant (-35% flux), loader (-25% cycle) or gyro (no spread, +10% damage), each built from salvaged components.
+//   why: one tune per gun keeps choices meaningful and stats readable.
 /// Workshop modifications, one per weapon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Tune {
@@ -271,6 +278,8 @@ impl Tune {
     }
 }
 
+// DECISION components-weightless [inferred]: Salvaged components are kept in the workshop's lockers and weigh nothing; they never compete with cargo for hold space.
+//   why: salvage shouldn't punish traders, and component counts are small.
 /// Salvaged components: what wrecks, caches and junk break down into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Scrap {
@@ -413,6 +422,7 @@ pub struct Station {
     pub stock: OrdMap<Commodity, f32>,
 }
 
+// DECISION interaction-ranges [default]: You can dock within 420 m of a station and jump within 260 m of a gate.
 pub const STATION_RADIUS: f32 = 110.0;
 pub const DOCK_RANGE: f32 = 420.0;
 pub const GATE_RANGE: f32 = 260.0;
@@ -471,6 +481,7 @@ pub struct Facility {
     pub sold_total: i64,
     /// 0..1; a wrecked facility produces nothing until repaired.
     pub health: f32,
+    // DECISION facility-defence [inferred]: A facility can be fortified with up to three point-defence turrets.
     /// Point-defence turrets built (0..=3).
     pub defense: u8,
 }
@@ -479,6 +490,8 @@ pub const FACILITY_HP: f32 = 400.0;
 
 // ---- exploration ---------------------------------------------------------------
 
+// DECISION site-kinds [deliberate]: Four kinds of site: pirate hideouts and battle wreckage are anomalies anyone can see; pirate bases and ancient ruins are signatures that must be scanned down. Bases have three deadspace pockets, ruins one.
+//   why: an EVE-style exploration loop: see some content for free, earn the rest by scanning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SiteKind {
     /// A pirate hideout in plain sight (a combat anomaly).
@@ -540,6 +553,8 @@ pub struct Site {
     pub expires: f64,
 }
 
+// DECISION deadspace-pockets [inferred]: A site's pockets lie far out in deadspace, 30 km apart, each reached by an acceleration gate from the last.
+//   why: pockets are separate arenas without needing separate systems.
 pub const POCKET_GAP: f32 = 30_000.0;
 pub const ACCEL_RANGE: f32 = 220.0;
 
@@ -560,6 +575,7 @@ impl Site {
     }
 }
 
+// DECISION cache-kinds [inferred]: Four kinds of container: relic caches (slow, yield exotics and legendaries), data cores (credits and circuits), pirate strongboxes, and derelict hulks to cut apart. Cracking wears down security, and if integrity hits zero the contents are lost.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CacheKind {
     /// Relic: ancient hardware; cracked slowly, yields exotics and legendaries.
@@ -629,6 +645,8 @@ pub struct Wingman {
     pub wage: i64,
 }
 
+// DECISION wingman-personas [deliberate]: Wingmen have one of three personas with opinions about how you play: the Mercenary likes bounties and pay, the Idealist likes standing by allies and hunting pirates, the Scavenger likes salvage and caches. At full affinity their perk wakes.
+//   why: borrowed from Fallout 4's companions: they react to your choices, which makes play style matter.
 /// What a wingman cares about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Persona {
@@ -657,6 +675,7 @@ impl Persona {
     }
 }
 
+// DECISION wingman-orders [inferred]: Wingmen take just two orders: form up (and fight back when you do) or engage your target.
 /// Wingman orders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Orders {
@@ -749,6 +768,8 @@ pub struct Planet {
 }
 
 impl Planet {
+    // DECISION planets-on-rails [deliberate]: Planets orbit slowly on fixed rails; their position is a pure function of time.
+    //   why: the sky moves, at no simulation cost.
     /// Planets are on rails: position is a pure function of time.
     pub fn pos(&self, t: f64) -> Vec3 {
         let a = self.phase + (t as f32) * self.speed;
@@ -808,6 +829,7 @@ impl Galaxy {
         self.factions.iter().copied().filter(move |f| f.ethos() == e)
     }
 
+    // DECISION nearest-den-raids [inferred]: The pirates who prey on a system are whichever faction owns the nearest den system on the map.
     /// The raiders who prey on `sys`: whoever owns the nearest den system.
     pub fn pirates_near(&self, sys: SysId) -> FactionId {
         let here = self.sys(sys).map;
@@ -824,6 +846,8 @@ impl Galaxy {
         &self.systems[id.0 as usize]
     }
 
+    // DECISION shortest-hop-routes [default]: Routes take the fewest jumps, ignoring danger, faction ownership and distance within systems.
+    //   alt: let the player prefer safe routes.
     /// Breadth-first route between systems (excluding `from`, including `to`).
     pub fn route(&self, from: SysId, to: SysId) -> Option<Vec<SysId>> {
         if from == to {
@@ -859,6 +883,7 @@ impl Galaxy {
 
 // ---- the player & their affairs ----------------------------------------------------
 
+// DECISION mission-kinds [inferred]: Three kinds of contract: deliver sealed cargo, procure goods yourself, or kill a marked ship.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MissionKind {
     /// Carry a sealed consignment (already in your hold) to `to`.
@@ -929,6 +954,8 @@ impl Player {
     }
 }
 
+// DECISION ui-in-world [deliberate]: UI state (mode, target, camera, log, toggles) is part of the `World` value too.
+//   why: the whole frame is one value, so UI flows are tested the same way as gameplay.
 // ---- view state (UI is part of the world, too) ------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1009,6 +1036,8 @@ pub struct Tacs {
     pub queue: Vec<Subsystem>,
 }
 
+// DECISION tacs-cost [inferred]: TACS slows the sim to 6% speed, and each queued shot costs 25 of 100 action points, so a full bar buys four shots.
+//   why: VATS-like: a powerful burst you can't use constantly.
 /// Action points per queued TACS shot.
 pub const TACS_COST: f32 = 25.0;
 /// Sim speed while TACS is up.
@@ -1050,6 +1079,7 @@ pub struct Timers {
     pub raid: f32,
 }
 
+// DECISION game-time [default]: The economy ticks every 3 s, and a game day is 5 real minutes.
 pub const ECON_TICK: f32 = 3.0;
 pub const DAY_LENGTH: f64 = 300.0;
 
@@ -1092,6 +1122,7 @@ impl World {
     pub fn note(self, text: impl Into<Rc<str>>, color: Vec3) -> World {
         let mut notes = self.view.notes.clone();
         notes.push_back(Note { t: self.time, text: text.into(), color });
+        // DECISION log-length [default]: The message log keeps the last 40 notes.
         while notes.len() > 40 {
             notes.pop_front();
         }

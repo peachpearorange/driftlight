@@ -9,6 +9,8 @@ use super::world::*;
 use crate::fp::Pipe;
 use glam::Vec3;
 
+// DECISION decide-then-apply [deliberate]: Systems that make decisions read the world and return a list of events, which are then folded in. Deciding never changes the world and applying never decides.
+//   why: rules are easy to test and reorder.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Victim {
     Ship(Id),
@@ -37,6 +39,7 @@ pub fn apply(w: World, e: Event) -> World {
         Event::Damage { victim, amount, dtype, by, at } => super::combat::damage(w, victim, amount, dtype, by, at),
         Event::Fx(fx) => {
             let mut v = w.fx.clone();
+            // DECISION fx-cap [default]: At most 1,500 visual effects exist at once; new ones beyond that are dropped.
             if v.len() < 1500 {
                 v.push_back(fx);
             }

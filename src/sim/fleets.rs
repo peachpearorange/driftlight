@@ -25,6 +25,7 @@ use crate::rng::Gen;
 use glam::{Quat, Vec3};
 use std::rc::Rc;
 
+// DECISION battle-cadence [default]: A fleet battle can start every 170 s if none is running, and lasts up to 7 minutes. A raid on the player's facilities can come every 260 s.
 const BATTLE_EVERY: f32 = 170.0;
 const BATTLE_LENGTH: f64 = 420.0;
 const RAID_EVERY: f32 = 260.0;
@@ -32,6 +33,7 @@ const RAID_EVERY: f32 = 260.0;
 const NEWS: Vec3 = Vec3::new(1.0, 0.75, 0.4);
 const GOOD: Vec3 = Vec3::new(0.5, 1.0, 0.6);
 
+// DECISION wedge-formation [inferred]: Squads fly a wedge: escorts alternate left and right behind the leader, each row further back, spaced by the leader's size.
 /// Formation slot `i` (0-based) in a wedge behind the leader.
 pub fn slot(i: usize, spacing: f32) -> Vec3 {
     let row = (i / 2 + 1) as f32;
@@ -67,6 +69,7 @@ fn pick_design(g: &mut Gen, f: FactionId, roles: &[Role], tiers: &[u8], generati
 
 // ---- battles --------------------------------------------------------------------------
 
+// DECISION battle-causes [inferred]: Battles come from quarrels: pirates raiding any lawful system, or two neighbouring owners whose relation is below -0.4 meeting on the border.
 /// Pairs of factions with a quarrel, and where they'd fight it.
 fn quarrels(w: &World) -> Vec<(SysId, FactionId, FactionId)> {
     w.galaxy
@@ -82,6 +85,7 @@ fn quarrels(w: &World) -> Vec<(SysId, FactionId, FactionId)> {
         .collect()
 }
 
+// DECISION fleet-composition [inferred]: Each side brings two squads: a capital flagship (a gunship for factions without capitals) with 3 to 5 fighters and gunships, and a second gunship with 2 to 4 more. They meet 9 to 16 km from the star.
 fn fleet_for(g: &mut Gen, f: FactionId, generation: u32) -> (DesignKey, Vec<DesignKey>, DesignKey, Vec<DesignKey>) {
     let flag_role = if f.get().builds(Role::Capital) { Role::Capital } else { Role::Gunship };
     let tier = *g.pick(&[1u8, 2]);
@@ -147,6 +151,8 @@ fn end_battle(w: World, b: &Battle) -> World {
         }
     });
     let w = World { ships, battles: w.battles.without(&b.id), ..w };
+    // DECISION choosing-sides [deliberate]: You pick a side in a battle just by killing the other side's ships; each kill pays a combat bounty from your side. If your side wins, you get 1,500 cr plus 900 per kill and +10 standing (rippled).
+    //   why: joining a battle needs no menu or commitment.
     // The player sided with whoever's enemies they killed.
     let ally = if b.player_kills[1] > b.player_kills[0] { Some(0) } else if b.player_kills[0] > 0 { Some(1) } else { None };
     let w = match (winner, ally) {
@@ -165,6 +171,7 @@ fn end_battle(w: World, b: &Battle) -> World {
             w.note(msg, NEWS)
         }
     };
+    // DECISION battle-wreckage [inferred]: A battle with at least four losses leaves a wreckage site behind to salvage.
     // What's left of the dead becomes a salvage field.
     if b.losses[0] + b.losses[1] >= 4 {
         super::sites::spawn_site(w, b.system, SiteKind::Wrecks, Some(b.pos))
@@ -216,12 +223,15 @@ pub fn on_ship_lost(w: World, s: &Ship, by: Id) -> World {
     }
     let t = w.time;
     let name = s.name.clone();
+    // DECISION wingmen-eject [deliberate]: Wingmen never die: when their ship is destroyed they eject, and they relaunch beside you 0.4 game days later.
+    //   why: companions you've built affinity with shouldn't be lost to one bad fight.
     let wingmen = w.player.wingmen.iter().map(|m| if m.ship == Some(s.id) { Wingman { ship: None, down_until: t + DAY_LENGTH * 0.4, ..m.clone() } } else { m.clone() }).collect();
     w.with_player(|p| Player { wingmen, ..p }).note(format!("{} ejects! They'll be back in the fight before long.", name), Vec3::new(1.0, 0.6, 0.4))
 }
 
 // ---- wingmen --------------------------------------------------------------------------
 
+// DECISION wingman-hiring [inferred]: Each station offers two pilots a day (pure in station and day), flying fighters or gunships built by the station's faction (independent ships at pirate stations). They start with 0 to 30 affinity.
 /// Pilots looking for a berth on your wing. Pure in (station, day).
 pub fn candidates(w: &World, station: Id) -> Vec<Wingman> {
     let Some(st) = w.stations.get(&station) else { return vec![] };
@@ -240,6 +250,7 @@ pub fn candidates(w: &World, station: Id) -> Vec<Wingman> {
         .collect()
 }
 
+// DECISION two-wingmen [default]: At most two wingmen. Hiring costs a sixth of their ship's price plus 1,000 cr, and they draw 120 to 280 cr a day.
 pub const MAX_WINGMEN: usize = 2;
 
 pub fn hiring_fee(m: &Wingman) -> i64 {
@@ -287,6 +298,8 @@ pub fn follow(w: World, from: SysId, to: SysId, pos: Vec3, rot: Quat) -> World {
     })
 }
 
+// DECISION wingmen-keep-up [inferred]: Wingmen launch around you when you undock, and any left behind (in another system, or more than 30 km away) are teleported back into formation.
+//   why: no babysitting companions across the map.
 /// Keep wingmen flying: launch them when they're fit and you're out, and
 /// let stragglers catch up.
 fn wing_upkeep(w: World) -> World {
@@ -318,6 +331,7 @@ fn wing_upkeep(w: World) -> World {
     })
 }
 
+// DECISION persona-reactions [inferred]: Mercenaries like kills on pirates and enemies, cracked caches and winning with allies. Idealists like killing pirates and defending allies, and hate killing innocents (-15). Scavengers like salvage and cracked caches (+6), and dislike killing innocents. At -100 affinity a wingman quits.
 /// How a persona takes something the player did.
 fn reaction(p: Persona, what: &str) -> f32 {
     match (p, what) {
@@ -370,6 +384,7 @@ pub fn affinity(w: World, what: &str) -> World {
 
 // ---- raids -----------------------------------------------------------------------------
 
+// DECISION facility-raids [inferred]: Raids send a squad of 2 or 3 pirate fighters and gunships at one of your working facilities from 3.5 km out, one raid at a time.
 fn raid(w: World) -> World {
     let targets: Vec<Facility> = w.facilities.values().filter(|f| f.health > 0.0).cloned().collect();
     if targets.is_empty() || w.ships.values().any(|s| matches!(s.brain, Brain::Raider { .. })) {
@@ -395,6 +410,7 @@ fn raid(w: World) -> World {
     w.note(msg, Vec3::new(1.0, 0.45, 0.35))
 }
 
+// DECISION turret-defence [inferred]: Facility turrets fire twice a second at raiders and anything hostile to the player within 1.6 km, doing 9 energy damage per turret level.
 /// Facility turrets: point defence against anything hostile close by.
 fn defences(w: World) -> World {
     let shots: Vec<Projectile> = w

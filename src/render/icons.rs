@@ -5,6 +5,7 @@
 //! `G` dark green, `c` cyan, `b` blue, `B` navy, `p` purple, `P` pink,
 //! `n` brown, `t` tan. Monochrome emblems use `w` and are tinted at draw time.
 
+// DECISION pixel-icons [inferred]: Icons are hand-drawn 9x9 pixel pictograms in a fixed 19-colour palette, written as strings in the code; monochrome emblems are tinted per faction.
 use crate::ui::widgets::Icon;
 
 pub const SIZE: u32 = 9;

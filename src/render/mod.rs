@@ -23,6 +23,8 @@ use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use miniquad::*;
 use std::collections::HashMap;
 
+// DECISION render-passes [deliberate]: The scene renders in linear HDR into an offscreen target, optionally at low resolution for a pixel-art look, then is upscaled to the window, with the UI drawn on top at full resolution.
+//   why: the pixel look can be toggled without touching the UI, and bloom stays smooth either way.
 const MAX_BONES: usize = 16;
 const SHADOW_SIZE: u32 = 2048;
 const BLOOM_LEVELS: usize = 6;
@@ -229,6 +231,7 @@ fn mesh_attributes() -> Vec<VertexAttribute> {
         .collect()
 }
 
+// DECISION grading [default]: The look is graded by a handful of numbers kept together: sky light strength, sun strength 6, exposure 1.1, bloom threshold 1.1 and strength 0.55, saturation 1.08, vignette 0.55.
 /// Tunables for the look. Kept together so grading is one place.
 mod look {
     /// Diffuse and specular strength of the baked-sky environment light.
@@ -293,6 +296,8 @@ impl Renderer {
             &[],
             vec![UniformDesc::new("view_proj", UniformType::Mat4), UniformDesc::new("bones", UniformType::Mat4).array(MAX_BONES)],
         );
+        // DECISION shadow-map [deliberate]: One orthographic 2048 shadow map from the sun, centred on whatever the camera is looking at (420 m around the player in flight), snapped to whole texels so shadows don't crawl, rendering back faces only, with 3x3 soft filtering.
+        //   why: crisp shadows where you're looking, at a fixed cost.
         // Back faces only: closed convex hulls then never shadow their own lit side.
         let shadow = c.new_pipeline(
             &[BufferLayout::default()],
@@ -542,6 +547,8 @@ impl Renderer {
             sky_axis: v4(sys.sky.axis, sys.sky.seed),
             sun_dir: v4(sun, 0.0),
             sun_color: v4(sys.star.color, 1.0),
+            // DECISION pixel-stars [deliberate]: Background stars are drawn each frame as round points exactly one target pixel across.
+            //   why: they stay crisp at any resolution or pixel size.
             // Angular size of one target pixel, so stars stay pixel-sized.
             sky_params: [2.0 * (crate::ui::camera::FOV_Y * 0.5).tan() / target_h, 0.0, 0.0, 0.0],
         };
@@ -625,6 +632,7 @@ impl Renderer {
             .flat_map(|s| match *s {
                 Sprite::Point { pos, size, color } | Sprite::Bubble { pos, size, color } => {
                     let (r, u) = (right * size, up * size);
+                    // DECISION near-glow-fade [inferred]: Glows fade out as the camera reaches them, so a light in front of the lens never floods the frame.
                     // A point light right in front of the lens would flood the
                     // frame; fade lights out as the camera reaches them.
                     let fade = match s {
@@ -735,6 +743,7 @@ fn ortho(l: f32, r: f32, b: f32, t: f32, n: f32, f: f32) -> Mat4 {
     )
 }
 
+// DECISION showroom-key-light [inferred]: In flight the only light is the system's star; the showroom uses a studio key light from high on the left.
 /// Where the light comes from (camera-relative). In flight that's the star;
 /// the showroom uses a studio key light from high on the left.
 fn sun_position(w: &World, cam: &CamMats, focus: Option<Vec3>) -> Vec3 {
@@ -863,6 +872,8 @@ fn effects(w: &World, cam: &CamMats, here: SysId) -> Vec<Sprite> {
             Sprite::Beam { a: rel(muzzle), b: rel(hit), width: 1.6 + (w.time as f32 * 30.0).sin() * 0.4, color: Vec3::new(1.0, 0.7, 0.3) }
         })
     }));
+    // DECISION legendary-halo [inferred]: Legendary ships carry a pulsing gold halo above them.
+    //   why: you can spot one across a fight.
     // Legendaries burn with a golden halo.
     v.extend(w.ships.values().filter(|s| s.system == here && s.legend.is_some()).map(|s| {
         let pulse = 0.7 + 0.3 * (w.time as f32 * 3.0 + s.id as f32).sin();
@@ -870,6 +881,8 @@ fn effects(w: &World, cam: &CamMats, here: SysId) -> Vec<Sprite> {
     }));
     v.extend(w.ships.values().filter(|s| s.system == here && s.shielded()).map(|s| {
         let k = s.flux_frac();
+        // DECISION shield-colour [inferred]: Shield bubbles shift from blue to violet and brighten as flux rises; your own bubble stays faint until it's under load.
+        //   why: you can read a ship's flux state from its shield, and yours doesn't hide the view.
         // Your own bubble wraps the camera's view; keep it faint until it's working.
         let own = if s.is_player() { 0.25 + 0.75 * k } else { 1.0 };
         let color = Vec3::new(0.3, 0.75, 1.0).lerp(Vec3::new(0.85, 0.45, 1.0), k) * (0.55 + 0.6 * k) * own;

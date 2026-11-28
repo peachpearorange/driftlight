@@ -22,6 +22,8 @@ const R_INNER: u8 = 3;
 const R_OUTER: u8 = 4;
 const TAIL: [u8; 4] = [5, 6, 7, 8];
 
+// DECISION hand-built-creatures [inferred]: The two creatures are the one hand-modelled content in the game: a 34 m manta-like lumen ray and a long void eel, both in organic materials with bioluminescent spots.
+//   alt: grow creatures from a genome too, like ships.
 /// A manta-like drifter, ~34 m across, lit by bioluminescent freckles.
 pub fn lumen_ray() -> Model {
     let m = Model::new()
@@ -62,6 +64,8 @@ impl Glowing {
     }
 }
 
+// DECISION creature-animation [deliberate]: Animation is a pure function of phase: the ray flaps with the outer wing lagging the inner, its tail rippling behind; the eel swims by a travelling S-wave down 11 vertebrae.
+//   why: organic motion from a couple of sine waves, with no animation data.
 pub fn lumen_ray_pose(phase: f32) -> Pose {
     let t = phase * 1.4;
     let flap = t.sin() * 0.42;

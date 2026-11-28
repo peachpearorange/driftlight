@@ -15,6 +15,8 @@ pub struct Screen {
 }
 
 impl Screen {
+    // DECISION integer-ui-scale [inferred]: The UI scales by whole font pixels: one font pixel is the screen height divided by 330, rounded down.
+    //   why: the pixel font stays crisp at every window size.
     pub fn new(w: f32, h: f32) -> Screen {
         Screen { w, h, s: (h / 330.0).floor().max(1.0) }
     }
@@ -131,6 +133,7 @@ pub const GOOD: Vec4 = Vec4::new(0.5, 1.0, 0.6, 1.0);
 pub const BAD: Vec4 = Vec4::new(1.0, 0.4, 0.35, 1.0);
 pub const GOLD: Vec4 = Vec4::new(1.0, 0.85, 0.4, 1.0);
 
+// DECISION gradient-text [inferred]: Text and panels are drawn with a vertical gradient, a lit top fading to a deeper base.
 /// The house gradient for a text colour: a lit top fading to a deeper base.
 pub fn shade(c: Vec4) -> (Vec4, Vec4) {
     let top = c.lerp(Vec4::ONE, 0.35).with_w(c.w);

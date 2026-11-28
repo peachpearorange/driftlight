@@ -223,6 +223,7 @@ fn recipe(p: &Planet) -> BakeUniforms {
     BakeUniforms { kind: [kind, 0.0, 0.0, 0.0], seed: [s.x, s.y, s.z, g.f32()], shape, pal }
 }
 
+// DECISION ring-profile [inferred]: Rings are a lit annulus with a baked radial profile of many ringlets of varying density and tint, with the odd clean gap. They scatter light forward when seen against the sun and take the planet's shadow.
 /// Radial profile of the rings: many ringlets of varying density and tint,
 /// with the odd clean gap.
 fn ring_profile(p: &Planet) -> Vec<u8> {
@@ -258,6 +259,7 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+// DECISION planet-tilt [inferred]: Each planet has a seeded axial tilt, and its rings lie in its tilted equator.
 /// Spin axis and ring plane of a planet: a seeded tilt.
 pub fn tilt(p: &Planet) -> Quat {
     let mut g = Gen::seeded(p.seed ^ 0x711);

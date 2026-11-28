@@ -75,6 +75,8 @@ const GLYPHS: &[(char, &str)] = &[
     ('~', ".....|.....|.#...|#.#.#|...#.|.....|....."),
 ];
 
+// DECISION pixel-font [deliberate]: All text uses a hand-drawn 5x7 pixel font, uppercase only, and the whole HUD is set in it.
+//   why: matches the pixel-art look and stays legible at small sizes.
 /// The solid cell used for filled rectangles.
 pub const SOLID: char = '\u{7f}';
 

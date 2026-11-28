@@ -18,6 +18,7 @@ fn spend(p: Player, recipe: &[(Scrap, u32)]) -> Player {
     Player { scrap, ..p }
 }
 
+// DECISION crafting-replaces [inferred]: Crafting a tune onto a weapon replaces any tune it had; the old one is lost.
 /// Build `tune` onto the weapon in mount `slot` (replacing any other).
 pub fn craft(w: World, slot: usize, tune: Tune) -> World {
     let Some(me) = w.player_ship().cloned() else { return w };
@@ -33,6 +34,7 @@ pub fn craft(w: World, slot: usize, tune: Tune) -> World {
     w.with_player(|p| spend(p, tune.recipe())).with_ship(me.id, |s| Ship { mounts, ..s }).note(format!("Fitted a {} to your {}.", tune.name(), m.kind.stats().name), GOOD)
 }
 
+// DECISION stash-swaps [inferred]: Looted weapons wait in a weightless stash. Bolting one on swaps the old gun into the stash, as long as the fit still has power and CPU for it.
 /// Swap stash item `i` into mount `slot`; whatever was there goes to the stash.
 pub fn equip(w: World, i: usize, slot: usize) -> World {
     let Some(me) = w.player_ship().cloned() else { return w };
@@ -61,6 +63,7 @@ pub fn equip(w: World, i: usize, slot: usize) -> World {
     w.with_player(|p| Player { stash, ..p }).with_ship(me.id, |_| next.refit()).note(format!("Bolted the {} onto mount {}.", name, slot + 1), GOOD)
 }
 
+// DECISION breakdown-yield [default]: Breaking down a weapon yields 4 steel and 2 circuits, plus exotics and plasma for a legendary and optics for a tuned one.
 /// What an item breaks down into.
 pub fn breakdown(l: &Loot) -> Vec<(Scrap, u32)> {
     match l {
@@ -104,6 +107,7 @@ pub fn unmount(w: World, slot: usize) -> World {
 }
 
 /// Facility repairs and fortifications, paid in components and credits.
+// DECISION facility-upkeep-costs [default]: Repairing a facility costs up to 3,000 cr by damage plus 6 steel and 2 polymer; each turret battery costs 2,000 cr, 8 steel, 4 circuits and 2 optics.
 pub const REPAIR: &[(Scrap, u32)] = &[(Scrap::Steel, 6), (Scrap::Polymer, 2)];
 pub const FORTIFY: &[(Scrap, u32)] = &[(Scrap::Steel, 8), (Scrap::Circuits, 4), (Scrap::Optics, 2)];
 

@@ -3,6 +3,8 @@
 //! The scene renders in linear HDR into a half-float target. Everything after
 //! that — bloom, exposure, tonemapping, grading — happens in `COMPOSITE_FS`.
 
+// DECISION glsl-es-1 [deliberate]: Every shader is GLSL ES 1.00 and depth is packed into RGBA8 for shadows, so the game runs on any WebGL2 target.
+//   why: browser first; no feature that some WebGL2 drivers lack.
 /// Shared noise used by the sky bake and the window pattern.
 const NOISE: &str = r#"
 float hash13(vec3 p) {
@@ -141,6 +143,7 @@ vec2 level_px(vec2 origin, highp vec2 uv, float L) {
 
 struct Mat { vec4 a; vec4 s; vec4 s0; };
 
+// DECISION anti-tiling [inferred]: Each 128-texel tile of a material is mirrored at random, so rows of panels don't line up into stripes across a hull.
 // Texture coordinates after anti-tiling: every 128-texel tile is mirrored
 // at random, so rows of panels don't line up into stripes across a hull.
 highp vec2 g_uv;
@@ -192,6 +195,8 @@ vec3 env_brdf(vec3 F0, float rough, float NdV) {
     return F0 * AB.x + AB.y;
 }
 
+// DECISION fading-seams [deliberate]: Seams and hairlines are antialiased over one pixel and fade out as they get thinner than half a pixel, so distant plating settles to the plate's tone.
+//   why: sub-pixel seams sparkle; fading them reads as distance.
 // A line of half-width `w` at distance `d`, antialiased over one pixel
 // `px` and faded out as it gets thinner than half a pixel, so distant
 // seams settle to the plate's tone instead of sparkling.
@@ -277,6 +282,8 @@ void main() {
         float bline = line(abs(rim - bw), ws * 0.8, px);
         // Accented faces rim themselves in the secondary colour.
         ptrim = (1.0 - smoothstep(bw * 0.5 - px, bw * 0.5 + px, rim)) * step(1.0, v_cells.z) * step(0.0, rim + v_cells.w);
+        // DECISION plate-details [deliberate]: Plates carry sparse details: an inset hatch on a few, a stencilled serial on the odd one, painted rims chipped back to metal in patches, a rare bare plate, and close up each plate breaks into a fine staggered grid with hairline seams.
+        //   why: layered detail that only resolves up close gives a sense of scale.
         // An inset hatch on a few plates.
         vec2 q = abs(fg - 0.5) * cs;
         vec2 hh = cs * 0.5 - m * 0.18;
@@ -354,6 +361,8 @@ void main() {
         // Paint reads as painted metal: a touch desaturated.
         paint = mix(paint, vec3(dot(paint, vec3(0.3, 0.55, 0.15))), 0.12);
         S.g = mix(S.g, 0.85, pbare * (1.0 - A.b));
+        // DECISION satin-bare-metal [deliberate]: Bare-metal plates are satin, never mirror-bright.
+        //   why: a mirror finish reflects the star field as sparkle.
         // Bare plates are satin, never mirror-bright: a mirror shows the
         // star field as sparkle.
         S.r = mix(S.r, max(S.r, 0.5), pbare);
@@ -382,6 +391,8 @@ void main() {
                 A = o.a; S = o.s; emis = v_layer.z; bump *= 0.3; tint = vec3(1.0);
             }
         } else if (kind < 2.5) {
+            // DECISION lit-windows [deliberate]: Windows are procedural rows of panes lit in clusters that switch on and off slowly, fading to their average brightness once a pane is smaller than a pixel.
+            //   why: inhabited structures look alive without shimmering at distance.
             // Windows: rows of panes along the band, lit in clusters.
             float h = (hi - lo) / rows;
             float r = floor((t - lo) / h);
@@ -437,6 +448,7 @@ void main() {
     float HdV = max(dot(H, V), 0.0);
 
     // Cook-Torrance: GGX distribution, Smith-Schlick geometry, Schlick Fresnel.
+    // DECISION soft-sun-highlights [inferred]: Sun highlights use Cook-Torrance shading with a floor on the highlight's width, so polished plates don't flare into blinding pinpoints through the bloom.
     // The sun is not a point: a floor on the lobe's width keeps polished
     // plates from flaring into blinding pinpoints through the bloom.
     float rd = max(rough, 0.2);
@@ -451,6 +463,8 @@ void main() {
     vec3 spec = D * G * F / (4.0 * NdV * NdL + 0.0001);
     vec3 kd = (1.0 - F) * (1.0 - metal);
     float sh = NdL > 0.0 ? shadow_at(NdL) : 0.0;
+    // DECISION hard-terminator [inferred]: Faces turned away from the sun stay dark even when bump mapping tilts them back toward it.
+    //   why: avoids lit speckle on the night side of a hull.
     // Geometric terminator: faces turned from the sun stay dark even when
     // the bump map tilts them back towards it.
     float geo = smoothstep(-0.05, 0.15, dot(normalize(v_normal), L));
@@ -462,6 +476,8 @@ void main() {
     vec3 spec_env = env(R, rough) * params3.y * env_brdf(F0, rough, NdV);
     float spec_occ = clamp(ao * ao * 1.2, 0.0, 1.0);
     vec3 ambient = kd * albedo * diffuse_env * ao + spec_env * spec_occ;
+    // DECISION sky-rim-light [deliberate]: A grazing rim of sky light, strongest on the shadow side, outlines dark hulls.
+    //   why: keeps dark hulls from vanishing against space.
     // A grazing rim of sky light, strongest on the shadow side, keeps dark
     // hulls from vanishing against space.
     float rim = pow(1.0 - NdV, 4.0) * (1.0 - 0.75 * NdL * sh);
@@ -523,6 +539,8 @@ uniform vec4 sky_axis;
 uniform vec4 detail;
 "#;
 
+// DECISION nebula-sky [deliberate]: Each system's sky is a nebula baked once on arrival: domain-warped gas in the system's two colours, whole dark regions, hot white cores, dark dust lanes and a band of unresolved stars. Blurred low-detail bakes double as environment light.
+//   why: every system looks different, and the sky lights the ships, so they sit in it.
 /// Bakes the nebula into an equirectangular map. `detail.x` = octaves,
 /// `detail.y` = dust strength; low-detail bakes double as blurred
 /// environment light.
@@ -674,6 +692,7 @@ void main() {
 }
 "#;
 
+// DECISION bloom-chain [inferred]: Bloom is a 6-level chain: a 13-tap downsample with a soft-knee threshold, then tent-filtered upsamples blended back up.
 /// Bloom downsample: a 13-tap filter (Jimenez 2014). `params.zw` = source
 /// texel size; `params.x` > 0 applies the soft-knee threshold.
 pub const BLOOM_DOWN_FS: &str = r#"#version 100
@@ -715,6 +734,7 @@ void main() {
 }
 "#;
 
+// DECISION final-grade [inferred]: The final image adds bloom, applies exposure and ACES tonemapping, a touch of saturation, a slight cool lift in the shadows, vignette and dither. In pixel-art mode it snaps to scene texels while bloom stays smooth.
 /// Final image: scene + bloom, exposure, ACES, grade, vignette, dither.
 /// `params.xy` = scene size (texels), `params.z` = 1 snaps to texel centres
 /// (pixel-art mode), `params.w` = exposure. `grade.x` = bloom strength.

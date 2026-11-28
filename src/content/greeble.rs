@@ -26,6 +26,8 @@ pub struct Greebles {
     pub kit: Kit,
 }
 
+// DECISION greeble-kits [inferred]: Two greeble kits: an industrial one for stations (boxes, pipes, vents, tanks, dishes, masts) and a ship one (armour plates mostly in the hull's own paint, sensor blisters, vents, conduits, antennae).
+//   why: ship detail should read as part of the hull, station detail as bolted-on hardware.
 /// Which family of parts to scatter.
 #[derive(Clone, Copy, Debug)]
 pub enum Kit {
@@ -169,6 +171,8 @@ pub fn scatter(host: &Part, spec: Greebles) -> Vec<Part> {
                 Kit::Station => shape(&mut g, spec.size),
                 Kit::Ship(paint) => ship_shape(&mut g, spec.size, paint),
             };
+            // DECISION greebles-sit-flat [deliberate]: Greebles line up with the host's band axis, turn only in quarter turns, and are kept only if their whole footprint sits flat on the host face.
+            //   why: nothing hangs off an edge, and the detail reads as hardware on a panel grid rather than scatter.
             // Quarter turns only: greebles follow the panel grid.
             let (x, z) = if g.chance(0.5) { (tx, tz) } else { (tz, -tx) };
             let corners = [Vec2::new(-1.0, -1.0), Vec2::new(1.0, -1.0), Vec2::new(1.0, 1.0), Vec2::new(-1.0, 1.0)];

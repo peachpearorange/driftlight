@@ -12,6 +12,8 @@ use crate::rng::hash01;
 use glam::{Vec2, Vec3};
 
 pub const TILE: u32 = 32;
+// DECISION pixel-materials [deliberate]: Materials are pure functions from a point to every PBR channel at once, authored on a 32x32 pixel-art grid and baked 4x finer.
+//   why: one expression drives colour, roughness, metal and relief together, so a rust spot is browner, rougher and less metallic in the same place; the grid keeps a pixel-art feel.
 /// Baked resolution of one tile.
 pub const RES: u32 = 128;
 const T: f32 = TILE as f32;
@@ -65,6 +67,8 @@ impl Texel {
         }
     }
 
+    // DECISION crisp-masks [inferred]: Pattern masks are hard-edged choices rather than soft blends.
+    //   why: pixel art reads better with crisp masks.
     /// Hard choice — pixel art prefers crisp masks to soft blends.
     pub fn pick(self, b: Texel, use_b: bool) -> Texel {
         if use_b { b } else { self }

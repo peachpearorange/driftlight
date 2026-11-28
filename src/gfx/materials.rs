@@ -18,6 +18,7 @@ pub enum Mat {
     LampAmber,
     LampRed,
     LampWhite,
+    // DECISION swappable-liveries [deliberate]: Liveries are baked as masks (shade, trim, bare metal), and the mesh shader mixes in each faction's own paint colours, so any faction can wear any livery.
     /// Paint-swappable livery pattern `k`: the hull colours come from the
     /// part (see `Part::paint`), so any faction can wear any pattern.
     Livery(u8),
@@ -403,6 +404,8 @@ fn painted(p: Vec2, paint: Vec3, seed: u64) -> Texel {
 
 // ---- procedural liveries ------------------------------------------------------------
 
+// DECISION no-painted-motifs [deliberate]: Liveries carry no painted motifs; bold markings go on whole parts via paint layers instead.
+//   why: motifs tiled into a texture read as wallpaper.
 /// A faction's paint job, generated from its seed within its temperament.
 /// No painted motifs: tiled into the texture they read as wallpaper. Bold
 /// markings belong on whole parts (see `Layer::paint`).
@@ -448,6 +451,8 @@ pub fn livery(k: u8) -> Livery {
     }
 }
 
+// DECISION painted-armour-not-plastic [deliberate]: Livery reads as painted metal armour: colour barely varies between panels, but the finish does (satin, matte, the odd bare-metal plate), edges wear back to metal, grime streaks run down the hull, and there are no rivets.
+//   why: the sun breaks up across a hull without it looking like a toy; rivets at hull scale look toy-like.
 /// Paint over plating, baked as *masks* so the colours can be swapped per
 /// faction: albedo r = shade, g = trim mask, b = bare-metal mask; the mesh
 /// shader mixes the part's two paint colours and gunmetal by them.

@@ -9,6 +9,8 @@ use driftlight::ui::{self, camera::camera, input::Input, view::view, widgets};
 use glam::Vec2;
 use miniquad::*;
 
+// DECISION fixed-60hz-step [deliberate]: The sim runs at a fixed 60 steps a second, at most 6 per frame, and drops time beyond a quarter second.
+//   why: deterministic physics; a slow machine runs the game in slow motion instead of spiralling.
 const DT: f32 = 1.0 / 60.0;
 
 struct App {
@@ -23,6 +25,8 @@ struct App {
 
 impl App {
     fn new() -> App {
+        // DECISION new-galaxy-every-launch [default]: Each launch generates a fresh galaxy from the clock; there is no saving. The seed and demo stage can only be fixed at build time.
+        //   alt: save and load the `World`, which is a plain value and would serialise easily.
         let seed = (date::now() * 1000.0) as u64 % 1_000_000;
         let seed = option_env!("DRIFTLIGHT_SEED").and_then(|s| s.parse().ok()).unwrap_or(seed);
         let world = gen::new_world(seed);
@@ -113,6 +117,8 @@ fn main() {
         window_title: "Driftlight".to_owned(),
         window_width: 1280,
         window_height: 720,
+        // DECISION no-high-dpi [inferred]: The window renders at logical pixels, not the display's full resolution.
+        //   why: cheaper fill on high-DPI screens, and the look is low-res and pixelly by design.
         high_dpi: false,
         window_resizable: true,
         platform: conf::Platform { webgl_version: conf::WebGLVersion::WebGL2, ..Default::default() },

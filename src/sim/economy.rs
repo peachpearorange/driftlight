@@ -12,12 +12,17 @@ pub fn stock(st: &Station, c: Commodity) -> f32 {
     st.stock.get(&c).copied().unwrap_or(0.0)
 }
 
+// DECISION stock-driven-prices [deliberate]: A station's price for a good depends only on how much it holds: dear when scarce, cheap in a glut, between 0.4x and 3x the base price around a target of 150 units. Stock is capped at 900.
+//   why: simple, readable price gradients that traders (NPC and player) can exploit and that recover on their own.
+//   alt: prices that also respond to recent trade or to events.
 /// Mid-market price: scarce goods are dear, gluts are cheap.
 pub fn price(st: &Station, c: Commodity) -> f32 {
     let ratio = (TARGET_STOCK / (stock(st, c) + 20.0)).powf(0.55);
     c.base_price() * ratio.clamp(0.4, 3.0)
 }
 
+// DECISION trade-spread [inferred]: Stations sell at 8% above mid-price and buy at 8% below.
+//   why: you can't profit by buying and selling at the same place.
 /// What the station charges you per unit.
 pub fn ask(st: &Station, c: Commodity) -> i64 {
     (price(st, c) * 1.08).ceil() as i64
@@ -33,6 +38,8 @@ pub fn adjust(st: Station, c: Commodity, delta: f32) -> Station {
     Station { stock: st.stock.update(c, v), ..st }
 }
 
+// DECISION all-or-nothing-recipes [inferred]: A recipe only runs when all its inputs are in stock and no output is full.
+//   why: shortages ripple down the chain instead of production quietly running at partial rates.
 fn run_recipe(st: Station, r: &Recipe) -> Station {
     let feasible = r.inputs.iter().all(|&(c, n)| stock(&st, c) >= n);
     let room = r.outputs.iter().all(|&(c, _)| stock(&st, c) < MAX_STOCK);
@@ -73,6 +80,7 @@ pub enum TradeError {
     NotHeld,
 }
 
+// DECISION npcs-pay-their-way [inferred]: NPC traders spend and earn real credits from their own wallets, and every trade moves the station's stock, so NPC trade shapes the prices the player sees.
 /// Buy (`qty > 0`) or sell (`qty < 0`) at a station. The player's wallet is
 /// the player's; NPCs carry their own credits.
 pub fn trade(w: World, ship: Id, station: Id, item: Commodity, qty: i64) -> Result<World, TradeError> {

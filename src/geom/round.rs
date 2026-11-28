@@ -7,6 +7,8 @@
 //! normals come for free — `d` *is* the normal — so the shading is smooth
 //! without any guesswork, and the result is still exactly one convex hull.
 
+// DECISION exact-bevels [deliberate]: Rounded parts are the Minkowski sum of an inset hull with a small sphere, so they keep their flat faces, every edge becomes a bevel, and the bevel normals are exact. The result is still one convex hull.
+//   why: smooth bevel shading with no normal guesswork.
 use super::hull::{convex_hull, Hull};
 use glam::{Mat3, Vec3};
 
