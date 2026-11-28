@@ -37,7 +37,7 @@ pub const LOD_SHIP: f32 = 3.0;
 
 /// Screen pixels per world unit at `p`, through the map camera.
 pub fn px_per_unit(cam: &CamMats, screen_h: f32, p: Vec3) -> f32 {
-    screen_h / (2.0 * cam.depth(p).max(1e-3) * (FOV_Y * 0.8 * 0.5).tan())
+    screen_h / (2.0 * cam.depth(p).max(1e-3) * (FOV_Y * 0.5).tan())
 }
 
 /// Drawn radius of something of radius `r`: at least `min` UI units on screen.
@@ -48,11 +48,11 @@ pub fn lod(r: f32, min: f32, s: f32, px_per_unit: f32) -> f32 {
 // ---- camera ------------------------------------------------------------------------
 
 fn system_cam(sys: &StarSystem, yaw: f32) -> MapCam {
-    MapCam { yaw, pitch: 0.62, dist: sys.extent() * 2.3, focus: Vec3::ZERO }
+    MapCam { yaw, pitch: 0.62, dist: sys.extent() * 2.3, focus: Vec3::ZERO, roll: 0.0 }
 }
 
 fn galaxy_cam(w: &World, yaw: f32) -> MapCam {
-    MapCam { yaw, pitch: 0.85, dist: 150.0, focus: w.sys(w.here()).map3() * 0.4 }
+    MapCam { yaw, pitch: 0.85, dist: 150.0, focus: w.sys(w.here()).map3() * 0.4, roll: 0.0 }
 }
 
 /// Start a camera move from further out and higher up, so the view swoops in.
@@ -67,19 +67,59 @@ fn zoom_range(w: &World, mv: &MapView) -> (f32, f32) {
     }
 }
 
-/// Open the map on the system you're in, framing your selection.
+// DECISION map-zooms-out [deliberate]: The map is another camera on the same scene, not a separate screen: pressing M starts it exactly where the flight camera is and eases it out to about 12 km, looking down on the spot your ship was at (which stays the map's focus; the ship flies on). Closing it eases back in to the chase camera before flight resumes. Both cameras share one field of view.
+//   why: the player asked for the map to feel like a viewing mode of the game, zooming out from the ship, rather than a cut to another screen.
+/// How far out the map starts when opened from flight.
+const OPEN_DIST: f32 = 12_000.0;
+
+fn wrap_pi(a: f32) -> f32 {
+    (a + PI).rem_euclid(TAU) - PI
+}
+
+/// A map camera seeing exactly what the flight camera `c` sees, orbiting
+/// the point `dist` ahead of it (yaw kept within a half turn of `near_yaw`).
+fn from_flight(c: &Camera, dist: f32, near_yaw: f32) -> MapCam {
+    let f = c.rot * Vec3::NEG_Z;
+    let d = -f;
+    let pitch = d.y.clamp(-1.0, 1.0).asin();
+    let yaw = near_yaw + wrap_pi(d.x.atan2(d.z) - near_yaw);
+    let base = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-pitch);
+    let x = (base.inverse() * c.rot) * Vec3::X;
+    MapCam { yaw, pitch, dist, focus: c.pos + f * dist, roll: x.y.atan2(x.x) }
+}
+
+/// Open the map on the system you're in: the camera pulls back from your
+/// ship to look down on where it is.
 pub fn open(w: World) -> World {
     let here = w.here();
-    let cam = system_cam(w.sys(here), w.view.map.cam.yaw);
     let sel = w.view.target.map(MapSel::Object);
-    let map = MapView { scope: MapScope::System, sys: here, cam, shown: swoop(cam), sel, follow: false };
+    let Some(me) = w.player_ship().cloned() else {
+        let cam = system_cam(w.sys(here), w.view.map.cam.yaw);
+        let map = MapView { scope: MapScope::System, sys: here, cam, shown: swoop(cam), sel, follow: false, closing: false };
+        return w.with_view(|v| View { mode: Mode::Map, map, ..v });
+    };
+    // Changed your mind halfway back down: head out again from here.
+    let shown = if w.view.mode == Mode::Map && w.view.map.closing { w.view.map.shown } else { from_flight(&w.view.cam, w.view.cam.pos.distance(me.body.pos).max(1.0), w.view.map.cam.yaw) };
+    let cam = MapCam { focus: me.body.pos, dist: OPEN_DIST, pitch: shown.pitch.max(0.5), roll: 0.0, ..shown };
+    let map = MapView { scope: MapScope::System, sys: here, cam, shown, sel, follow: false, closing: false };
     w.with_view(|v| View { mode: Mode::Map, map, ..v })
+}
+
+/// Leave the map: ease back down to the flight camera when it's in view
+/// (your own system), else cut straight back.
+pub fn close(w: World) -> World {
+    let mv = w.view.map;
+    if mv.scope == MapScope::System && mv.sys == w.here() && w.player_ship().is_some() {
+        w.with_view(|v| View { map: MapView { closing: true, follow: false, ..mv }, ..v })
+    } else {
+        w.with_view(|v| View { mode: Mode::Flight, map: MapView { closing: false, ..mv }, ..v })
+    }
 }
 
 fn show_system(w: &World, mv: MapView, sys: SysId) -> MapView {
     let cam = system_cam(w.sys(sys), mv.cam.yaw);
     let sel = if sys == w.here() { w.view.target.map(MapSel::Object) } else { Some(MapSel::Star(sys)) };
-    MapView { scope: MapScope::System, sys, cam, shown: swoop(cam), sel, follow: false }
+    MapView { scope: MapScope::System, sys, cam, shown: swoop(cam), sel, follow: false, closing: false }
 }
 
 /// Where a selection sits in the current map's space.
@@ -164,6 +204,14 @@ pub fn animate(w: World, dt: f32) -> World {
         return w;
     }
     let mv = w.view.map;
+    if mv.closing {
+        let Some(me) = w.player_ship() else { return w.with_view(|v| View { mode: Mode::Flight, ..v }) };
+        let to = from_flight(&w.view.cam, w.view.cam.pos.distance(me.body.pos).max(1.0), mv.shown.yaw);
+        let shown = mv.shown.lerp(to, damp(7.0, dt));
+        let there = shown.dist < to.dist * 1.08 && shown.focus.distance(to.focus) < to.dist * 0.25 && (shown.yaw - to.yaw).abs() + (shown.pitch - to.pitch).abs() < 0.06;
+        let mode = if there { Mode::Flight } else { Mode::Map };
+        return w.with_view(|v| View { mode, map: MapView { cam: to, shown, closing: !there, ..mv }, ..v });
+    }
     // Keep a followed selection (a ship, a planet on its orbit) centred.
     let cam = match (mv.follow, mv.sel.and_then(|s| sel_pos(&w, &mv, s))) {
         (true, Some(p)) => MapCam { focus: p, ..mv.cam },
@@ -190,7 +238,7 @@ impl Pen<'_> {
 
     /// Pixels per world unit at `p`.
     fn scale_at(&self, p: Vec3) -> f32 {
-        self.sc.h / (2.0 * self.cam.depth(p).max(1e-3) * (FOV_Y * 0.8 * 0.5).tan())
+        self.sc.h / (2.0 * self.cam.depth(p).max(1e-3) * (FOV_Y * 0.5).tan())
     }
 
     fn seg(&mut self, a: Vec3, b: Vec3, c: Vec4, width: f32) {
@@ -432,10 +480,15 @@ fn system(w: &World, pen: &mut Pen, sid: SysId) -> Vec<Pick> {
     }
 
     // Asteroid fields: the rocks themselves, and a ring round each field.
-    for f in w.galaxy.fields.iter().filter(|f| f.system == sid) {
+    for (k, &fi) in w.sys(sid).fields.iter().enumerate() {
+        let f = &w.galaxy.fields[fi];
         pen.circle(f.center, f.radius * 1.3, Quat::IDENTITY, fade(Vec4::new(0.8, 0.7, 0.55, 1.0), 0.25), s, 32);
         if let Some(p) = pen.at(f.center + Vec3::Y * f.radius * 1.4) {
-            pen.centred(p, "ASTEROIDS", fade(Vec4::new(0.85, 0.75, 0.6, 1.0), 0.75));
+            pen.centred(p, &format!("ASTEROID FIELD {}", (b'A' + k as u8) as char), fade(Vec4::new(0.85, 0.75, 0.6, 1.0), 0.75));
+        }
+        if let Some(p) = pen.at(f.center) {
+            let r = (f.radius * px_per_unit(pen.cam, pen.sc.h, f.center)).clamp(8.0 * s, 40.0 * s);
+            picks.push(Pick { pos: p, depth: pen.cam.depth(f.center), r, sel: MapSel::Object(Target::Field(fi as u16)) });
         }
     }
     for a in w.asteroids.values().filter(|a| a.system == sid) {

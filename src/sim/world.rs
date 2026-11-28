@@ -1084,6 +1084,8 @@ pub enum Target {
     Cache(Id),
     /// A planet: system and index.
     Planet(SysId, u8),
+    /// An asteroid field (index into `Galaxy::fields`).
+    Field(u16),
 }
 
 /// Which map the 3D map screen shows.
@@ -1140,6 +1142,9 @@ pub struct MapCam {
     pub pitch: f32,
     pub dist: f32,
     pub focus: Vec3,
+    /// Roll about the view axis (nonzero only while easing to or from the
+    /// flight camera).
+    pub roll: f32,
 }
 
 impl MapCam {
@@ -1149,13 +1154,14 @@ impl MapCam {
             pitch: self.pitch + (to.pitch - self.pitch) * k,
             dist: self.dist * (to.dist / self.dist).powf(k),
             focus: self.focus.lerp(to.focus, k),
+            roll: self.roll + (to.roll - self.roll) * k,
         }
     }
     pub fn eye(&self) -> Vec3 {
         self.focus + Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(-self.pitch) * Vec3::Z * self.dist
     }
     pub fn rot(&self) -> Quat {
-        Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(-self.pitch)
+        Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(-self.pitch) * Quat::from_rotation_z(self.roll)
     }
 }
 
@@ -1170,12 +1176,14 @@ pub struct MapView {
     pub sel: Option<MapSel>,
     /// The camera stays centred on the selection as it moves.
     pub follow: bool,
+    /// Easing back down to the flight camera; flight resumes on arrival.
+    pub closing: bool,
 }
 
 impl MapView {
     pub fn new(sys: SysId) -> MapView {
-        let cam = MapCam { yaw: 0.4, pitch: 0.65, dist: 110_000.0, focus: Vec3::ZERO };
-        MapView { scope: MapScope::System, sys, cam, shown: cam, sel: None, follow: false }
+        let cam = MapCam { yaw: 0.4, pitch: 0.65, dist: 110_000.0, focus: Vec3::ZERO, roll: 0.0 };
+        MapView { scope: MapScope::System, sys, cam, shown: cam, sel: None, follow: false, closing: false }
     }
 }
 
@@ -1183,8 +1191,34 @@ impl MapView {
 pub struct Camera {
     pub pos: Vec3,
     pub rot: Quat,
-    /// Free-look offset (yaw, pitch) while flying, from the mouse.
+    /// Free-look offset (yaw, pitch) under direct control, from the mouse.
     pub orbit: Vec2,
+    /// Command mode: the world direction the camera looks along (its up
+    /// comes from the ship).
+    pub look: Vec3,
+}
+
+// DECISION ship-up-camera [deliberate]: Looking round in command mode, the camera's look direction stays put in world space (so the view holds still while the ship turns under your clicks) but its up axis is the ship's: dragging sideways turns round the ship's up, dragging up and down tilts toward it, and the horizon rolls with the ship.
+//   why: the player asked for the ship's orientation to define up when looking round.
+//   alt: world up, as in EVE (the previous scheme).
+/// A camera rotation looking along `look` with its up as near `up` as it
+/// can be (falling back to `prev` when the two line up).
+pub fn look_rot(look: Vec3, up: Vec3, prev: Quat) -> Quat {
+    let f = look.normalize_or(Vec3::NEG_Z);
+    let right = f.cross(up).try_normalize().unwrap_or_else(|| prev * Vec3::X);
+    let right = (right - f * right.dot(f)).normalize_or(Vec3::X);
+    let up = right.cross(f);
+    Quat::from_mat3(&glam::Mat3::from_cols(right, up, -f)).normalize()
+}
+
+/// Turn a command-camera look direction by a mouse drag `d` (pixels): yaw
+/// round `up`, pitch toward or away from it, never quite over the pole.
+pub fn drag_look(look: Vec3, up: Vec3, prev: Quat, d: Vec2) -> Vec3 {
+    let f = look.normalize_or(Vec3::NEG_Z);
+    let yawed = Quat::from_axis_angle(up, -d.x * 0.005) * f;
+    let right = yawed.cross(up).try_normalize().unwrap_or_else(|| prev * Vec3::X);
+    let pitched = Quat::from_axis_angle(right, -d.y * 0.005) * yawed;
+    if pitched.dot(up).abs() < 0.995 { pitched } else { yawed }
 }
 
 #[derive(Clone, Debug)]
@@ -1203,8 +1237,6 @@ pub struct View {
     pub route: Vec<SysId>,
     pub notes: Vec<Note>,
     pub help: bool,
-    /// The player's shield toggle.
-    pub shields: bool,
     pub mouse_steer: bool,
     pub zoom: f32,
     /// Model viewer: index into `content::gallery`.
@@ -1370,6 +1402,7 @@ impl World {
             Target::Site(id) => self.sites.get(&id).map(|s| self.site_waypoint(s)),
             Target::Cache(id) => self.caches.get(&id).map(|c| c.pos),
             Target::Planet(sys, i) => self.planet(sys, i).map(|p| p.pos(self.time)),
+            Target::Field(f) => self.galaxy.fields.get(f as usize).map(|f| f.center),
         }
     }
 
@@ -1398,6 +1431,10 @@ impl World {
             Target::Site(id) => self.sites.get(&id).map_or("?".into(), |s| format!("{} (L{})", s.name, s.level)),
             Target::Cache(id) => self.caches.get(&id).map_or("?".into(), |c| c.kind.name().into()),
             Target::Planet(sys, i) => self.planet(sys, i).map_or("?".into(), |p| format!("{} ({})", p.name, p.kind.name())),
+            Target::Field(f) => self.galaxy.fields.get(f as usize).map_or("?".into(), |fd| {
+                let ores: Vec<&str> = fd.ores.iter().take(2).map(|(c, _)| c.name()).collect();
+                format!("Asteroid field {} ({})", (b'A' + (self.sys(fd.system).fields.iter().position(|&x| x == f as usize).unwrap_or(0) as u8)) as char, ores.join(", "))
+            }),
         }
     }
 
@@ -1410,6 +1447,7 @@ impl World {
             Target::Asteroid(id) => self.asteroids.get(&id).map_or(20.0, |a| a.radius),
             Target::Planet(sys, i) => self.planet(sys, i).map_or(1_000.0, |p| p.radius),
             Target::Facility(_) => 30.0,
+            Target::Field(f) => self.galaxy.fields.get(f as usize).map_or(800.0, |f| f.radius),
             _ => 10.0,
         }
     }
@@ -1426,6 +1464,7 @@ impl World {
             Target::Site(id) => self.sites.get(&id).map(|s| s.system),
             Target::Cache(id) => self.caches.get(&id).map(|c| c.system),
             Target::Planet(sys, i) => self.planet(sys, i).map(|_| sys),
+            Target::Field(f) => self.galaxy.fields.get(f as usize).map(|f| f.system),
         }
     }
 

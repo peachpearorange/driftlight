@@ -31,6 +31,59 @@ pub(crate) fn fmt_dist(d: f32) -> String {
     if d >= 10_000.0 { format!("{:.0}km", d / 1000.0) } else if d >= 1000.0 { format!("{:.1}km", d / 1000.0) } else { format!("{:.0}m", d) }
 }
 
+/// Squares along the ship's path ahead, curving with its turn.
+fn path_markers(me: &Ship, cam: &CamMats, sc: &Screen) -> Vec<Widget> {
+    let s = sc.s;
+    let r = me.stats().radius.max(4.0);
+    let speed = me.body.vel.length();
+    let mut dir = if speed > 2.0 { me.body.vel / speed } else { me.body.forward() };
+    // World turn rate, bending the lane (none at a crawl).
+    let omega = me.body.rot * me.body.spin;
+    let mut at = me.body.pos;
+    let mut out = vec![];
+    for k in 0..7 {
+        let step = r * 4.0 * 1.55f32.powi(k);
+        if speed > 5.0 {
+            dir = (glam::Quat::from_scaled_axis(omega * (step / speed).min(1.5)) * dir).normalize();
+        }
+        at += dir * step;
+        let Some(p) = cam.project(at, sc.size()) else { continue };
+        let depth = cam.depth(at);
+        let half = (cam.pixels_per_unit(depth, sc.h) * r * 0.35).clamp(1.5 * s, 9.0 * s);
+        let a = 0.85 * (1.0 - k as f32 / 8.0);
+        out.push(Widget::Frame { r: Rect::new(p.x - half, p.y - half, half * 2.0, half * 2.0), c: GOOD.with_w(a) });
+    }
+    out
+}
+
+/// On-screen discs (centre, radius) for the models you can press on, far
+/// first, so nearer ones win.
+fn model_picks(w: &World, me: &Ship, cam: &CamMats, sc: &Screen, all: &[(Target, f32)]) -> Vec<(Vec2, f32, Target)> {
+    let mut v: Vec<(Vec2, f32, f32, Target)> = all
+        .iter()
+        .filter(|(t, _)| !matches!(t, Target::Field(_) | Target::Site(_)))
+        .filter_map(|&(t, _)| {
+            let pos = w.target_pos(t)?;
+            let depth = cam.depth(pos);
+            if depth <= 1.0 {
+                return None;
+            }
+            let p = cam.project(pos, sc.size())?;
+            let size = match t {
+                Target::Station(_) => STATION_RADIUS * 0.75,
+                Target::Gate(_) => 90.0,
+                Target::Creature(_) => 40.0,
+                _ => w.target_radius(t) * 0.9,
+            };
+            let r = cam.pixels_per_unit(depth, sc.h) * size;
+            (r > 6.0 * sc.s && p.x > -r && p.y > -r && p.x < sc.w + r && p.y < sc.h + r).then_some((p, r.min(sc.h * 0.45), depth, t))
+        })
+        .filter(|&(_, _, _, t)| t != Target::Ship(me.id))
+        .collect();
+    v.sort_by(|a, b| b.2.total_cmp(&a.2));
+    v.into_iter().map(|(p, r, _, t)| (p, r, t)).collect()
+}
+
 // DECISION stance-colours [inferred]: Contacts are coloured by stance: hostile ships red, others in their faction's colour, gates violet, creatures cyan, your facilities green, pods and caches gold, sites purple.
 //   why: friend or foe at a glance.
 pub(crate) fn stance_color(w: &World, me: &Ship, t: Target) -> Vec4 {
@@ -45,7 +98,7 @@ pub(crate) fn stance_color(w: &World, me: &Ship, t: Target) -> Vec4 {
         Target::Creature(_) => Vec4::new(0.5, 1.0, 1.0, 1.0),
         Target::Facility(_) => GOOD,
         Target::Pod(_) => GOLD,
-        Target::Asteroid(_) => Vec4::new(0.8, 0.7, 0.6, 1.0),
+        Target::Asteroid(_) | Target::Field(_) => Vec4::new(0.8, 0.7, 0.6, 1.0),
         Target::Site(_) => SITE_C,
         Target::Cache(_) => GOLD,
         Target::Planet(s, i) => w.planet(s, i).map_or(DIM, |p| rgb(p.kind.tint()).lerp(Vec4::ONE, 0.4)),
@@ -83,11 +136,9 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
     v.push(line(c + Vec2::new(k, 0.0), c + Vec2::new(k * 0.4, 0.0), ACCENT, s));
     v.push(line(c - Vec2::new(0.0, k), c - Vec2::new(0.0, k * 0.4), ACCENT, s));
     v.push(line(c + Vec2::new(0.0, k), c + Vec2::new(0.0, k * 0.4), ACCENT, s));
-    // DECISION nose-marker [inferred]: A small marker shows where the nose (and the guns) point, separate from the crosshair at screen centre, since the camera lags the ship's turn.
-    // Nose direction (where the guns point) can drift from the camera centre.
-    if let Some(p) = cam.project(me.body.pos + me.body.forward() * 1_000.0, sc.size()) {
-        v.push(Widget::Frame { r: Rect::new(p.x - 2.0 * s, p.y - 2.0 * s, 4.0 * s, 4.0 * s), c: GOOD });
-    }
+    // DECISION path-markers [deliberate]: A lane of small squares runs out ahead of the ship along the way it's moving (its nose, when it's at rest), spaced wider and wider and curving with its turn, so you see both where it's going and how it's swinging. They're sized in the world, so they shrink into the distance.
+    //   why: the player asked for several squares showing the direction of travel instead of one nose marker.
+    v.extend(path_markers(me, cam, sc));
     let command = !w.view.mouse_steer;
     if !command {
         // The guns swivel toward the cursor (the hardware cursor is the
@@ -113,10 +164,16 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
     //   why: keeps the screen readable in a busy system.
     // Markers on contacts.
     let all = contacts(w);
+    // DECISION model-picking [deliberate]: In command mode the models themselves are click targets, not just their markers: a press anywhere on a ship, station, gate, rock, planet or creature (a disc of about its size on screen) opens its menu. Markers win over models, and nearer models over farther ones.
+    //   why: the player kept missing the small marker squares while plainly clicking on the ship.
+    let rocks: Vec<(Target, f32)> = w.asteroids.values().filter(|a| a.system == me.system).map(|a| (Target::Asteroid(a.id), a.pos.distance(me.body.pos))).filter(|r| r.1 < 15_000.0).collect();
+    let picks = if command { model_picks(w, me, cam, sc, &[all.as_slice(), rocks.as_slice()].concat()) } else { vec![] };
+    let under = picks.iter().rev().find(|(at, r, _)| sc.mouse.distance(*at) < *r).map(|p| p.2);
+    v.extend(picks.iter().map(|&(at, r, t)| Widget::HotRound { at, r, msg: Msg::Approach(t) }));
     let mut hot: Vec<(Rect, f32, Target)> = vec![];
     for &(t, d) in all.iter().take(60) {
         let far = match t {
-            Target::Station(_) | Target::Gate(_) | Target::Site(_) | Target::Planet(..) => false,
+            Target::Station(_) | Target::Gate(_) | Target::Site(_) | Target::Planet(..) | Target::Field(_) => false,
             _ => d > 6_000.0,
         };
         let selected = w.view.target == Some(t);
@@ -128,7 +185,7 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
         match cam.project(pos, sc.size()) {
             Some(p) if p.x > 0.0 && p.y > 0.0 && p.x < sc.w && p.y < sc.h => {
                 let size = if selected { 9.0 } else { 5.0 } * s;
-                let hover = command && (sc.mouse - p).abs().max_element() < size + 4.0 * s;
+                let hover = command && ((sc.mouse - p).abs().max_element() < size + 4.0 * s || under == Some(t));
                 v.extend(bracket(p, if hover { size + 2.0 * s } else { size }, if hover { col.lerp(Vec4::ONE, 0.4) } else { col }, s));
                 if command {
                     hot.push((Rect::new(p.x - size - 4.0 * s, p.y - size - 4.0 * s, 2.0 * size + 8.0 * s, 2.0 * size + 8.0 * s), d, t));
@@ -138,7 +195,7 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
                         v.push(text(p.x - 3.0 * s, p.y - size - 10.0 * s, "*", GOLD));
                     }
                 }
-                if selected || hover || d < 1_500.0 || matches!(t, Target::Station(_) | Target::Gate(_) | Target::Site(_) | Target::Planet(..)) {
+                if selected || hover || d < 1_500.0 || matches!(t, Target::Station(_) | Target::Gate(_) | Target::Site(_) | Target::Planet(..) | Target::Field(_)) {
                     let label = format!("{} {}", short_name(w, t), fmt_dist(d));
                     v.push(text(p.x + size + 2.0 * s, p.y - 3.0 * s, label, if selected { col } else { col * Vec4::new(1.0, 1.0, 1.0, 0.7) }));
                 }
@@ -304,12 +361,11 @@ fn action_bar(w: &World, sc: &Screen) -> Vec<Widget> {
     let moving = w.view.autopilot || w.player_ship().is_some_and(|s| s.body.vel.length() > 1.0);
     let items: Vec<(String, Msg, bool)> = vec![
         ("M MAP".into(), Msg::ToggleMap, true),
-        (if w.view.shields { "Z SHIELDS ON" } else { "Z SHIELDS" }.into(), Msg::ToggleShields, true),
         ("STOP".into(), Msg::Stop, moving),
     ];
     let Some(me) = w.player_ship() else { return vec![] };
     let bar = crate::sim::modules::hotbar(me);
-    let (sw, sh, gap) = (46.0 * s, 26.0 * s, 3.0 * s);
+    let (sw, sh, gap) = (36.0 * s, 44.0 * s, 4.0 * s);
     let widths: Vec<f32> = items.iter().map(|(t, _, _)| sc.text_w(t, 1.0) + 8.0 * s).collect();
     let utils: f32 = widths.iter().sum::<f32>() + gap * (items.len() - 1) as f32;
     let slots = bar.len() as f32 * (sw + gap);
@@ -320,7 +376,7 @@ fn action_bar(w: &World, sc: &Screen) -> Vec<Widget> {
     v.extend(hotbar(w, me, sc, &bar, Vec2::new(x0, y), Vec2::new(sw, sh), gap));
     let mut x = x0 + slots + 8.0 * s;
     for ((label, msg, on), bw) in items.into_iter().zip(widths) {
-        v.push(button(Rect::new(x, y + sh - l - s, bw, l + s), label, msg, on));
+        v.push(button(Rect::new(x, y + sw * 0.5 - 1.0 * s - (l + s) * 0.5, bw, l + s), label, msg, on));
         x += bw + gap;
     }
     let hint = if command { "CLICK: TARGET   DOUBLE-CLICK: FLY THERE   PRESS: COMMANDS   DRAG: LOOK   HOLD RMB: FLY THE SHIP" } else { "DIRECT CONTROL: THE CURSOR STEERS AND AIMS. LMB FIRE, SPACE MINE" };
@@ -329,15 +385,18 @@ fn action_bar(w: &World, sc: &Screen) -> Vec<Widget> {
     v
 }
 
-// DECISION hotbar [deliberate]: The bottom of the flight screen is a numbered hotbar: the gun group, missiles, the mining beam, then each active module. A slot lights while on, names its target, shows its cooldown, and turns red when the current target is out of its range. Keys 1-9 or a click press it.
+// DECISION hotbar [deliberate]: The bottom of the flight screen is a numbered hotbar: the gun group, missiles, the mining beam, then each active module. Slots are round, each with its weapon's or module's icon; a slot lights while on, names its target, shows its cooldown, and turns red when the current target is out of its range. Keys 1-9 or a click press it.
 //   why: the player asked for EVE-style module activation from a numbered bar.
 fn hotbar(w: &World, me: &Ship, sc: &Screen, bar: &[Ability], at: Vec2, size: Vec2, gap: f32) -> Vec<Widget> {
     use crate::sim::design::Activation;
     use crate::sim::modules::*;
+    use std::f32::consts::{FRAC_PI_2, TAU};
     let s = sc.s;
+    let rad = size.x * 0.5 - 2.0 * s;
     let mut v = vec![];
     for (i, &a) in bar.iter().enumerate() {
         let r = Rect::new(at.x + i as f32 * (size.x + gap), at.y, size.x, size.y);
+        let c = Vec2::new(r.x + r.w * 0.5, r.y + rad + 1.0 * s);
         let on = is_on(me, a);
         let cd = cooldown(me, a);
         let kind = activation(me, a);
@@ -346,31 +405,52 @@ fn hotbar(w: &World, me: &Ship, sc: &Screen, bar: &[Ability], at: Vec2, size: Ve
             Activation::Targeted { range, .. } if !on => reach.is_some_and(|d| d > range),
             _ => false,
         };
-        v.push(button(r, "", Msg::Activate(i as u8), true));
+        let hover = sc.mouse.distance(c) < rad;
+        v.push(Widget::Blocker { r });
+        v.push(Widget::HotRound { at: c, r: rad, msg: Msg::Activate(i as u8) });
+        // The slot: a dark disc with a ring round it, lit while it's on.
+        let (inner, outer) = if on { (Vec4::new(0.12, 0.42, 0.52, 0.9), Vec4::new(0.04, 0.16, 0.22, 0.9)) } else if hover { (Vec4::new(0.1, 0.22, 0.28, 0.9), Vec4::new(0.04, 0.1, 0.14, 0.9)) } else { (Vec4::new(0.06, 0.12, 0.16, 0.86), Vec4::new(0.02, 0.05, 0.08, 0.86)) };
         if on {
-            v.push(Widget::Grad { r: r.inset(s), top: Vec4::new(0.25, 0.75, 0.9, 0.55), bottom: Vec4::new(0.05, 0.3, 0.4, 0.55) });
-            v.push(Widget::Frame { r, c: ACCENT });
+            v.push(glow(c, rad * 1.5, Vec4::new(0.3, 0.85, 1.0, 0.3)));
         }
+        v.push(disc(c, rad, inner, outer));
+        let ring = if out { BAD } else if on { ACCENT } else if hover { Vec4::new(0.5, 0.85, 0.95, 0.9) } else { EDGE };
+        let rw = if on { 1.6 * s } else { 1.0 * s };
+        v.push(Widget::Arc { at: c, r0: rad - rw, r1: rad, a0: 0.0, a1: TAU, inner: ring, outer: ring });
+        let k = 2.0;
+        let half = crate::render::icons::SIZE * k * s * 0.5;
+        let icon = match a {
+            Ability::Guns => match me.mounts.iter().find(|m| m.kind != WeaponKind::Missiles).map(|m| m.kind) {
+                Some(WeaponKind::PulseLaser) => Icon::Laser,
+                _ => Icon::Cannon,
+            },
+            Ability::Missiles => Icon::Missile,
+            Ability::Mining => Icon::Mining,
+            Ability::Module(_) => module_of(me, a).map_or(Icon::Warning, module_icon),
+        };
+        let tint = if out { Vec4::new(1.0, 0.5, 0.45, 1.0) } else if on || hover { Vec4::ONE } else { Vec4::new(0.8, 0.8, 0.8, 0.9) };
+        v.push(Widget::Icon { at: c - Vec2::splat(half), icon, tint, scale: k });
         if cd > 0.0 {
+            // Cooldown: a shadow sweeping round, with the seconds left.
             let full = match kind {
                 Activation::Pulse { cooldown, .. } => cooldown,
                 _ => 1.0,
             };
-            let k = (cd / full).clamp(0.0, 1.0);
-            v.push(Widget::Fill { r: Rect::new(r.x, r.y + r.h * (1.0 - k), r.w, r.h * k), c: Vec4::new(0.0, 0.0, 0.0, 0.6) });
-            v.push(text(r.x + r.w - 3.0 * s - sc.text_w(&format!("{:.0}", cd.ceil()), 1.0), r.y + 2.0 * s, format!("{:.0}", cd.ceil()), GOLD));
+            let f = (cd / full).clamp(0.0, 1.0);
+            let shade = Vec4::new(0.0, 0.0, 0.0, 0.65);
+            v.push(Widget::Arc { at: c, r0: 0.0, r1: rad - rw, a0: -FRAC_PI_2, a1: -FRAC_PI_2 + TAU * f, inner: shade, outer: shade });
+            let t = format!("{:.0}", cd.ceil());
+            v.push(text(c.x - sc.text_w(&t, 1.0) * 0.5, c.y - 3.5 * s, t, GOLD));
         }
-        v.push(text(r.x + 3.0 * s, r.y + 2.0 * s, format!("{}", i + 1), DIM));
+        v.push(text(r.x + 1.0 * s, r.y - 1.0 * s, format!("{}", i + 1), DIM));
         let label = label(me, a);
-        let col = if out { BAD } else if on { Vec4::ONE } else { TEXT };
-        let tw = sc.text_w(label, 1.0);
-        // Fixed steps, so the glyph atlas holds few sizes.
-        let scale = if tw > r.w - 4.0 * s { 0.8 } else { 1.0 };
-        v.push(big(r.x + (r.w - tw * scale) * 0.5, r.y + r.h - 12.0 * s, label, col, scale));
+        let col = if out { BAD } else if on { Vec4::ONE } else { DIM };
+        let tw = sc.text_w(label, 0.8);
+        v.push(big(c.x - tw * 0.5, r.y + 2.0 * rad + 4.0 * s, label, col, 0.8));
         if let Some(t) = target_of(me, a) {
             let name = clip(&short_name(w, t).to_uppercase(), 9);
             let tw = sc.text_w(&name, 0.8);
-            v.push(big(r.x + (r.w - tw) * 0.5, r.y - 9.0 * s, name, ACCENT, 0.8));
+            v.push(big(c.x - tw * 0.5, r.y - 9.0 * s, name, ACCENT, 0.8));
         }
     }
     v
@@ -384,7 +464,7 @@ fn overview_tab(t: Target) -> u8 {
     match t {
         Target::Ship(_) | Target::Creature(_) => 1,
         Target::Station(_) | Target::Gate(_) | Target::Facility(_) => 2,
-        Target::Planet(..) | Target::Site(_) | Target::Cache(_) | Target::Pod(_) => 3,
+        Target::Planet(..) | Target::Site(_) | Target::Cache(_) | Target::Pod(_) | Target::Field(_) => 3,
         Target::Asteroid(_) => 4,
     }
 }
@@ -401,6 +481,7 @@ fn kind_tag(t: Target) -> &'static str {
         Target::Site(_) => "SIG",
         Target::Cache(_) => "CCH",
         Target::Planet(..) => "PLN",
+        Target::Field(_) => "BLT",
     }
 }
 
@@ -611,9 +692,9 @@ fn status(w: &World, me: &Ship, sc: &Screen) -> Vec<Widget> {
     } else if me.venting {
         ("VENTING".to_string(), FLUX_C)
     } else if me.shield_up {
-        ("SHIELDS UP [Z]".to_string(), Vec4::new(0.45, 0.85, 1.0, 1.0))
+        ("SHIELDS UP".to_string(), Vec4::new(0.45, 0.85, 1.0, 1.0))
     } else {
-        ("SHIELDS DOWN [Z]".to_string(), DIM)
+        ("SHIELDS DOWN".to_string(), DIM)
     };
     v.extend(labelled(x, y + 2.0 * l, s, Icon::Shield, shield_t, shield_c));
     // Weapons: one icon per mount, dimmed while reloading.
@@ -660,6 +741,7 @@ fn short_name(w: &World, t: Target) -> String {
         }),
         Target::Station(id) => w.stations.get(&id).map_or("?".into(), |s| s.name.to_string()),
         Target::Gate(id) => w.gates.get(&id).map_or("?".into(), |g| format!("GATE {}", w.sys(g.to).name)),
+        Target::Field(_) => w.target_name(t).split(" (").next().unwrap_or("?").to_string(),
         _ => w.target_name(t),
     }
 }
@@ -683,7 +765,7 @@ fn help(sc: &Screen) -> Vec<Widget> {
         "A/D     YAW     Q/E ROLL",
         "ARROWS  PITCH/YAW",
         "SPACE   MINING BEAM (AHEAD)",
-        "R/MMB   MISSILES  Z SHIELDS",
+        "R/MMB   MISSILES",
         "X       VENT FLUX (DEFENCELESS)",
         "TAB/T   TARGET  G AUTOPILOT",
         "F DOCK/OPEN  J JUMP  M MAP",
@@ -980,16 +1062,6 @@ fn workshop_tab(w: &World, sc: &Screen, b: Rect) -> Vec<Widget> {
         v.push(text(b.x, y2 + l, "EMPTY. LEGENDARY (*) ENEMIES DROP THEIR WEAPONS; RELIC CACHES HIDE MORE.", DIM));
     }
     v
-}
-
-fn module_icon(k: ModuleKind) -> Icon {
-    match k {
-        ModuleKind::ShieldBooster => Icon::Shield,
-        ModuleKind::FluxCapacitor | ModuleKind::HeatSink | ModuleKind::PowerRelay => Icon::Flux,
-        ModuleKind::CargoExpander => Icon::Cargo,
-        ModuleKind::MiningLaser => Icon::Ore,
-        _ => Icon::Hull,
-    }
 }
 
 fn outfit_tab(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {

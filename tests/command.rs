@@ -360,3 +360,107 @@ fn hotbar_guns_fire_at_a_locked_target() {
     let o = &w.ships[&other];
     assert!(o.hull + o.flux != before, "the locked target took no fire");
 }
+
+#[test]
+fn letting_go_of_the_throttle_holds_speed() {
+    use driftlight::ui::{frame, input::Input};
+    use miniquad::KeyCode;
+    let w = peace(update(gen::new_world(61), Msg::Undock));
+    let p = open_space(&w);
+    let w = at_rest(w, p);
+    let sc = Vec2::new(1600.0, 900.0);
+    let mut held = Input { screen: sc, ..Input::default() };
+    held.held.insert(KeyCode::W);
+    let w = (0..300).fold(w, |w, _| frame(w, &held, vec![], 1, 1.0 / 30.0));
+    let v0 = me(&w).body.vel.length();
+    assert!(v0 > 30.0, "W should build speed: {v0}");
+    let off = Input { screen: sc, ..Input::default() };
+    let w = (0..300).fold(w, |w, _| frame(w, &off, vec![], 1, 1.0 / 30.0));
+    let v1 = me(&w).body.vel.length();
+    assert!(v1 > v0 * 0.95, "speed should hold with the keys up: {v0:.0} -> {v1:.0}");
+}
+
+#[test]
+fn the_map_pulls_back_from_the_ship_and_returns() {
+    use driftlight::ui::{frame, input::Input};
+    let w = update(gen::new_world(62), Msg::Undock);
+    let w = tick(w, 1.0);
+    let ship = me(&w).body.pos;
+    let eye = w.view.cam.pos;
+    let w = update(w, Msg::ToggleMap);
+    assert_eq!(w.view.mode, Mode::Map);
+    // It starts where the flight camera is, and heads out over the ship.
+    assert!(w.view.map.shown.eye().distance(eye) < 1.0, "the map should start at the flight camera");
+    assert!(w.view.map.cam.focus.distance(ship) < 1.0 && w.view.map.cam.dist > 5_000.0);
+    let idle = Input { screen: Vec2::new(1600.0, 900.0), ..Input::default() };
+    let w = (0..60).fold(w, |w, _| frame(w, &idle, vec![], 1, 1.0 / 30.0));
+    assert!(w.view.map.shown.dist > 5_000.0, "eased out: {}", w.view.map.shown.dist);
+    // Closing eases back in, then hands back to flight.
+    let w = update(w, Msg::ToggleMap);
+    assert_eq!(w.view.mode, Mode::Map);
+    let w = (0..90).fold(w, |w, _| frame(w, &idle, vec![], 1, 1.0 / 30.0));
+    assert_eq!(w.view.mode, Mode::Flight, "should be back in flight");
+}
+
+#[test]
+fn asteroid_fields_are_targets_you_can_warp_to() {
+    let w = peace(update(gen::new_world(63), Msg::Undock));
+    let here = w.here();
+    let f = w.sys(here).fields[0];
+    let t = Target::Field(f as u16);
+    assert!(driftlight::ui::update::contacts(&w).iter().any(|(x, _)| *x == t), "fields are on the overview");
+    let field = w.galaxy.fields[f].clone();
+    let pid = w.player.ship;
+    let w = w.with_ship(pid, |s| Ship { body: Body { pos: field.center + Vec3::new(30_000.0, 0.0, 0.0), rot: Quat::IDENTITY, vel: Vec3::ZERO, spin: Vec3::ZERO }, ..s });
+    let w = update(w, Msg::WarpTo(t, 0.0));
+    assert!(me(&w).warp.is_some(), "should align to warp");
+    let w = (0..40).fold(w, |w, _| if me(&w).warp.is_some() { tick(w, 1.0) } else { w });
+    let d = me(&w).body.pos.distance(field.center);
+    assert!(d < field.radius + 600.0, "should land at the field's edge: {d:.0} (radius {:.0})", field.radius);
+}
+
+#[test]
+fn moving_back_to_the_middle_folds_an_open_ring() {
+    use driftlight::ui::radial;
+    use driftlight::ui::widgets::Screen;
+    let w = peace(update(gen::new_world(64), Msg::Undock));
+    let st = w.stations.values().find(|s| s.system == w.here()).unwrap().id;
+    let at = Vec2::new(800.0, 450.0);
+    let w = update(w, Msg::RadialOpen(at, Subject::Target(Target::Station(st))));
+    let w = update(w, Msg::RadialExpand(Some(1)));
+    let sc = Screen { mouse: at, ..Screen::scaled(1600.0, 900.0, 0) };
+    assert_eq!(radial::hover(&w, &sc, at), Some(Msg::RadialExpand(None)));
+}
+
+#[test]
+fn looking_round_keeps_the_ship_up() {
+    let w = update(gen::new_world(65), Msg::Undock);
+    let pid = w.player.ship;
+    let rolled = Quat::from_rotation_z(1.0);
+    let w = w.with_ship(pid, |s| Ship { body: Body { rot: rolled, spin: Vec3::ZERO, ..s.body }, ..s });
+    let w = update(w, Msg::CamOrbit(Vec2::new(120.0, -40.0)));
+    let w = tick(w, 2.0);
+    let up = w.view.cam.rot * Vec3::Y;
+    let ship_up = me(&w).body.rot * Vec3::Y;
+    let look = w.view.cam.rot * Vec3::NEG_Z;
+    let want = (ship_up - look * ship_up.dot(look)).normalize();
+    assert!(up.dot(want) > 0.98, "camera up {up} should follow the ship's {ship_up}");
+}
+
+#[test]
+fn pressing_on_a_model_finds_it_not_just_its_marker() {
+    use driftlight::ui::widgets::{hot, Screen};
+    use driftlight::ui::{camera::camera, view::view};
+    let w = driftlight::sim::demo::stage(gen::new_world(42), "rocks");
+    let w = tick(w, 0.5);
+    let Some(Target::Asteroid(id)) = w.view.target else { panic!("the demo targets a rock") };
+    let rock = w.asteroids[&id].clone();
+    let sc = Screen::scaled(1600.0, 900.0, 0);
+    let cam = camera(&w, sc.w / sc.h);
+    let centre = cam.project(rock.pos, sc.size()).expect("the rock is in view");
+    // Halfway from its centre to its edge on screen, well off the marker.
+    let px = cam.pixels_per_unit(cam.depth(rock.pos), sc.h) * rock.radius * 0.5;
+    let p = centre + Vec2::new(px, px * 0.3);
+    let widgets = view(&w, &Screen { mouse: p, ..sc }, &cam);
+    assert_eq!(hot(&widgets, p), Some(&Msg::Approach(Target::Asteroid(id))));
+}

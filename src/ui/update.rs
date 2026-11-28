@@ -65,7 +65,7 @@ fn undock(w: World) -> World {
     let rot = st.rot * Quat::from_rotation_y(std::f32::consts::PI);
     let pos = st.pos + st.rot * Vec3::new(0.0, -6.0, 150.0);
     w.with_ship(pid, |s| Ship { body: Body { pos, rot, vel: out * 30.0, spin: Vec3::ZERO }, ..s })
-        .with_view(|v| View { mode: Mode::Flight, cam: Camera { rot, orbit: look_orbit(rot * Vec3::NEG_Z), ..v.cam }, ..v })
+        .with_view(|v| View { mode: Mode::Flight, cam: Camera { rot, look: rot * Vec3::NEG_Z, ..v.cam }, ..v })
 }
 
 /// Everything worth pointing at in the current system, nearest first.
@@ -85,6 +85,7 @@ pub fn contacts(w: &World) -> Vec<(Target, f32)> {
         .chain(w.sites.values().filter(|s| s.system == sys && s.found() && s.cleared == 0).map(|s| (Target::Site(s.id), w.site_waypoint(s).distance(p))))
         .chain(w.caches.values().filter(|c| c.system == sys && c.pos.distance(p) < 20_000.0).map(|c| (Target::Cache(c.id), c.pos.distance(p))))
         .chain(w.sys(sys).planets.iter().enumerate().map(|(i, pl)| (Target::Planet(sys, i as u8), (pl.pos(w.time).distance(p) - pl.radius).max(0.0))))
+        .chain(w.sys(sys).fields.iter().map(|&f| (Target::Field(f as u16), (w.galaxy.fields[f].center.distance(p) - w.galaxy.fields[f].radius).max(0.0))))
         .collect();
     v.sort_by(|a, b| a.1.total_cmp(&b.1));
     v
@@ -223,8 +224,7 @@ fn direct(w: World, on: bool) -> World {
         return w;
     }
     let f = w.view.cam.rot * Vec3::NEG_Z;
-    let orbit = if on { glam::Vec2::ZERO } else { look_orbit(f) };
-    let w = w.with_view(|v| View { mouse_steer: on, cam: Camera { orbit, ..v.cam }, ..v });
+    let w = w.with_view(|v| View { mouse_steer: on, cam: Camera { orbit: glam::Vec2::ZERO, look: f, ..v.cam }, ..v });
     if on {
         w.with_view(|v| View { autopilot: false, heading: None, engage: false, keep: None, halt: false, route: vec![], ..v })
     } else {
@@ -232,10 +232,6 @@ fn direct(w: World, on: bool) -> World {
     }
 }
 
-/// Command-camera orbit angles (yaw, pitch) that look along `f`.
-fn look_orbit(f: Vec3) -> glam::Vec2 {
-    glam::Vec2::new((-f.x).atan2(-f.z), f.y.clamp(-1.0, 1.0).asin().clamp(-1.4, 1.4))
-}
 
 fn trade(w: World, item: Commodity, qty: i64) -> World {
     let Some(sid) = docked_at(&w) else { return w };
@@ -265,14 +261,11 @@ pub fn update(w: World, msg: Msg) -> World {
         Msg::Jump => w,
         Msg::ToggleMap => match w.view.mode {
             Mode::Flight => super::map::open(w),
-            Mode::Map => w.with_view(|v| View { mode: Mode::Flight, ..v }),
+            Mode::Map if w.view.map.closing => super::map::open(w),
+            Mode::Map => super::map::close(w),
             _ => w,
         },
         Msg::ToggleHelp => w.with_view(|v| View { help: !v.help, ..v }),
-        Msg::ToggleShields => {
-            let on = !w.view.shields;
-            w.with_view(|v| View { shields: on, ..v }).note(if on { "Shields up." } else { "Shields down." }, INFO)
-        }
         Msg::Fit(slot, kind) => match docked_at(&w) {
             Some(st) => shipyard::fit(w, st, slot as usize, kind),
             None => w,
@@ -403,7 +396,7 @@ pub fn update(w: World, msg: Msg) -> World {
         Msg::LookAt(t) => match (w.target_pos(t), w.view.mode) {
             (Some(p), Mode::Flight) => {
                 let f = (p - w.view.cam.pos).normalize_or(Vec3::NEG_Z);
-                w.with_view(|v| View { cam: Camera { orbit: look_orbit(f), ..v.cam }, target: Some(t), ..v })
+                w.with_view(|v| View { cam: Camera { look: f, ..v.cam }, target: Some(t), ..v })
             }
             _ => w,
         },
@@ -417,10 +410,10 @@ pub fn update(w: World, msg: Msg) -> World {
         Msg::RadialOpen(at, subject) => w.with_view(|v| View { radial: Some(Radial { at, subject, age: 0.0, expanded: None }), ..v }),
         Msg::RadialExpand(i) => w.with_view(|v| View { radial: v.radial.map(|r| Radial { expanded: i, ..r }), ..v }),
         Msg::RadialClose => w.with_view(|v| View { radial: None, ..v }),
-        Msg::CamOrbit(d) => w.with_view(|v| {
-            let o = v.cam.orbit;
-            View { cam: Camera { orbit: glam::Vec2::new(o.x - d.x * 0.005, (o.y - d.y * 0.005).clamp(-1.45, 1.45)), ..v.cam }, ..v }
-        }),
+        Msg::CamOrbit(d) => {
+            let up = w.player_ship().map_or(Vec3::Y, |s| s.body.rot * Vec3::Y);
+            w.with_view(|v| View { cam: Camera { look: crate::sim::world::drag_look(v.cam.look, up, v.cam.rot, d), ..v.cam }, ..v })
+        }
         Msg::MapScope(_) | Msg::MapSelect(_) | Msg::MapShow(_) | Msg::MapFocus | Msg::MapHome | Msg::MapOrbit(_) | Msg::MapPan(_) | Msg::MapLift(_) | Msg::MapZoom(_) => super::map::update(w, msg),
         Msg::UiScale(d) => w.with_view(|v| View { ui_scale: (v.ui_scale + d).clamp(-3, 4), ..v }),
     }

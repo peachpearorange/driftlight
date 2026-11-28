@@ -93,6 +93,50 @@ pub enum Icon {
     Rep,
     /// Monochrome faction roundel; tint it.
     Emblem,
+    // One per module kind (see `module_icon`).
+    ShieldBooster,
+    FluxCap,
+    Afterburner,
+    MiningLaser,
+    ArmorPlate,
+    HeatSink,
+    CargoExpander,
+    Gyro,
+    Nanofiber,
+    PowerRelay,
+    Scanner,
+    Analyzer,
+    Web,
+    Disruptor,
+    JumpDrive,
+    RemoteRep,
+    HullRep,
+}
+
+// DECISION module-icons [deliberate]: Every module kind has its own symbol (a plus on a shield for the booster, a cell for the capacitor, a jet for the afterburner, a web, a barred circle for the disruptor and so on), used on the hotbar and in the fitting lists.
+//   why: the player asked for each module to have its own icon.
+/// The symbol for a module kind.
+pub fn module_icon(k: crate::sim::design::ModuleKind) -> Icon {
+    use crate::sim::design::ModuleKind::*;
+    match k {
+        ShieldBooster => Icon::ShieldBooster,
+        FluxCapacitor => Icon::FluxCap,
+        Afterburner => Icon::Afterburner,
+        MiningLaser => Icon::MiningLaser,
+        ArmorPlate => Icon::ArmorPlate,
+        HeatSink => Icon::HeatSink,
+        CargoExpander => Icon::CargoExpander,
+        Gyrostabilizer => Icon::Gyro,
+        Nanofiber => Icon::Nanofiber,
+        PowerRelay => Icon::PowerRelay,
+        SurveyScanner => Icon::Scanner,
+        Analyzer => Icon::Analyzer,
+        StasisWebifier => Icon::Web,
+        WarpDisruptor => Icon::Disruptor,
+        MicroJumpDrive => Icon::JumpDrive,
+        RemoteRepairer => Icon::RemoteRep,
+        HullRepairer => Icon::HullRep,
+    }
 }
 
 impl Icon {
@@ -100,6 +144,7 @@ impl Icon {
         Icon::Credits, Icon::Cargo, Icon::Shield, Icon::Hull, Icon::Flux, Icon::Laser, Icon::Cannon, Icon::Missile, Icon::Mining, Icon::Ore, Icon::Ice,
         Icon::Crystal, Icon::Alloy, Icon::Fuel, Icon::Food, Icon::Electronics, Icon::Munitions, Icon::Biogel, Icon::Station, Icon::Gate, Icon::Ship,
         Icon::Star, Icon::Planet, Icon::Mission, Icon::Crew, Icon::Factory, Icon::Warning, Icon::Skull, Icon::Route, Icon::Rep, Icon::Emblem,
+        Icon::ShieldBooster, Icon::FluxCap, Icon::Afterburner, Icon::MiningLaser, Icon::ArmorPlate, Icon::HeatSink, Icon::CargoExpander, Icon::Gyro, Icon::Nanofiber, Icon::PowerRelay, Icon::Scanner, Icon::Analyzer, Icon::Web, Icon::Disruptor, Icon::JumpDrive, Icon::RemoteRep, Icon::HullRep,
     ];
 
     pub fn commodity(c: crate::sim::data::Commodity) -> Icon {
@@ -137,6 +182,8 @@ pub enum Widget {
     Ball { at: Vec2, r: f32, c: Vec4, light: glam::Vec3 },
     /// An invisible click target (sends `msg` on a click, not a drag).
     Hot { r: Rect, msg: Msg },
+    /// A round invisible click target (a model on screen).
+    HotRound { at: Vec2, r: f32, msg: Msg },
     /// An invisible patch of interface: clicks on it don't reach the world.
     Blocker { r: Rect },
     /// A filled annular sector (angles in radians, clockwise from +x on
@@ -246,6 +293,7 @@ pub fn hit(widgets: &[Widget], p: Vec2) -> Option<&Msg> {
 pub fn hot(widgets: &[Widget], p: Vec2) -> Option<&Msg> {
     widgets.iter().rev().find_map(|w| match w {
         Widget::Hot { r, msg } if r.contains(p) => Some(msg),
+        Widget::HotRound { at, r, msg } if at.distance(p) < *r => Some(msg),
         _ => None,
     })
 }

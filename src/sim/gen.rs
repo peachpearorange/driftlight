@@ -355,13 +355,12 @@ pub fn new_world(seed: u64) -> World {
         },
         view: View {
             mode: Mode::Docked { station: home, tab: Tab::Market },
-            cam: Camera { pos: home_pos + Vec3::new(0.0, 60.0, 320.0), rot: Quat::IDENTITY, orbit: Vec2::ZERO },
+            cam: Camera { pos: home_pos + Vec3::new(0.0, 60.0, 320.0), rot: Quat::IDENTITY, orbit: Vec2::ZERO, look: Vec3::NEG_Z },
             target: None,
             autopilot: false,
             route: vec![],
             notes: Vec::new(),
             help: true,
-            shields: true,
             // Direct control lasts only while the right button is held.
             mouse_steer: false,
             zoom: 1.0,

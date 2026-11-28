@@ -53,7 +53,6 @@ pub fn key_msg(mode: Mode, k: KeyCode) -> Option<Msg> {
         T if flying => Msg::TargetAhead,
         G => Msg::ToggleAutopilot,
         H | F1 => Msg::ToggleHelp,
-        Z if flying => Msg::ToggleShields,
         V if flying => Msg::Tacs,
         K => Msg::Showroom(0),
         Escape if matches!(mode, Mode::Map) => Msg::ToggleMap,
@@ -234,8 +233,8 @@ pub fn pilot(w: World, input: &Input) -> World {
     let mut turn = Vec3::new(input.axis(Down, Up), input.axis(Right, Left) + input.axis(D, A), input.axis(E, Q));
     let direct = w.view.mouse_steer;
     let aim = if direct && input.screen.y > 0.0 { cursor_aim(&w, &me, input) } else { Vec3::ZERO };
-    // DECISION mouse-steering [deliberate]: Under direct control the mouse steers like a virtual stick: the offset from screen centre sets the turn rate. Full rate is reached 45% of the screen height from centre, past a dead zone of 5% of that, along an expo curve (25% linear, 75% cubic). With the throttle keys up the ship holds the speed it had, rather than coasting down.
-    //   why: the cubic part gives fine aim near the centre while keeping full rate at the edge; holding speed lets you carve turns with the mouse alone.
+    // DECISION mouse-steering [deliberate]: Under direct control the mouse steers like a virtual stick: the offset from screen centre sets the turn rate. Full rate is reached 45% of the screen height from centre, past a dead zone of 5% of that, along an expo curve (25% linear, 75% cubic).
+    //   why: the cubic part gives fine aim near the centre while keeping full rate at the edge.
     if direct && input.screen.y > 0.0 {
         let off = (input.mouse - input.screen * 0.5) / (input.screen.y * 0.45);
         let curve = |x: f32| {
@@ -257,13 +256,15 @@ pub fn pilot(w: World, input: &Input) -> World {
     let fire = direct && input.buttons[0] && !input.over_ui;
     let mine = input.down(Space);
     let fire2 = (direct && input.buttons[2] && !input.over_ui) || input.down(R);
-    let (shield, vent) = (w.view.shields, input.down(X));
+    let (shield, vent) = (true, input.down(X));
     if w.view.autopilot {
         let pid = me.id;
         return w.with_ship(pid, |s| Ship { controls: Controls { fire, fire2, mine, shield, vent, aim, ..s.controls }, ..s });
     }
     let top = me.stats().speed;
-    let hold = if direct && thrust.z == 0.0 { -(me.body.vel.dot(me.body.forward()) / top).clamp(0.0, 1.0) } else { thrust.z };
+    // DECISION hold-speed [deliberate]: With the throttle keys up the player's ship holds the speed it had, in either control mode; only S (or Esc's all stop) slows it.
+    //   why: the player asked why the ship crept to a halt after letting go of W; EVE ships keep their speed.
+    let hold = if thrust.z == 0.0 { -(me.body.vel.dot(me.body.forward()) / top).clamp(0.0, 1.0) } else { thrust.z };
     let controls = Controls {
         thrust: Vec3::new(0.0, 0.0, hold),
         brake: w.view.halt,

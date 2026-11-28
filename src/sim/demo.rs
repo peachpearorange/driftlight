@@ -1,5 +1,5 @@
 //! Staged starts for screenshots and quick testing: build with
-//! `DRIFTLIGHT_DEMO=rocks|battle|pocket|tacs|workshop|crew` to begin in the thick
+//! `DRIFTLIGHT_DEMO=fly|rocks|battle|pocket|tacs|workshop|crew` to begin in the thick
 //! of something. Each is a pure `World -> World`.
 
 use crate::fp::MapExt;
@@ -49,7 +49,18 @@ pub fn stage(w: World, name: &str) -> World {
             let pos = a.pos + Vec3::new(a.radius * 2.2, a.radius * 0.4, a.radius * 1.4);
             let rot = Quat::from_rotation_arc(Vec3::NEG_Z, Vec3::new(-0.2, 0.0, -1.0).normalize());
             let w = w.with_ship(pid, |s| Ship { body: Body { pos, rot, vel: rot * Vec3::NEG_Z * 90.0, spin: Vec3::new(0.0, 0.25, 0.0) }, controls: Controls { thrust: Vec3::NEG_Z, ..s.controls }, ..s });
-            w.with_view(|v| View { cam: Camera { orbit: glam::Vec2::new(2.0, -0.25), ..v.cam }, target: Some(Target::Asteroid(a.id)), ..v })
+            w.with_view(|v| View { cam: Camera { look: Quat::from_rotation_y(2.0) * Quat::from_rotation_x(-0.25) * Vec3::NEG_Z, ..v.cam }, target: Some(Target::Asteroid(a.id)), ..v })
+        }
+        // Flying away from home in a gentle turn, seen from behind: the
+        // path markers, plumes and trails.
+        "fly" => {
+            let w = undock(w);
+            let pid = w.player.ship;
+            let st = w.stations[&w.player.home].pos;
+            let rot = Quat::from_rotation_y(0.4);
+            let pos = st + Vec3::new(0.0, 2_500.0, 0.0);
+            let w = w.with_ship(pid, |s| Ship { body: Body { pos, rot, vel: rot * Vec3::NEG_Z * 120.0, spin: Vec3::new(0.0, 0.18, 0.0) }, controls: Controls { thrust: Vec3::NEG_Z, turn: Vec3::new(0.0, 0.4, 0.0), ..s.controls }, ..s });
+            w.with_view(|v| View { cam: Camera { look: rot * Quat::from_rotation_x(-0.12) * Vec3::NEG_Z, ..v.cam }, ..v })
         }
         "battle" => {
             let w = undock(wing(w));
@@ -68,7 +79,7 @@ pub fn stage(w: World, name: &str) -> World {
             let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (centre - pos).normalize());
             let sys = b.system;
             let w = w.with_ship(pid, |s| Ship { system: sys, body: Body { pos, rot, vel: Vec3::ZERO, spin: Vec3::ZERO }, ..s });
-            w.with_view(|v| View { cam: Camera { pos, rot, ..v.cam }, help: false, shields: false, ..v })
+            w.with_view(|v| View { cam: Camera { pos, rot, ..v.cam }, help: false, ..v })
         }
         "pocket" | "tacs" => {
             let w = undock(wing(loaded(w)));

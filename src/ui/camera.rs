@@ -63,7 +63,7 @@ pub fn perspective_gl(fov_y: f32, aspect: f32, n: f32, f: f32) -> Mat4 {
 /// the far plane out past any system.
 pub fn map_camera(c: &MapCam, aspect: f32) -> CamMats {
     let view = Mat4::from_quat(c.rot().inverse());
-    let proj = perspective_gl(FOV_Y * 0.8, aspect, c.dist * 0.01, c.dist * 40.0 + 2.0e6);
+    let proj = perspective_gl(FOV_Y, aspect, (c.dist * 0.01).max(0.3), (c.dist * 40.0).max(400_000.0) + c.dist * 2.0);
     CamMats { eye: c.eye(), view, proj, view_proj: proj * view }
 }
 

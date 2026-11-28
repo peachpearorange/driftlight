@@ -681,7 +681,8 @@ void main() {
     float a = max(1.0 - r, 0.0);
     a = a * a * (0.6 + 0.4 * a);
     float core = smoothstep(0.22, 0.05, r) * 1.2;
-    gl_FragColor = vec4(v_color.rgb * (a + core) * v_color.a, 1.0);
+    // Alpha weights the hot core line (0: a soft ribbon with no core).
+    gl_FragColor = vec4(v_color.rgb * (a + core * v_color.a), 1.0);
 }
 "#;
 

@@ -11,7 +11,6 @@ pub enum Msg {
     Jump,
     ToggleMap,
     ToggleHelp,
-    ToggleShields,
     Fit(u8, WeaponKind),
     Strip(u8),
     FitModule(ModuleKind),

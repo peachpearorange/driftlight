@@ -131,7 +131,6 @@ pub fn items(w: &World, subject: Subject) -> (String, Vec<Item>) {
             vec![
                 item("FLY THIS WAY", Glyph::Fly, vec![Msg::FlyToward(dir)]),
                 item("ALL STOP", Glyph::Stop, vec![Msg::Stop]),
-                item(if w.view.shields { "SHIELDS DOWN" } else { "SHIELDS UP" }, Glyph::Shields, vec![Msg::ToggleShields]),
                 item("MAP", Glyph::Map, vec![Msg::ToggleMap]),
             ],
         ),
@@ -246,6 +245,8 @@ pub fn hover(w: &World, sc: &Screen, p: Vec2) -> Option<Msg> {
     match hit(w, sc, &r, p) {
         Hit::Inner(i) if !items[i].kids.is_empty() && r.expanded != Some(i as u8) => Some(Msg::RadialExpand(Some(i as u8))),
         Hit::Inner(i) if items[i].kids.is_empty() && r.expanded.is_some() => Some(Msg::RadialExpand(None)),
+        // Back into the middle lets go of an open ring too.
+        Hit::Centre if r.expanded.is_some() => Some(Msg::RadialExpand(None)),
         _ => None,
     }
 }
@@ -428,7 +429,7 @@ pub fn view(w: &World, sc: &Screen) -> Vec<Widget> {
     let gap = 0.025;
     for (i, it) in items.iter().enumerate() {
         let a = angle(i, n);
-        let hot = matches!(hover, Hit::Inner(h) if h == i) || r.expanded == Some(i as u8);
+        let hot = matches!(hover, Hit::Inner(h) | Hit::Outer(h, _) if h == i);
         let (ci, co) = match (hot && it.on, it.on) {
             (true, _) => (Vec4::new(0.16, 0.42, 0.52, 0.92), Vec4::new(0.3, 0.7, 0.82, 0.95)),
             (false, true) => (Vec4::new(0.03, 0.08, 0.12, 0.85), Vec4::new(0.07, 0.17, 0.23, 0.9)),

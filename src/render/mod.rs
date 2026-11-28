@@ -458,23 +458,30 @@ impl Renderer {
             }
         }
         self.worlds.ensure(self.ctx.as_mut(), self.quad, &planets);
-        let items = if map { map_scene(w, &cam, &sys, sc) } else { scene(w, &cam, &sys) };
+        // In your own system the map is the same scene from further out:
+        // the near things (rocks, rubble, pods, shots) stay as in flight.
+        let own = map && sys.id == w.here();
+        let items = if map {
+            let mut v = map_scene(w, &cam, &sys, sc);
+            if own {
+                v.extend(scene(w, &cam, &sys).into_iter().filter(|it| !matches!(it.key, ModelKey::Star(_) | ModelKey::Planet(..) | ModelKey::Station(..) | ModelKey::Gate | ModelKey::Ship(_))));
+            }
+            v
+        } else {
+            scene(w, &cam, &sys)
+        };
         let (draws, mut sprites, worlds) = self.prepare(w, items);
         let focus = draws.first().map(|d| d.centre).or(worlds.first().map(|d| d.centre));
         let sun = sun_position(w, &cam, focus);
-        let light = if map { None } else { shadow_frame(w, &cam, &draws, sun) };
+        let light = if map && w.view.map.shown.dist > 3_000.0 { None } else { shadow_frame(w, &cam, &draws, sun) };
         if let Some(l) = &light {
             self.draw_shadows(&draws, l);
         }
 
         let scene = self.frame.as_ref().unwrap().scene.pass;
-        if map {
-            self.ctx.begin_pass(Some(scene), PassAction::clear_color(0.003, 0.007, 0.017, 1.0));
-        } else {
-            self.ctx.begin_pass(Some(scene), PassAction::clear_color(0.0, 0.0, 0.0, 1.0));
-            self.draw_sky(&cam, &sys);
-        }
-        let fov = if map { crate::ui::camera::FOV_Y * 0.8 } else { crate::ui::camera::FOV_Y };
+        self.ctx.begin_pass(Some(scene), PassAction::clear_color(0.0, 0.0, 0.0, 1.0));
+        self.draw_sky(&cam, &sys);
+        let fov = crate::ui::camera::FOV_Y;
         let pix = 2.0 * (fov * 0.5).tan() / th as f32;
         let sun_color = sys.star.color * look::SUN;
         let env_lo = self.sky_maps.as_ref().unwrap().lo.color;
@@ -483,6 +490,11 @@ impl Renderer {
         self.worlds.draw_layers(self.ctx.as_mut(), cam.view_proj, &worlds, sun, sun_color);
         if map {
             sprites.extend(map_effects(&cam, &sys, &worlds));
+            if own {
+                // Shots, beams and the like (the first two are the star's
+                // corona, which the map draws at its own size).
+                sprites.extend(effects(w, &cam, sys.id).into_iter().skip(2));
+            }
         } else {
             sprites.extend(effects(w, &cam, sys.id));
         }
@@ -539,8 +551,9 @@ impl Renderer {
                         if core > 0.0 {
                             sprites.push(Sprite::Point { pos: p, size: size * 0.35, color: g.color * alpha * core * 0.8 });
                         }
+                        sprites.extend(plume(p, axis, g.size * it.scale, it.throttle, t * 31.0 + g.pos.x + it.phase * 7.0, g.color));
                         if let Some((vel, omega)) = it.trail {
-                            sprites.extend(trail(p, vel, omega, size * 0.42, g.color * alpha.max(0.35)));
+                            sprites.extend(trail(p, vel, omega, g.size * it.scale * 0.8, g.color.lerp(Vec3::ONE, 0.35) * alpha.max(0.4)));
                         }
                         continue;
                     }
@@ -681,10 +694,11 @@ impl Renderer {
                     let c = [color.x * fade, color.y * fade, color.z * fade, 1.0];
                     [(pos - u - v, [-1.0, -1.0]), (pos + u - v, [1.0, -1.0]), (pos + u + v, [1.0, 1.0]), (pos - u + v, [-1.0, 1.0])].map(|(p, uv)| GlowVertex { pos: p.to_array(), uv, color: c })
                 }
-                Sprite::Beam { a, b, width, color } => {
+                Sprite::Beam { a, b, width, color } | Sprite::Ribbon { a, b, width, color } => {
                     let dir = b - a;
                     let side = dir.cross((a + b) * 0.5).normalize_or_zero() * width;
-                    let c = [color.x, color.y, color.z, 1.0];
+                    let core = if matches!(s, Sprite::Ribbon { .. }) { 0.0 } else { 1.0 };
+                    let c = [color.x, color.y, color.z, core];
                     [(a - side, [0.0, -1.0]), (b - side, [0.0, -1.0]), (b + side, [0.0, 1.0]), (a + side, [0.0, 1.0])].map(|(p, uv)| GlowVertex { pos: p.to_array(), uv, color: c })
                 }
             })
@@ -768,10 +782,12 @@ enum Sprite {
     Beam { a: Vec3, b: Vec3, width: f32, color: Vec3 },
     /// A glow lying in the plane across `axis` (an engine's exhaust disc).
     Disc { pos: Vec3, axis: Vec3, size: f32, color: Vec3 },
+    /// A beam without the hot core line: soft all the way across.
+    Ribbon { a: Vec3, b: Vec3, width: f32, color: Vec3 },
 }
 
-// DECISION engine-trails [deliberate]: Moving ships draw thin, fading trails from each engine, EVE-style. They're worked out from the ship's present velocity and turn rate (traced backwards about 1.4 s, curving as the ship has been turning), so they need no history.
-//   why: the player asked for EVE's thruster trails; deriving them from the state keeps the world free of per-frame visual history.
+// DECISION engine-trails [deliberate]: Moving ships draw glowing trails from each engine, EVE-style: soft ribbons about as wide as the nozzle, spreading to three times that and fading over 1.8 s of flight. They're worked out from the ship's present velocity and turn rate (traced backwards, curving as the ship has been turning), so they need no history.
+//   why: the player asked for EVE's thruster trails and found thin, laser-like ones looked bad, so they're soft ribbons with no hot core line; deriving them from the state keeps the world free of per-frame visual history.
 /// A trail behind an engine at `p` (camera-relative): segments traced back
 /// along the path the engine took, curving with the turn `omega` (world
 /// angular velocity, rad/s).
@@ -780,10 +796,10 @@ fn trail(p: Vec3, vel: Vec3, omega: Vec3, width: f32, color: Vec3) -> Vec<Sprite
     if speed < 4.0 {
         return vec![];
     }
-    const N: usize = 14;
-    let span = 1.4;
+    const N: usize = 24;
+    let span = 1.8;
     let dt = span / N as f32;
-    let fade_in = ((speed - 4.0) / 40.0).clamp(0.0, 1.0);
+    let fade_in = ((speed - 4.0) / 30.0).clamp(0.0, 1.0);
     let back = Quat::from_scaled_axis(-omega * dt);
     let mut v = vel;
     let mut at = p;
@@ -791,10 +807,33 @@ fn trail(p: Vec3, vel: Vec3, omega: Vec3, width: f32, color: Vec3) -> Vec<Sprite
     for k in 0..N {
         v = back * v;
         let next = at - v * dt;
-        let f = 1.0 - k as f32 / N as f32;
-        out.push(Sprite::Beam { a: at, b: next, width: width * (0.35 + 0.65 * f), color: color * (f * f * 0.55 * fade_in) });
+        let age = (k as f32 + 0.5) / N as f32;
+        let f = 1.0 - age;
+        // Bright and tight at the nozzle, spreading and dimming behind.
+        out.push(Sprite::Ribbon { a: at, b: next, width: width * (0.8 + 2.2 * age), color: color * (f.powf(1.5) * 0.42 * fade_in) });
         at = next;
     }
+    out
+}
+
+// DECISION exhaust-plumes [deliberate]: Every engine shows a flickering exhaust plume pointing aft, a soft jet, white-hot at the nozzle, that grows with the throttle (a stub at idle, about six nozzle widths at full burn, longer still with the afterburner or in warp), fading to the engine's colour at the tip.
+//   why: the player saw no exhaust from the thrusters.
+/// An engine's jet: stacked beams along `axis` from the nozzle at `p`.
+fn plume(p: Vec3, axis: Vec3, size: f32, throttle: f32, phase: f32, color: Vec3) -> Vec<Sprite> {
+    let th = throttle.clamp(0.0, 3.0);
+    let flicker = 1.0 + 0.08 * (phase.sin() + 0.6 * (phase * 2.7).sin());
+    let len = size * (1.0 + 5.0 * th.min(1.0) + 2.5 * (th - 1.0).max(0.0)) * flicker;
+    let heat = (0.25 + 0.75 * th.min(1.0)) * (1.0 + 0.3 * (th - 1.0).max(0.0));
+    const N: usize = 6;
+    let mut out = Vec::with_capacity(N + 1);
+    for k in 0..N {
+        let (a, b) = (k as f32 / N as f32, (k + 1) as f32 / N as f32);
+        let f = 1.0 - a;
+        let tint = Vec3::ONE.lerp(color, a.sqrt());
+        out.push(Sprite::Ribbon { a: p + axis * (len * a), b: p + axis * (len * b), width: size * (0.75 * f + 0.1), color: tint * (f * f * 0.7 * heat) });
+    }
+    // A tight white-hot core just behind the nozzle.
+    out.push(Sprite::Beam { a: p, b: p + axis * (len * 0.3), width: size * 0.22, color: Vec3::ONE * (0.5 * heat) });
     out
 }
 
@@ -939,7 +978,12 @@ fn map_scene(w: &World, cam: &CamMats, sys: &StarSystem, sc: &Screen) -> Vec<Ite
     if sid == w.here() {
         v.extend(w.ships.values().filter(|s| s.system == sid).map(|s| {
             let r = s.stats().radius * 1.6;
-            Item { throttle: s.throttle, phase: s.id as f32 * 0.37, ..item(ModelKey::Ship(s.design), cam, s.body.pos, s.body.rot, up(s.body.pos, r, LOD_SHIP)) }
+            Item {
+                throttle: s.throttle,
+                trail: Some((s.body.vel, s.body.rot * s.body.spin)),
+                phase: s.id as f32 * 0.37,
+                ..item(ModelKey::Ship(s.design), cam, s.body.pos, s.body.rot, up(s.body.pos, r, LOD_SHIP))
+            }
         }));
     }
     v
@@ -1116,7 +1160,7 @@ impl UiQuads<'_> {
                 let (c, c2) = crate::ui::widgets::shade(c);
                 self.text(Vec2::new(r.x + 3.0 * self.s, ty), label, c, c2, 1.0);
             }
-            Widget::Hot { .. } | Widget::Blocker { .. } => {}
+            Widget::Hot { .. } | Widget::HotRound { .. } | Widget::Blocker { .. } => {}
             Widget::Arc { at, r0, r1, a0, a1, inner, outer } => {
                 let n = (((a1 - a0).abs() * r1 / 5.0) as usize).clamp(2, 64);
                 let uv = self.solid_uv();

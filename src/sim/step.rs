@@ -52,13 +52,14 @@ pub fn autopilot_goal(w: &World) -> Option<(SysId, Vec3, f32)> {
         return Some((dest, centre, 300.0)).filter(|_| dest != s.system).or(None);
     }
     let t = w.view.target?;
-    // DECISION autopilot-stops [inferred]: The autopilot stops at a sensible distance for each target: half docking range for stations, flies straight into gates, 150 m from asteroids, 120 m from caches, close to rooms of a site and 1.2 km off others.
+    // DECISION autopilot-stops [inferred]: The autopilot stops at a sensible distance for each target: half docking range for stations, flies straight into gates, 150 m from asteroids, 300 m outside the edge of asteroid fields, 120 m from caches, close to rooms of a site and 1.2 km off others.
     //   why: it should leave you ready to act, not on top of the thing.
     let stop = match t {
         Target::Station(_) => DOCK_RANGE * 0.5,
         Target::Gate(_) => 0.0,
         Target::Asteroid(_) => 150.0,
         Target::Cache(_) => 120.0,
+        Target::Field(f) => w.galaxy.fields.get(f as usize).map_or(800.0, |f| f.radius + 300.0),
         Target::Planet(sys, i) => w.planet(sys, i).map_or(2_000.0, |p| p.radius + 1_500.0),
         Target::Site(id) => w.sites.get(&id).map_or(250.0, |s| if s.kind.rooms() > 0 { 90.0 } else { 1_200.0 }),
         _ => 250.0,
@@ -139,7 +140,7 @@ fn autopilot(w: World, _dt: f32) -> World {
         match w.view.target {
             Some(Target::Ship(id)) if w.ships.get(&id).is_some_and(|o| o.system == s.system) => {
                 let c = ai::attack(&s, &w.ships[&id]);
-                let c = Controls { shield: w.view.shields, ..c };
+                let c = Controls { shield: true, ..c };
                 return w.with_ship(s.id, |sh| Ship { controls: Controls { fire: sh.controls.fire || c.fire, fire2: sh.controls.fire2 || c.fire2, vent: sh.controls.vent || c.vent, ..c }, ..sh });
             }
             Some(Target::Asteroid(id)) if w.asteroids.get(&id).is_some_and(|a| a.system == s.system) => {
@@ -263,7 +264,7 @@ fn camera(w: World, dt: f32) -> World {
         // Command mode: the camera hangs in world space round the ship, so
         // the view holds still while the ship turns under your clicks.
         _ if !w.view.mouse_steer => {
-            let want = Quat::from_rotation_y(cam.orbit.x) * Quat::from_rotation_x(cam.orbit.y);
+            let want = crate::sim::world::look_rot(cam.look.normalize_or(s.body.forward()), s.body.rot * Vec3::Y, cam.rot);
             let rot = cam.rot.slerp(want, damp(14.0, dt)).normalize();
             let offset = Vec3::new(0.0, r * 0.75 + 1.0, r * 3.0 + 6.0) * w.view.zoom;
             Camera { pos: s.body.pos + rot * offset, rot, ..cam }
