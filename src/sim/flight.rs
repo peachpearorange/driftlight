@@ -47,6 +47,41 @@ pub fn player_top(w: &World, s: &Ship) -> f32 {
     effective_stats(w, s).speed * if boost { BOOST_MULT } else { 1.0 } * if crippled { 0.35 } else { 1.0 } * s.webbed
 }
 
+// DECISION space-friction [deliberate]: Space here behaves a little like water: a ship with nothing pushing it slows by 0.4 m/s² + 3% of its speed a second + its speed squared over 300 m. Like a boat it sheds speed fast when fast and glides a long way when slow: from 100 m/s it halves in 2.6 s, is down to 10 m/s after 15 s and stops after about 32 s and 540 m; out of a 220 m/s boost it halves in 1.3 s. It's the same for every ship, and it's the only thing that slows one down.
+//   why: the player wanted braking to come from space friction, not the thrusters, and asked for it to be like a boat's drag but somewhat weaker.
+//   alt: a single exponential rate (one speed-independent friction).
+/// Space friction's deceleration (m/s²) at speed `v`.
+pub fn drag(v: f32) -> f32 {
+    let v = v.abs();
+    0.4 + 0.03 * v + v * v / 300.0
+}
+
+/// The fastest a ship can be going and still have space friction stop it
+/// within `d` metres.
+pub fn stop_speed(d: f32) -> f32 {
+    use std::sync::OnceLock;
+    // Stopping distance from each whole m/s up to 2000.
+    static TABLE: OnceLock<Vec<f32>> = OnceLock::new();
+    let t = TABLE.get_or_init(|| {
+        let mut out = vec![0.0f32];
+        let mut dist = 0.0f32;
+        for v in 1..=2000 {
+            // d(dist)/dv = v / drag(v), by the midpoint rule.
+            let m = v as f32 - 0.5;
+            dist += m / drag(m);
+            out.push(dist);
+        }
+        out
+    });
+    let d = d.max(0.0);
+    let i = t.partition_point(|&x| x <= d);
+    if i >= t.len() {
+        return 2000.0;
+    }
+    let (a, b) = (t[i - 1], t[i]);
+    (i - 1) as f32 + (d - a) / (b - a).max(1e-6)
+}
+
 /// Eased warp progress, and its rate, at `u` in 0..1: quick to build, long
 /// to settle.
 fn warp_curve(u: f32) -> (f32, f32) {
@@ -120,9 +155,9 @@ fn fly_ship(st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship {
     let spin = Vec3::new(axis(s.body.spin.x, want_spin.x), axis(s.body.spin.y, want_spin.y), axis(s.body.spin.z, want_spin.z));
     let rot = (s.body.rot * Quat::from_euler(glam::EulerRot::YXZ, spin.y * dt, spin.x * dt, spin.z * dt)).normalize();
 
-    // DECISION flight-assist [deliberate]: Ships thrust only forward along the keel (no strafing, no lift, no reverse: pulling back on the throttle brakes) and their velocity follows the nose: sideslip, and any drift backwards, is bled off by the assist at 1.5x the drive's acceleration. With the throttle open, the assist chases the commanded speed. With the throttle closed the ship coasts, losing only 1.5% of its speed a second; the brake (or a commanded slower speed) sheds speed at 2.5x acceleration, 4x when over top speed (dropping out of a boost).
-    //   why: EVE-like flight that carves turns, with little space friction; the player asked for no sideways, vertical or backwards movement.
-    //   alt: reverse thrust at 40% (the previous model).
+    // DECISION flight-assist [deliberate]: Ships thrust only forward along the keel (no strafing, no lift, no reverse) and their velocity follows the nose: sideslip, and any drift backwards, is bled off by the assist at 1.5x the drive's acceleration. With the throttle open, the drive pushes up to the commanded speed. Nothing pushes a ship slower: pulling back on the throttle, S, the throttle at zero and dropping out of a boost all leave it to space friction (see space-friction).
+    //   why: EVE-like flight that carves turns; the player asked for no sideways, vertical or backwards movement, and said that braking isn't the thrusters' job but space friction's.
+    //   alt: brakes shedding speed at 2.5x the drive's acceleration (4x over top speed), with coasting losing 1.5% a second (the previous model).
     // Translation: thrust along the keel only; velocity follows the nose.
     let fwd = rot * Vec3::NEG_Z;
     let throttle = c.thrust.z.clamp(-1.0, 1.0);
@@ -136,19 +171,8 @@ fn fly_ship(st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship {
     // Nor does a ship drift tail-first for long.
     let along = if along < 0.0 { (along + st.accel * 1.5 * dt).min(0.0) } else { along };
     let top = st.speed * speed_mult;
-    let coasting = thrust.z == 0.0 && !brake;
-    let along = if coasting && along > top * 1.05 {
-        // Over the drive's top speed (boost just cut out, or webbed): retros.
-        along - (st.accel * 4.0 * dt).min(along - top)
-    } else if coasting {
-        along * (-0.015 * dt).exp()
-    } else {
-        let want = if brake { 0.0 } else { -thrust.z * top };
-        let shedding = want < along;
-        let fast = along > st.speed * 1.3;
-        let a = if shedding { accel.max(st.accel * if fast { 4.0 } else { 2.5 }) } else { accel };
-        along + (want - along).clamp(-a * dt, a * dt)
-    };
+    let want = if brake { 0.0 } else { -thrust.z * top };
+    let along = if along > want { (along - drag(along) * dt).max(want) } else { (along + accel * dt).min(want) };
     let vel = fwd * along + slip;
     // Aligned and up to speed: into warp.
     let warp = match s.warp {

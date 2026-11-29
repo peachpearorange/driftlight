@@ -47,8 +47,8 @@ fn clicking_space_holds_a_heading_and_stop_stops() {
     assert!(s.body.vel.normalize_or_zero().dot(dir) > 0.9 && s.body.vel.length() > 20.0, "not flying the heading");
     let w = update(w, Msg::Stop);
     assert!(!w.view.autopilot && w.view.heading.is_none());
-    let w = tick(w, 10.0);
-    assert!(me(&w).body.vel.length() < 5.0, "flight assist should brake to a halt");
+    let w = tick(w, 40.0);
+    assert!(me(&w).body.vel.length() < 1.0, "space friction should bring it to a halt");
 }
 
 #[test]
@@ -137,18 +137,27 @@ fn hulls_thrust_only_along_the_keel() {
 }
 
 #[test]
-fn an_idle_drive_coasts_and_the_brake_stops() {
+fn space_friction_slows_a_ship_like_a_boat() {
     let w = peace(update(gen::new_world(48), Msg::Undock));
     let w = at_rest(w.clone(), open_space(&w));
     let pid = w.player.ship;
-    let top = me(&w).stats().speed;
-    let w = w.with_ship(pid, |s| Ship { body: Body { vel: Vec3::NEG_Z * top, ..s.body }, controls: Controls::default(), ..s });
-    let w = (0..120).fold(w, |w, _| step::step(w, 1.0 / 60.0));
-    let v = me(&w).body.vel.length();
-    assert!(v > top * 0.8, "coasting lost too much speed: {v:.0} of {top:.0}");
-    let w = w.with_ship(pid, |s| Ship { controls: Controls { brake: true, ..Controls::default() }, ..s });
-    let w = (0..300).fold(w, |w, _| step::step(w, 1.0 / 60.0));
-    assert!(me(&w).body.vel.length() < 1.0, "the brake didn't stop the ship");
+    let v0 = 100.0;
+    let w = w.with_ship(pid, |s| Ship { body: Body { vel: Vec3::NEG_Z * v0, ..s.body }, controls: Controls::default(), ..s });
+    let speed_after = |w: &World, secs: f32| {
+        let w = (0..(secs * 60.0) as usize).fold(w.clone(), |w, _| step::step(w, 1.0 / 60.0));
+        me(&w).body.vel.length()
+    };
+    // Quick to shed speed while fast...
+    let v = speed_after(&w, 2.6);
+    assert!((v - 50.0).abs() < 4.0, "should halve in about 2.6 s: {v:.1}");
+    // ...then a long glide, but it does stop.
+    let v = speed_after(&w, 15.0);
+    assert!(v > 5.0 && v < 15.0, "should glide on slowly: {v:.1}");
+    assert!(speed_after(&w, 35.0) < 0.5, "it should stop in the end");
+    // The brake is no stronger than letting go.
+    let braked = w.clone().with_ship(pid, |s| Ship { controls: Controls { brake: true, ..Controls::default() }, ..s });
+    let b = speed_after(&braked, 2.6);
+    assert!((b - speed_after(&w, 2.6)).abs() < 0.5, "braking should just be friction");
 }
 
 #[test]

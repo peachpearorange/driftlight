@@ -37,17 +37,18 @@ pub fn facing(body: &Body, target: Vec3) -> f32 {
     (target - body.pos).normalize_or_zero().dot(body.forward())
 }
 
-// DECISION arrive-braking [inferred]: Autopilots (NPC and player) choose a speed they can always brake from, and only cruise when more than 2 km out, nose on target, with no threat around.
+// DECISION arrive-braking [inferred]: Autopilots (NPC and player) choose a speed that space friction alone can stop them from in the distance left, and only cruise when more than 2 km out, nose on target, with no threat around.
 //   why: no overshooting, and no cruising into a fight.
 /// Fly to `target` and come to rest about `stop` units short of it.
-/// Speed is chosen so we can always brake in time: v = sqrt(2·a·d).
+/// Speed is chosen so space friction can always stop us in time.
 pub fn arrive(body: &Body, speed: f32, target: Vec3, stop: f32, may_cruise: bool) -> Controls {
     let to = target - body.pos;
     let dist = to.length();
     let aligned = facing(body, target);
     let remaining = (dist - stop).max(0.0);
-    let brake = speed * 0.7; // assist sheds at 2.5x accel (accel is 0.3-0.9x speed); stay conservative
-    let want = (2.0 * brake * remaining).sqrt().min(speed);
+    // Only space friction slows a ship, so cut the drive in time to glide
+    // to a stop (a little early, to be safe).
+    let want = super::flight::stop_speed(remaining * 0.9).min(speed);
     let throttle = (want / speed) * aligned.max(0.0).powi(2);
     // Brake when there's no way left to go, or the nose is off and we're
     // carrying speed the wrong way (flight assist only coasts otherwise).

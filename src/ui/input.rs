@@ -291,7 +291,7 @@ pub fn pilot(w: World, input: &Input, dt: f32) -> World {
         }
         return w.with_ship(pid, |s| Ship { controls: Controls { fire, fire2, mine, shield, vent, aim, ..s.controls }, ..s });
     }
-    // DECISION hold-speed [deliberate]: The throttle is a setting, a share of the top speed you have right now (a lit afterburner raises it). Holding W burns at full and raises the setting as fast as the drive could gain speed in clear space; holding S brakes and lowers it as fast as the brakes shed speed; let go and the helm holds the setting, in either control mode, until W or S (or an all stop) changes it. Bumping into something or carving a turn doesn't change it, so the engines keep burning to get back up to it.
+    // DECISION hold-speed [deliberate]: The throttle is a setting, a share of the top speed you have right now (a lit afterburner raises it). Holding W burns at full and raises the setting as fast as the drive could gain speed in clear space; holding S lowers it as fast as space friction sheds speed (the ship coasts down to it); let go and the helm holds the setting, in either control mode, until W or S (or an all stop) changes it. Bumping into something or carving a turn doesn't change it, so the engines keep burning to get back up to it.
     //   why: the player asked why the ship crept to a halt after letting go of W, then for the thrusters not to die when the ship hit something, then for W to reach full throttle against an obstacle and for the throttle to stay where they put it with the afterburner lit.
     //   alt: the setting read off the speed when W or S is let go (the previous version: against an obstacle that read near zero, and with the afterburner lit anything over normal top speed read as full).
     let top = crate::sim::flight::player_top(&w, &me).max(1.0);
@@ -302,7 +302,7 @@ pub fn pilot(w: World, input: &Input, dt: f32) -> World {
     let set = if thrust.z < 0.0 {
         (set + dt * gain).min(1.0)
     } else if thrust.z > 0.0 {
-        (set - dt * st.accel * 2.5 / top).max(0.0)
+        (set - dt * crate::sim::flight::drag(set * top) / top).max(0.0)
     } else {
         set
     };
