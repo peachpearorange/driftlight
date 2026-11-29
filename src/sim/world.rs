@@ -1229,6 +1229,9 @@ pub struct Camera {
     /// Command mode: the direction the camera looks along, in the ship's
     /// own frame (its up is the ship's up).
     pub look: Vec3,
+    /// The camera's turn in the ship's own frame, eased toward where you're
+    /// looking, so the ship's own turning carries it along with no lag.
+    pub rel: Quat,
 }
 
 // DECISION ship-up-camera [deliberate]: Looking round in command mode, the camera is fixed to the ship: its look direction is kept in the ship's own frame and its up is the ship's, so it turns and rolls with the ship. Dragging sideways turns round the ship's up, dragging up and down tilts toward it.

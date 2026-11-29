@@ -83,16 +83,15 @@ fn ranges(w: &World, t: Target) -> [f32; 5] {
     }
 }
 
-// DECISION own-ship-menu [deliberate]: Pressing on your own ship on the map gives it its own radial: all stop, keep the view on it, centre the view on it, and back to the flight view.
+// DECISION own-ship-menu [deliberate]: Pressing on your own ship on the map gives it its own radial: all stop, centre the view on it (and keep it there), and back to the flight view.
 //   why: the player asked for their ship's radial menu on the map; the usual approach and orbit commands make no sense aimed at yourself.
 /// Commands for your own ship, from the map.
 fn own_items(w: &World, t: Target) -> Vec<Item> {
     let moving = w.view.autopilot || w.player_ship().is_some_and(|s| s.body.vel.length() > 1.0);
     vec![
         Item { on: moving, ..item("ALL STOP", Glyph::Stop, vec![Msg::Stop]) },
-        item("FOLLOW", Glyph::Look, vec![Msg::MapSelect(Some(MapSel::Object(t))), Msg::MapFocus]),
         item("FLIGHT VIEW", Glyph::Fly, vec![Msg::ToggleMap]),
-        item("CENTRE VIEW", Glyph::Centre, vec![Msg::MapHome]),
+        item("CENTRE VIEW", Glyph::Centre, vec![Msg::MapSelect(Some(MapSel::Object(t))), Msg::MapFocus]),
     ]
 }
 

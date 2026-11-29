@@ -272,11 +272,11 @@ fn camera(w: World, dt: f32) -> World {
         //   why: the player saw the camera trail the ship when turning with A/D and wanted no latency.
         //   alt: the camera chasing the ship's rotation with a short ease (14 a second in command mode, 11 under direct control).
         _ if !w.view.mouse_steer => {
-            let local = s.body.rot.inverse() * cam.rot;
-            let want = crate::sim::world::look_rot(cam.look.normalize_or(Vec3::NEG_Z), Vec3::Y, local);
-            let rot = (s.body.rot * local.slerp(want, damp(14.0, dt))).normalize();
+            let want = crate::sim::world::look_rot(cam.look.normalize_or(Vec3::NEG_Z), Vec3::Y, cam.rel);
+            let rel = cam.rel.slerp(want, damp(14.0, dt)).normalize();
+            let rot = (s.body.rot * rel).normalize();
             let offset = Vec3::new(0.0, r * 0.75 + 1.0, r * 3.0 + 6.0) * w.view.zoom;
-            Camera { pos: s.body.pos + rot * offset, rot, ..cam }
+            Camera { pos: s.body.pos + rot * offset, rot, rel, ..cam }
         }
         // Taking direct control: the camera holds its aim while the ship
         // swings round to it.
@@ -286,10 +286,10 @@ fn camera(w: World, dt: f32) -> World {
         }
         _ => {
             let orbit = Quat::from_rotation_y(cam.orbit.x) * Quat::from_rotation_x(cam.orbit.y);
-            let local = s.body.rot.inverse() * cam.rot;
-            let rot = (s.body.rot * local.slerp(orbit, damp(11.0, dt))).normalize();
+            let rel = cam.rel.slerp(orbit, damp(11.0, dt)).normalize();
+            let rot = (s.body.rot * rel).normalize();
             let offset = Vec3::new(0.0, r * 0.75 + 1.0, r * 3.0 + 6.0) * w.view.zoom;
-            Camera { pos: s.body.pos + rot * offset, rot, ..cam }
+            Camera { pos: s.body.pos + rot * offset, rot, rel, ..cam }
         }
     };
     // Just back from the map: blend from its view into the chase camera.
@@ -303,5 +303,8 @@ fn camera(w: World, dt: f32) -> World {
         let closing = (k < 1.0).then_some((from, k));
         return w.with_view(|v| View { cam, map: crate::sim::world::MapView { closing, ..v.map }, ..v });
     }
+    // Wherever the camera went (docked, catching up, the map), its turn
+    // relative to the ship is what flight picks up from.
+    let new = if matches!(w.view.mode, Mode::Flight) && (w.view.catchup || w.view.showroom.is_some()) || !matches!(w.view.mode, Mode::Flight) { Camera { rel: (s.body.rot.inverse() * new.rot).normalize(), ..new } } else { new };
     w.with_view(|v| View { cam: new, ..v })
 }

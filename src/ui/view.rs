@@ -189,8 +189,9 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
     if !command {
         // The aim pip: the cursor, held within the aim cap round the centre.
         v.extend(ring_2d(crate::ui::input::aim_point(sc.mouse, sc.size()), 3.5 * s, Vec4::new(0.5, 1.0, 0.6, 0.8), s));
-        // The steering dead zone.
-        v.extend(ring_2d(c, sc.h * 0.32 * 0.06, Vec4::new(0.45, 0.9, 1.0, 0.18), s));
+        // DECISION aim-ring [deliberate]: Under direct control a faint ring round the screen centre marks how far the aim pip can go; the steering dead zone has no mark.
+        //   why: the player asked what the old small dead-zone circle meant and suggested it show the pip's range.
+        v.extend(ring_2d(c, sc.h * crate::ui::input::AIM_CAP, Vec4::new(0.45, 0.9, 1.0, 0.16), s));
     }
 
     // DECISION contact-markers [inferred]: The HUD brackets up to 60 contacts: stations, gates, sites, planets and asteroid fields at any range, single asteroids within 2.5 km (so you can click one to mine it), everything else within 6 km. Labels show only for the selected target, the hovered one, anything but rocks within 1.5 km, and landmarks. An arrow at the screen edge points to an off-screen target, and legendaries get a gold star.

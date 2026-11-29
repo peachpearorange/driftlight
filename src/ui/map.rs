@@ -159,6 +159,26 @@ fn sel_pos(w: &World, mv: &MapView, sel: MapSel) -> Option<Vec3> {
     }
 }
 
+/// Centre on the selection and zoom in close enough to see it (Show on Map).
+pub fn focus_close(w: World) -> World {
+    let w = update(w, Msg::MapFocus);
+    let mv = w.view.map;
+    let c = mv.cam;
+    let dist = match (mv.scope, mv.sel) {
+        (MapScope::Galaxy, _) => c.dist.min(60.0),
+        (_, Some(MapSel::Star(s))) => w.sys(s).star.radius * 8.0,
+        (_, Some(MapSel::Object(t))) => match t {
+            Target::Planet(..) => w.target_radius(t) * 6.0,
+            Target::Ship(_) => 350.0,
+            Target::Station(_) => 1_400.0,
+            Target::Gate(_) => 900.0,
+            _ => 4_000.0,
+        },
+        _ => c.dist.min(22_000.0),
+    };
+    w.with_view(|v| View { map: MapView { cam: MapCam { dist, ..c }, ..mv }, ..v })
+}
+
 pub fn update(w: World, msg: Msg) -> World {
     let mv = w.view.map;
     let c = mv.cam;
@@ -179,23 +199,10 @@ pub fn update(w: World, msg: Msg) -> World {
         Msg::MapScope(MapScope::System) => MapView { cam: MapCam { yaw: c.yaw, ..system_cam(w.sys(mv.sys), c.yaw) }, follow: false, ..mv },
         Msg::MapShow(sys) => show_system(&w, mv, sys),
         Msg::MapSelect(sel) => MapView { sel, follow: mv.follow && sel == mv.sel, ..mv },
+        // DECISION map-centre [deliberate]: Centre View puts the selection (your own ship included) in the middle of the map and keeps it there as it moves, at the zoom you already had; only Show on Map, from flight, also zooms in to see the thing.
+        //   why: the player found your own ship had a separate Follow while Centre View on it didn't follow, and didn't want centring to change the zoom.
         Msg::MapFocus => match mv.sel.and_then(|s| sel_pos(&w, &mv, s)) {
-            Some(p) => {
-                // Close enough to see the thing itself.
-                let dist = match (mv.scope, mv.sel) {
-                    (MapScope::Galaxy, _) => c.dist.min(60.0),
-                    (_, Some(MapSel::Star(s))) => w.sys(s).star.radius * 8.0,
-                    (_, Some(MapSel::Object(t))) => match t {
-                        Target::Planet(..) => w.target_radius(t) * 6.0,
-                        Target::Ship(_) => 350.0,
-                        Target::Station(_) => 1_400.0,
-                        Target::Gate(_) => 900.0,
-                        _ => 4_000.0,
-                    },
-                    _ => c.dist.min(22_000.0),
-                };
-                MapView { cam: MapCam { focus: p, dist, ..c }, follow: true, ..mv }
-            }
+            Some(p) => MapView { cam: MapCam { focus: p, ..c }, follow: true, ..mv },
             None => mv,
         },
         Msg::MapHome => match mv.scope {
@@ -573,9 +580,11 @@ fn system(w: &World, pen: &mut Pen, sid: SysId) -> Vec<Pick> {
         pen.seg(d * sys.star.radius * 2.0, d * (r - step), fade(GRID, 0.06), s);
     }
 
+    // DECISION gate-lanes [deliberate]: On the system map each gate's dashed lane points exactly along the galaxy map's line to its neighbour, height included, so zooming out carries it into that line.
+    //   why: the player saw the system map's lanes (drawn flat, out from the star) point other ways than the galaxy map's lines.
     // Lanes out: each gate points a dashed line toward its neighbour.
     for g in w.gates.values().filter(|g| g.system == sid) {
-        let out = Vec3::new(g.pos.x, 0.0, g.pos.z).normalize_or_zero();
+        let out = (w.sys(g.to).map3() - w.sys(sid).map3()).normalize_or_zero();
         pen.dashes(g.pos, g.pos + out * extent * 0.35, fade(GATE_C, 0.35), s, 6, t * 0.5);
     }
 

@@ -269,8 +269,10 @@ fn the_map_follows_a_focused_ship() {
     let ship = w.ships.values().find(|s| !s.is_player() && s.system == w.here() && s.body.vel.length() > 5.0).map(|s| s.id);
     let Some(id) = ship else { return };
     let w = update(w, Msg::MapSelect(Some(MapSel::Object(Target::Ship(id)))));
+    let dist = w.view.map.cam.dist;
     let w = update(w, Msg::MapFocus);
     assert!(w.view.map.follow);
+    assert_eq!(w.view.map.cam.dist, dist, "centring shouldn't zoom");
     let w = (0..120).fold(w, |w, _| driftlight::ui::map::animate(step::step(w, 1.0 / 60.0), 1.0 / 60.0));
     let gap = w.view.map.shown.focus.distance(w.ships[&id].body.pos);
     assert!(gap < 5.0, "the view lagged {gap:.1} m behind the ship");
@@ -643,4 +645,19 @@ fn zooming_out_of_a_system_rises_into_the_galaxy_seamlessly() {
         w = before;
     }
     assert!(map::galaxy_blend(&w) > 0.999);
+}
+
+#[test]
+fn the_camera_turns_with_the_ship_without_lag() {
+    let w = peace(update(gen::new_world(76), Msg::Undock));
+    let p = open_space(&w);
+    let w = at_rest(w, p);
+    let w = tick(w, 1.0);
+    let pid = w.player.ship;
+    let c = Controls { turn: Vec3::new(0.0, 1.0, 0.0), ..Controls::default() };
+    let w = (0..45).fold(w, |w, _| step::step(w.with_ship(pid, |s| Ship { controls: c, ..s }), 1.0 / 60.0));
+    let fwd = me(&w).body.forward();
+    let look = w.view.cam.rot * Vec3::NEG_Z;
+    assert!(me(&w).body.spin.y.abs() > 0.5, "the ship should be turning");
+    assert!(fwd.dot(look) > 0.9999, "the camera trails the turn: {:.5}", fwd.dot(look));
 }

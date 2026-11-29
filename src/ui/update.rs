@@ -65,7 +65,7 @@ fn undock(w: World) -> World {
     let rot = st.rot * Quat::from_rotation_y(std::f32::consts::PI);
     let pos = st.pos + st.rot * Vec3::new(0.0, -6.0, 150.0);
     w.with_ship(pid, |s| Ship { body: Body { pos, rot, vel: out * 30.0, spin: Vec3::ZERO }, ..s })
-        .with_view(|v| View { mode: Mode::Flight, cam: Camera { rot, look: Vec3::NEG_Z, ..v.cam }, ..v })
+        .with_view(|v| View { mode: Mode::Flight, cam: Camera { rot, look: Vec3::NEG_Z, rel: Quat::IDENTITY, ..v.cam }, ..v })
 }
 
 /// Everything worth pointing at in the current system, nearest first.
@@ -454,14 +454,13 @@ pub fn update(w: World, msg: Msg) -> World {
             let sys = w.target_system(t).unwrap_or(w.here());
             let w = super::map::update(w, Msg::MapShow(sys));
             let w = super::map::update(w, Msg::MapSelect(Some(MapSel::Object(t))));
-            super::map::update(w, Msg::MapFocus)
+            super::map::focus_close(w)
         }
         Msg::RadialOpen(at, subject) => w.with_view(|v| View { radial: Some(Radial { at, subject, age: 0.0, expanded: None }), ..v }),
         Msg::RadialExpand(i) => w.with_view(|v| View { radial: v.radial.map(|r| Radial { expanded: i, ..r }), ..v }),
         Msg::RadialClose => w.with_view(|v| View { radial: None, ..v }),
         Msg::CamOrbit(d) => {
-            let ship = w.player_ship().map_or(Quat::IDENTITY, |s| s.body.rot);
-            w.with_view(|v| View { cam: Camera { look: crate::sim::world::drag_look(v.cam.look, Vec3::Y, ship.inverse() * v.cam.rot, d), ..v.cam }, ..v })
+            w.with_view(|v| View { cam: Camera { look: crate::sim::world::drag_look(v.cam.look, Vec3::Y, v.cam.rel, d), ..v.cam }, ..v })
         }
         Msg::MapScope(_) | Msg::MapSelect(_) | Msg::MapShow(_) | Msg::MapFocus | Msg::MapHome | Msg::MapOrbit(_) | Msg::MapPan(_) | Msg::MapLift(_) | Msg::MapZoom(_) => super::map::update(w, msg),
         Msg::UiScale(d) => w.with_view(|v| View { ui_scale: (v.ui_scale + d).clamp(-3, 4), ..v }),
