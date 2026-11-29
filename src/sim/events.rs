@@ -28,6 +28,8 @@ pub enum Event {
     Note(String, Vec3),
     /// Patch a ship's hull (vampiric hits).
     Heal { ship: Id, amount: f32 },
+    /// A breacher pod clamps onto a ship and sends droids inside.
+    Board { target: Id, by: Id, at: Vec3 },
 }
 
 pub fn apply_all(w: World, events: Vec<Event>) -> World {
@@ -49,6 +51,7 @@ pub fn apply(w: World, e: Event) -> World {
         Event::Jump { ship, gate } => super::nav::jump(w, ship, gate),
         Event::Note(text, color) => w.note(text, color),
         Event::Heal { ship, amount } => w.with_ship(ship, |s| Ship { hull: (s.hull + amount).min(s.stats().hull), ..s }),
+        Event::Board { target, by, at } => super::boarding::breach(w, target, by, at),
     }
 }
 

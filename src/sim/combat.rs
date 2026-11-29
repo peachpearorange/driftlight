@@ -107,8 +107,8 @@ fn locked(w: &World, s: &Ship, a: Ability, speed: f32, cone: f32) -> Option<(Id,
 }
 
 fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
-    let docked = !matches!(w.view.mode, Mode::Flight | Mode::Map) && s.is_player();
-    let in_warp = s.warp.is_some_and(|wp| matches!(wp.stage, WarpStage::Warp { .. }));
+    let docked = !w.player_in_flight() && s.is_player();
+    let in_warp = s.in_warp();
     let gun_speed = s.mounts.iter().map(|m| m.stats()).find(|w| !w.guided()).map_or(1200.0, |w| w.speed);
     let guns_lock = locked(w, s, Ability::Guns, gun_speed, TRACK);
     // Missiles steer themselves: any bearing will do.
@@ -188,6 +188,13 @@ fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
             let dir = swivel * s.body.rot * aim * Vec3::NEG_Z;
             let launch = if ws.guided() { dir * ws.speed * 0.4 + s.body.up() * 30.0 } else { dir * ws.speed };
             let side = s.body.right() * (b as f32 * 0.8);
+            let kind = if ws.boarding() {
+                ProjectileKind::BoardingPod
+            } else if ws.guided() {
+                ProjectileKind::Missile
+            } else {
+                ProjectileKind::Bolt
+            };
             v.shots.push(Projectile {
                 system: s.system,
                 pos: s.body.pos + s.body.rot * muzzle(&st, i, n) + side,
@@ -197,6 +204,7 @@ fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
                 dtype: ws.dtype,
                 owner: s.id,
                 color: if m.legend.is_some() { base_color.lerp(Vec3::new(1.0, 0.85, 0.3), 0.5) * if lucky { 2.0 } else { 1.2 } } else { base_color },
+                kind,
                 seek: if ws.guided() { missile_lock.map(|l| l.0).or(s.target) } else { None },
                 fx: m.legend,
             });
@@ -249,7 +257,8 @@ fn swept_hit(a: Vec3, b: Vec3, c: Vec3, r: f32) -> bool {
 /// Guided munitions turn toward their mark and keep accelerating.
 fn guide(w: &World, p: &Projectile, dt: f32) -> Vec3 {
     let Some(t) = p.seek.and_then(|id| w.ships.get(&id)).filter(|t| t.system == p.system) else { return p.vel };
-    let speed = (p.vel.length() + 260.0 * dt).min(900.0);
+    let (accel, top) = if p.kind == ProjectileKind::BoardingPod { (180.0, 480.0) } else { (260.0, 900.0) };
+    let speed = (p.vel.length() + accel * dt).min(top);
     let lead = t.body.pos + t.body.vel * (t.body.pos.distance(p.pos) / speed.max(1.0)).min(2.0);
     let want = (lead - p.pos).normalize_or_zero();
     let dir = p.vel.normalize_or_zero().lerp(want, (3.0 * dt).min(1.0)).normalize_or_zero();
@@ -282,6 +291,10 @@ pub fn projectiles(w: World, dt: f32) -> World {
             //   why: facilities are all the player's own, so you can't wreck one by accident.
             .or_else(|| w.facilities.values().filter(|f| f.system == p.system && f.health > 0.0 && w.ships.get(&p.owner).is_some_and(|o| !o.is_player() && !o.wing)).find(|f| swept_hit(p.pos, next, f.pos, 16.0)).map(|f| Victim::Facility(f.id)));
         match victim {
+            Some(Victim::Ship(id)) if p.kind == ProjectileKind::BoardingPod => {
+                evs.push(Event::Board { target: id, by: p.owner, at: next });
+                evs.push(fx(p.system, FxKind::Flash, next, -vel * 0.02, 0.4, 10.0, p.color));
+            }
             Some(v) => {
                 evs.push(Event::Damage { victim: v, amount: p.damage, dtype: p.dtype, by: p.owner, at: next });
                 match p.fx {
@@ -549,7 +562,7 @@ fn destroy(w: World, id: Id, by: Id, at: Vec3) -> World {
     let mut w = w;
     w.husks.push(husk);
     let was_hostile = w.ships.get(&by).is_some_and(|b| hostile(&w, b, &s));
-    let w = World { ships: w.ships.without(&id), ..w };
+    let w = World { ships: w.ships.without(&id), boardings: w.boardings.without(&id), ..w };
     let w = super::salvage::wreck(w, &s);
     let w = super::missions::on_ship_destroyed(w, &s);
     let w = super::fleets::on_ship_lost(w, &s, by);

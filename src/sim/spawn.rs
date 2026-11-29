@@ -25,7 +25,7 @@ fn role_of(b: &Brain) -> Option<Job> {
         Brain::Miner(_) => Some(Job::Miner),
         Brain::Patrol { .. } => Some(Job::Patrol),
         Brain::Pirate { .. } => Some(Job::Pirate),
-        Brain::Player | Brain::Escort { .. } | Brain::Guard { .. } | Brain::Assault { .. } | Brain::Raider { .. } => None,
+        Brain::Player | Brain::Escort { .. } | Brain::Guard { .. } | Brain::Assault { .. } | Brain::Raider { .. } | Brain::Derelict => None,
     }
 }
 

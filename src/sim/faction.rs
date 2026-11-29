@@ -184,17 +184,43 @@ impl Faction {
         let mut g = Gen::seeded(seed);
         let ethos = Faction::ethos_of(id);
         if id == INDEPENDENT {
-            let lang = language(Ethos::Industrial, &mut g);
+            use super::design::*;
+            // Balanced aerospace courier/frontier language: crisp chined hull,
+            // compact heroic proportions, clean wings/nacelles (no boxy pencil look).
+            let lang = Language {
+                genome: Genome([
+                    0.34, // ELONG: compact & purposeful
+                    0.36, // FLAT: low-slung sleek profile
+                    0.28, // NOSE: tapered chined prow
+                    0.70, // TAIL: solid thruster stern
+                    0.56, // BULGE: mid-aft mass
+                    0.42, // FACETS: crisp aerospace chines
+                    0.46, // SQUARE: chamfered, not boxy
+                    0.52, // BRANCH: clean wing/nacelle layout
+                    0.36, // DEPTH: restrained hierarchy
+                    0.48, // DECAY: well-proportioned appendages
+                    0.38, // SPREAD: integrated shoulders
+                    0.62, // SPLAY: swept wings + occasional nacelles
+                    0.58, // SWEEP: athletic aft sweep
+                    0.22, // SYM: bilateral
+                    0.46, // DETAIL: clean with purposeful landmarks
+                    0.26, // ROUND: crisp edges
+                    0.12, // RING: none
+                    0.14, // ASYM: symmetric
+                ]),
+                metal: 0.28,
+                hot_engines: false,
+            };
             return Faction {
                 id,
                 name: "Independent".into(),
                 short: "IND".into(),
                 ethos,
                 color: Vec3::new(0.8, 0.8, 0.8),
-                paint: Vec3::new(0.85, 0.82, 0.77),
-                trim: Vec3::new(0.23, 0.48, 0.84),
-                pattern: 0,
-                lamp: Vec3::new(0.5, 1.0, 0.6),
+                paint: Vec3::new(0.76, 0.78, 0.81),
+                trim: Vec3::new(0.20, 0.48, 0.86),
+                pattern: 3,
+                lamp: Vec3::new(0.45, 0.92, 1.0),
                 aggression: 0.2,
                 language: lang,
                 seed,

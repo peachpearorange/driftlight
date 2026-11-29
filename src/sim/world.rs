@@ -8,6 +8,7 @@
 
 use super::data::*;
 use crate::rng::Rng;
+use enum_assoc::Assoc;
 use glam::{Quat, Vec2, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -111,6 +112,8 @@ pub enum Brain {
     Assault { goal: Vec3 },
     /// Raiders sent against one of the player's facilities.
     Raider { facility: Id },
+    /// Crew wiped out by boarders: drifts dead in space until looted or finished off.
+    Derelict,
 }
 
 #[derive(Clone, Debug)]
@@ -195,78 +198,56 @@ pub enum WarpStage {
     Warp { from: Vec3, t: f32, dur: f32 },
 }
 
+// DECISION subsystem-exposure [inferred]: In TACS, engines are the easiest subsystem to hit after shields, weapons are harder, and the reactor hardest, at half the base chance.
+//   why: the reactor is the high-value shot (1.5x damage taken), so it should be the hard one.
 /// Subsystems a targeting computer can single out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Assoc)]
+#[func(pub fn name(self) -> &'static str)]
+/// How hard it is to hit (multiplies the base chance).
+#[func(pub fn exposure(self) -> f32)]
 pub enum Subsystem {
+    #[assoc(name = "ENGINES", exposure = 0.85)]
     Engines,
+    #[assoc(name = "WEAPONS", exposure = 0.7)]
     Weapons,
+    #[assoc(name = "SHIELDS", exposure = 0.9)]
     Shields,
+    #[assoc(name = "REACTOR", exposure = 0.5)]
     Reactor,
 }
 
 impl Subsystem {
     pub const ALL: [Subsystem; 4] = [Subsystem::Engines, Subsystem::Weapons, Subsystem::Shields, Subsystem::Reactor];
-    pub fn name(self) -> &'static str {
-        match self {
-            Subsystem::Engines => "ENGINES",
-            Subsystem::Weapons => "WEAPONS",
-            Subsystem::Shields => "SHIELDS",
-            Subsystem::Reactor => "REACTOR",
-        }
-    }
-    // DECISION subsystem-exposure [inferred]: In TACS, engines are the easiest subsystem to hit after shields, weapons are harder, and the reactor hardest, at half the base chance.
-    //   why: the reactor is the high-value shot (1.5x damage taken), so it should be the hard one.
-    /// How hard it is to hit (multiplies the base chance).
-    pub fn exposure(self) -> f32 {
-        match self {
-            Subsystem::Engines => 0.85,
-            Subsystem::Weapons => 0.7,
-            Subsystem::Shields => 0.9,
-            Subsystem::Reactor => 0.5,
-        }
-    }
 }
 
 // DECISION legendary-effect-pool [inferred]: Six legendary effects: Twinned, Vampiric, Explosive, Overcharged (+35% damage, +30% flux), Rapid (30% faster) and Lucky.
 /// What makes a legendary weapon legendary.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Assoc)]
+#[func(pub fn name(self) -> &'static str)]
+#[func(pub fn blurb(self) -> &'static str)]
 pub enum LegendFx {
     /// Every trigger pull throws a second bolt.
+    #[assoc(name = "Twinned", blurb = "fires two bolts")]
     Twin,
     /// Hits patch your own hull.
+    #[assoc(name = "Vampiric", blurb = "hits repair your hull")]
     Vampiric,
     /// Bolts burst for extra explosive damage.
+    #[assoc(name = "Explosive", blurb = "bolts burst on impact")]
     Explosive,
     /// +35% damage, +30% flux.
+    #[assoc(name = "Overcharged", blurb = "+35% damage, +30% flux")]
     Overcharged,
     /// Cycles 30% faster.
+    #[assoc(name = "Rapid", blurb = "cycles 30% faster")]
     Rapid,
     /// One shot in six lands for triple damage.
+    #[assoc(name = "Lucky", blurb = "1 in 6 shots deals triple")]
     Lucky,
 }
 
 impl LegendFx {
     pub const ALL: [LegendFx; 6] = [LegendFx::Twin, LegendFx::Vampiric, LegendFx::Explosive, LegendFx::Overcharged, LegendFx::Rapid, LegendFx::Lucky];
-    pub fn name(self) -> &'static str {
-        match self {
-            LegendFx::Twin => "Twinned",
-            LegendFx::Vampiric => "Vampiric",
-            LegendFx::Explosive => "Explosive",
-            LegendFx::Overcharged => "Overcharged",
-            LegendFx::Rapid => "Rapid",
-            LegendFx::Lucky => "Lucky",
-        }
-    }
-    pub fn blurb(self) -> &'static str {
-        match self {
-            LegendFx::Twin => "fires two bolts",
-            LegendFx::Vampiric => "hits repair your hull",
-            LegendFx::Explosive => "bolts burst on impact",
-            LegendFx::Overcharged => "+35% damage, +30% flux",
-            LegendFx::Rapid => "cycles 30% faster",
-            LegendFx::Lucky => "1 in 6 shots deals triple",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -279,50 +260,31 @@ pub struct Legend {
 // DECISION weapon-tunes [inferred]: Each weapon takes one workshop tune: long barrel (+40% range), capacitor (+20% damage), coolant (-35% flux), loader (-25% cycle) or gyro (no spread, +10% damage), each built from salvaged components.
 //   why: one tune per gun keeps choices meaningful and stats readable.
 /// Workshop modifications, one per weapon.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Assoc)]
+#[func(pub fn name(self) -> &'static str)]
+#[func(pub fn blurb(self) -> &'static str)]
+/// Components to build it.
+#[func(pub fn recipe(self) -> &'static [(Scrap, u32)])]
 pub enum Tune {
     /// +40% range.
+    #[assoc(name = "Long Barrel", blurb = "+40% range", recipe = &[(Scrap::Steel, 6), (Scrap::Optics, 2)])]
     LongBarrel,
     /// +20% damage.
+    #[assoc(name = "Capacitor Coils", blurb = "+20% damage", recipe = &[(Scrap::Circuits, 4), (Scrap::Plasma, 3)])]
     Capacitor,
     /// -35% flux per shot.
+    #[assoc(name = "Coolant Jacket", blurb = "-35% flux per shot", recipe = &[(Scrap::Steel, 3), (Scrap::Polymer, 4)])]
     Coolant,
     /// -25% cycle time.
+    #[assoc(name = "Rapid Loader", blurb = "-25% cycle time", recipe = &[(Scrap::Steel, 4), (Scrap::Circuits, 3)])]
     Loader,
     /// Near-zero spread, +10% damage.
+    #[assoc(name = "Gyro Mount", blurb = "no spread, +10% dmg", recipe = &[(Scrap::Optics, 3), (Scrap::Circuits, 2), (Scrap::Exotics, 1)])]
     Gyro,
 }
 
 impl Tune {
     pub const ALL: [Tune; 5] = [Tune::LongBarrel, Tune::Capacitor, Tune::Coolant, Tune::Loader, Tune::Gyro];
-    pub fn name(self) -> &'static str {
-        match self {
-            Tune::LongBarrel => "Long Barrel",
-            Tune::Capacitor => "Capacitor Coils",
-            Tune::Coolant => "Coolant Jacket",
-            Tune::Loader => "Rapid Loader",
-            Tune::Gyro => "Gyro Mount",
-        }
-    }
-    pub fn blurb(self) -> &'static str {
-        match self {
-            Tune::LongBarrel => "+40% range",
-            Tune::Capacitor => "+20% damage",
-            Tune::Coolant => "-35% flux per shot",
-            Tune::Loader => "-25% cycle time",
-            Tune::Gyro => "no spread, +10% dmg",
-        }
-    }
-    /// Components to build it.
-    pub fn recipe(self) -> &'static [(Scrap, u32)] {
-        match self {
-            Tune::LongBarrel => &[(Scrap::Steel, 6), (Scrap::Optics, 2)],
-            Tune::Capacitor => &[(Scrap::Circuits, 4), (Scrap::Plasma, 3)],
-            Tune::Coolant => &[(Scrap::Steel, 3), (Scrap::Polymer, 4)],
-            Tune::Loader => &[(Scrap::Steel, 4), (Scrap::Circuits, 3)],
-            Tune::Gyro => &[(Scrap::Optics, 3), (Scrap::Circuits, 2), (Scrap::Exotics, 1)],
-        }
-    }
 }
 
 // DECISION components-weightless [inferred]: Salvaged components are kept in the workshop's lockers and weigh nothing; they never compete with cargo for hold space.
@@ -439,10 +401,16 @@ impl Ship {
     }
     /// Shields actually standing between us and harm.
     pub fn shielded(&self) -> bool {
-        self.shield_up && self.overload <= 0.0 && !self.venting && self.subsys[2] > 0.0
+        self.shield_up && self.overload <= 0.0 && !self.venting && !self.broken(Subsystem::Shields)
     }
     pub fn broken(&self, s: Subsystem) -> bool {
         self.subsys[s as usize] <= 0.0
+    }
+    pub fn in_warp(&self) -> bool {
+        matches!(self.warp, Some(Warp { stage: WarpStage::Warp { .. }, .. }))
+    }
+    pub fn is_derelict(&self) -> bool {
+        matches!(self.brain, Brain::Derelict)
     }
     pub fn flux_frac(&self) -> f32 {
         self.flux / self.stats().flux_cap
@@ -560,39 +528,25 @@ pub const FACILITY_HP: f32 = 400.0;
 
 // DECISION site-kinds [deliberate]: Four kinds of site: pirate hideouts and battle wreckage are anomalies anyone can see; pirate bases and ancient ruins are signatures that must be scanned down. Bases have three deadspace pockets, ruins one.
 //   why: an EVE-style exploration loop: see some content for free, earn the rest by scanning.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Assoc)]
+#[func(pub fn name(self) -> &'static str)]
+/// Anomalies show up on the overview; signatures must be scanned.
+#[func(pub fn hidden(self) -> bool)]
+/// Pockets behind acceleration gates (0 = it all happens in open space).
+#[func(pub fn rooms(self) -> u8)]
 pub enum SiteKind {
     /// A pirate hideout in plain sight (a combat anomaly).
+    #[assoc(name = "Pirate Hideout", hidden = false, rooms = 0)]
     Hideout,
     /// A fortified pirate base behind acceleration gates (a signature).
+    #[assoc(name = "Pirate Base", hidden = true, rooms = 3)]
     Base,
     /// Drifting ruins with relic and data caches (a signature).
+    #[assoc(name = "Ancient Ruins", hidden = true, rooms = 1)]
     Ruins,
     /// The wreckage of a battle, ripe for salvage (an anomaly).
+    #[assoc(name = "Battle Wreckage", hidden = false, rooms = 0)]
     Wrecks,
-}
-
-impl SiteKind {
-    pub fn name(self) -> &'static str {
-        match self {
-            SiteKind::Hideout => "Pirate Hideout",
-            SiteKind::Base => "Pirate Base",
-            SiteKind::Ruins => "Ancient Ruins",
-            SiteKind::Wrecks => "Battle Wreckage",
-        }
-    }
-    /// Anomalies show up on the overview; signatures must be scanned.
-    pub fn hidden(self) -> bool {
-        matches!(self, SiteKind::Base | SiteKind::Ruins)
-    }
-    /// Pockets behind acceleration gates (0 = it all happens in open space).
-    pub fn rooms(self) -> u8 {
-        match self {
-            SiteKind::Base => 3,
-            SiteKind::Ruins => 1,
-            _ => 0,
-        }
-    }
 }
 
 /// A place worth finding: an anomaly or a cosmic signature, and the
@@ -753,6 +707,13 @@ pub enum Orders {
     Engage,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectileKind {
+    Bolt,
+    Missile,
+    BoardingPod,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Projectile {
     pub system: SysId,
@@ -763,10 +724,46 @@ pub struct Projectile {
     pub dtype: DamageType,
     pub owner: Id,
     pub color: Vec3,
+    pub kind: ProjectileKind,
     /// Guided munitions chase this ship.
     pub seek: Option<Id>,
     /// Legendary effect riding on the bolt.
     pub fx: Option<LegendFx>,
+}
+
+/// How deep an invading boarding party has fought into a ship.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Assoc)]
+#[func(pub fn name(self) -> &'static str)]
+#[func(pub fn next(self) -> Option<DeckZone>)]
+pub enum DeckZone {
+    #[assoc(name = "Airlock", next = DeckZone::Corridors)]
+    Airlock,
+    #[assoc(name = "Corridors", next = DeckZone::Engineering)]
+    Corridors,
+    #[assoc(name = "Engineering", next = DeckZone::Bridge)]
+    Engineering,
+    #[assoc(name = "Bridge")]
+    Bridge,
+}
+
+/// An ongoing internal battle inside a boarded ship.
+#[derive(Clone, Debug)]
+pub struct Boarding {
+    /// The ship that launched the invading droids.
+    pub attacker: Id,
+    pub attacker_faction: FactionId,
+    /// Invading combat droids still fighting.
+    pub bots: u16,
+    /// Defending crew still standing (abstracted for NPCs, tied to crew + watch for the player).
+    pub defenders: u16,
+    /// Automated internal security turrets / bulkhead defences still online.
+    pub turrets: u16,
+    /// Current deck being contested.
+    pub zone: DeckZone,
+    /// Seconds until the next skirmish beat resolves.
+    pub timer: f32,
+    /// Skirmish beats elapsed in this zone (drives push-forward pacing).
+    pub progress: u8,
 }
 
 /// A jettisoned cargo pod or wreck salvage, scooped by flying close.
@@ -1380,6 +1377,8 @@ pub struct World {
     pub sites: BTreeMap<Id, Site>,
     pub caches: BTreeMap<Id, Cache>,
     pub battles: BTreeMap<Id, Battle>,
+    /// Active internal boarding battles, keyed by the target ship's Id.
+    pub boardings: BTreeMap<Id, Boarding>,
     pub fx: Vec<Fx>,
     pub husks: Vec<Husk>,
     pub lasers: Vec<Laser>,
@@ -1439,23 +1438,26 @@ impl World {
     }
 
     /// Append a message to the player's log.
-    pub fn note(self, text: impl Into<Rc<str>>, color: Vec3) -> World {
-        let mut notes = self.view.notes.clone();
-        notes.push(Note { t: self.time, text: text.into(), color });
+    pub fn note(mut self, text: impl Into<Rc<str>>, color: Vec3) -> World {
+        self.view.notes.push(Note { t: self.time, text: text.into(), color });
         // DECISION log-length [default]: The message log keeps the last 40 notes.
-        while notes.len() > 40 {
-            notes.remove(0);
+        while self.view.notes.len() > 40 {
+            self.view.notes.remove(0);
         }
-        World { view: View { notes, ..self.view }, ..self }
+        self
+    }
+
+    pub fn player_in_flight(&self) -> bool {
+        matches!(self.view.mode, Mode::Flight | Mode::Map)
     }
 
     pub fn with_player(self, f: impl FnOnce(Player) -> Player) -> World {
-        let player = f(self.player.clone());
+        let player = f(self.player);
         World { player, ..self }
     }
 
     pub fn with_view(self, f: impl FnOnce(View) -> View) -> World {
-        let view = f(self.view.clone());
+        let view = f(self.view);
         World { view, ..self }
     }
 

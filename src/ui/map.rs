@@ -477,16 +477,16 @@ fn focus_marker(pen: &mut Pen, f: Vec3) {
     };
     let raw = pen.sc.h * 0.11 / ppu;
     let lo = 10f32.powf((pen.sc.h * 0.02 / ppu).log10().floor());
-    let rings: Vec<(f32, f32)> = (0..6)
+    let rings: Vec<(f32, f32)> = (0..7)
         .flat_map(|d| [1.0, 2.0, 5.0].map(|m| lo * 10f32.powi(d) * m))
         .filter_map(|r| {
             let px = r * ppu;
-            let a = 0.34 * smooth(14.0 * s, 40.0 * s, px) * (1.0 - smooth(pen.sc.h * 0.32, pen.sc.h * 0.62, px));
+            let a = 0.34 * smooth(14.0 * s, 40.0 * s, px) * (1.0 - smooth(pen.sc.h * 0.52, pen.sc.h * 0.98, px));
             (a > 0.005).then_some((r, a))
         })
         .collect();
     for &(r, a) in &rings {
-        pen.circle(f, r, Quat::IDENTITY, fade(c, a), s * 0.9, 72);
+        pen.circle(f, r, Quat::IDENTITY, fade(c, a), s * 0.9, 96);
         if a > 0.04 {
             if let Some(p) = pen.at(f + along * r) {
                 pen.label(p + Vec2::new(2.0 * s, -9.0 * s), fmt_km(r), fade(c, (a * 2.2).min(0.75)));

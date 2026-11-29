@@ -2,7 +2,9 @@
 
 pub mod celestial;
 pub mod creatures;
+pub mod fittings;
 pub mod greeble;
+pub mod hullgen;
 pub mod shipgen;
 pub mod stations;
 pub mod structures;
@@ -32,13 +34,16 @@ pub enum ModelKey {
     Star(u8),
     Creature(CreatureKind),
     Pod,
+    BoardingPod,
     AccelGate,
     Cache(CacheKind),
+    /// A weapon or module standing on a hull socket.
+    Fitting(fittings::Fitting),
 }
 
 pub fn build(key: ModelKey, galaxy: &Galaxy) -> Model {
     match key {
-        ModelKey::Ship(k) => shipgen::design(k),
+        ModelKey::Ship(k) => hullgen::design(k),
         ModelKey::Station(k, f) => structures::station(k, f).uv_scale(0.4).rounded(2.5),
         ModelKey::Gate => structures::gate().uv_scale(0.5).rounded(2.0),
         ModelKey::Facility(k) => structures::facility(k).rounded(0.8),
@@ -50,8 +55,10 @@ pub fn build(key: ModelKey, galaxy: &Galaxy) -> Model {
         ModelKey::Creature(CreatureKind::LumenRay) => creatures::lumen_ray().rounded(1.5),
         ModelKey::Creature(CreatureKind::VoidEel) => creatures::void_eel().rounded(1.2),
         ModelKey::Pod => structures::pod(),
+        ModelKey::BoardingPod => structures::boarding_pod(),
         ModelKey::AccelGate => structures::accel_gate().uv_scale(0.6).rounded(1.2),
         ModelKey::Cache(k) => structures::cache(k).rounded(0.6),
+        ModelKey::Fitting(f) => fittings::model(f),
     }
 }
 
@@ -101,6 +108,7 @@ pub fn gallery(galaxy: &Galaxy, sys: SysId) -> Vec<(ModelKey, String)> {
     }));
     v.push((ModelKey::Gate, "Jump Gate".into()));
     v.push((ModelKey::AccelGate, "Acceleration Gate".into()));
+    v.push((ModelKey::BoardingPod, "Breacher Pod".into()));
     v.extend([CacheKind::Relic, CacheKind::Data, CacheKind::Strongbox, CacheKind::Hulk].map(|k| (ModelKey::Cache(k), k.name().to_string())));
     v.extend(FacilityKind::ALL.map(|k| (ModelKey::Facility(k), k.name().to_string())));
     v.extend([(0, Commodity::Ore), (1, Commodity::Ore), (2, Commodity::Ice), (5, Commodity::Crystal)].map(|(i, c)| (ModelKey::Asteroid(i, c), format!("{} asteroid", c.name()))));

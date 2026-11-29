@@ -42,7 +42,7 @@ pub fn burning(s: &Ship) -> bool {
 /// raised by a lit afterburner, cut by a shot-out drive or a web. The
 /// throttle is a share of this.
 pub fn player_top(w: &World, s: &Ship) -> f32 {
-    let crippled = s.subsys[0] <= 0.0;
+    let crippled = s.broken(Subsystem::Engines);
     let boost = burning(s) && !crippled;
     effective_stats(w, s).speed * if boost { BOOST_MULT } else { 1.0 } * if crippled { 0.35 } else { 1.0 } * s.webbed
 }
@@ -135,7 +135,7 @@ fn fly_ship(st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship {
     // DECISION crippled-drive [deliberate]: A shot-out drive allows no boost or cruise and only 35% of normal speed.
     //   why: shooting out engines (via TACS) strands a ship, so it can't run.
     // A shot-out drive limps: no boost, no cruise, a third of the thrust.
-    let crippled = s.subsys[0] <= 0.0;
+    let crippled = s.broken(Subsystem::Engines);
     // The player's boost is the afterburner module; NPC pilots boost as before.
     let boost = if s.is_player() { burning(&s) } else { c.boost };
     let c = Controls { boost: boost && !crippled, cruise: c.cruise && !crippled && !s.is_player(), ..c };
@@ -205,10 +205,10 @@ fn fly_ship(st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship {
         mounts: s.mounts.iter().map(|m| Mount { cooldown: (m.cooldown - dt).max(0.0), ..*m }).collect(),
         // DECISION out-of-combat-repair [inferred]: After 6 s without taking damage, the player's hull repairs itself only if there are engineers aboard. After 8 s, every ship's subsystems come back at 4% a second.
         //   why: subsystem damage is a fight-local effect; hull damage is meant to persist unless you invest in crew.
-        hull: if calm > 6.0 { (s.hull + repair * dt).min(st.hull) } else { s.hull },
-        // Damage-control crews bring subsystems back once the shooting stops.
-        subsys: if calm > 8.0 { s.subsys.map(|x| (x + 0.04 * dt).min(1.0)) } else { s.subsys },
-        throttle: (thrust.z.abs() * speed_mult).max(vel.length() / (st.speed * 4.0)).min(6.0),
+        hull: if calm > 6.0 && !s.is_derelict() { (s.hull + repair * dt).min(st.hull) } else { s.hull },
+        // Damage-control crews bring subsystems back once the shooting stops (unless derelict).
+        subsys: if calm > 8.0 && !s.is_derelict() { s.subsys.map(|x| (x + 0.04 * dt).min(1.0)) } else { s.subsys },
+        throttle: if brake { 0.0 } else { (thrust.z.abs() * speed_mult).min(6.0) },
         calm,
         warp,
         ..s
@@ -375,7 +375,7 @@ pub fn start_warp(w: &World, id: Id, to: Vec3) -> Result<Ship, &'static str> {
     if s.pinned {
         return Err("Warp drive disrupted!");
     }
-    if s.subsys[0] <= 0.0 {
+    if s.broken(Subsystem::Engines) {
         return Err("Drive offline: can't warp.");
     }
     if to.distance(s.body.pos) < WARP_MIN {

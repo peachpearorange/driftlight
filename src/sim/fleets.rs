@@ -422,7 +422,7 @@ fn defences(w: World) -> World {
             let target = crate::fp::min_by_f32(w.ships.values().filter(|s| s.system == f.system && (matches!(s.brain, Brain::Raider { .. }) || super::combat::hostile_to_player(&w, s.faction)) && s.body.pos.distance(f.pos) < 1_600.0), |s| s.body.pos.distance(f.pos))?;
             let lead = target.body.pos + target.body.vel * (target.body.pos.distance(f.pos) / 1_400.0);
             let dir = (lead - f.pos).normalize_or_zero();
-            Some(Projectile { system: f.system, pos: f.pos + dir * 20.0, vel: dir * 1_400.0, ttl: 1.3, damage: 9.0 * f.defense as f32, dtype: DamageType::Energy, owner: f.id, color: Vec3::new(0.5, 1.0, 0.6), seek: None, fx: None })
+            Some(Projectile { system: f.system, pos: f.pos + dir * 20.0, vel: dir * 1_400.0, ttl: 1.3, damage: 9.0 * f.defense as f32, dtype: DamageType::Energy, owner: f.id, color: Vec3::new(0.5, 1.0, 0.6), kind: ProjectileKind::Bolt, seek: None, fx: None })
         })
         .collect();
     let mut w = w;

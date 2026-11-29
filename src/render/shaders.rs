@@ -76,7 +76,7 @@ void main() {
     float dist = length(wp.xyz);
     float ndv = abs(dot(normalize(v_normal), wp.xyz / max(dist, 1e-4)));
     float pix = dist * params.w / sqrt(max(ndv, 0.08));
-    v_uv = vec4(in_uv, log2(max(in_frame.y / sc * pix, 1e-4)), 0.0);
+    v_uv = vec4(in_uv, log2(max(in_frame.y / sc * pix, 1e-4)), in_frame.x);
     v_edge = in_edge;
     v_cells = in_cells;
     v_tint = in_tint;
@@ -101,6 +101,10 @@ void main() {
     float r = floor(pk / 65536.0);
     float g = floor((pk - r * 65536.0) / 256.0);
     v_atmo = vec4(vec3(r, g, pk - r * 65536.0 - g * 256.0) / 255.0, in_frame.z);
+    if (in_frame.z <= 0.0 && in_cells.x > 0.5) {
+        // Holistic hull shading: pass model-space normal via unused atmosphere slot (w stays 0).
+        v_atmo = vec4(in_normal, 0.0);
+    }
     gl_Position = view_proj * wp;
 }
 "#;
@@ -215,9 +219,11 @@ float line(float d, float w, float px) {
 void main() {
     highp vec2 uv = v_uv.xy;
     float v_lod = v_uv.z;
+    bool fitted = v_cells.x > 0.5;
     highp vec2 tile = floor(uv / 128.0);
     vec3 th = hash33(vec3(tile, v_misc.x * 0.013 + 3.0));
-    g_flip = step(0.5, th.xy) * 2.0 - 1.0;
+    // Fitted faces keep a consistent flow so grime streaks run cleanly along the hull.
+    g_flip = fitted ? vec2(1.0) : (step(0.5, th.xy) * 2.0 - 1.0);
     highp vec2 local = uv - tile * 128.0;
     g_uv = tile * 128.0 + mix(128.0 - local, local, step(0.0, g_flip));
     float lod = clamp(v_lod, 0.0, 5.0);
@@ -229,7 +235,6 @@ void main() {
     vec4 S = base.s;
     float emis = v_misc.z;
     bool livery = v_tint2.a > 0.5;
-    bool fitted = v_cells.x > 0.5;
 
     // Bump from the relief channel: central differences at level L0, in a
     // tangent frame squared up to the surface.
@@ -244,98 +249,227 @@ void main() {
     float bs = 0.8 / (1.0 + L0 + f);
     vec3 bump = (T * g_flip.x * (hx1 - hx0) + B * g_flip.y * (hy1 - hy0)) * bs;
     // Each tile also takes its own small shift of tone and finish, except
-    // on fitted livery, whose plates carry their own.
+    // on holistic plated hulls, which carry seamless 3D variation instead.
     float tone = 0.95 + 0.1 * th.z;
-    if (!(livery && fitted)) {
+    if (!fitted) {
         if (livery) { A.r *= tone; } else { A.rgb *= tone; }
         S.r = clamp(S.r + (th.z - 0.5) * 0.1, 0.04, 1.0);
     }
     vec3 tint = v_tint.rgb;
     float wet = v_tint.a;
     float px = v_mask.w;
-    // Plates fitted to this face (see gfx::facet): an integer grid that
-    // fills it edge to edge, seams parallel to its edges, a border that
-    // follows its outline, worn rims. Hull materials only.
+    // Holistic whole-ship 3D texturing: true 3D structural bulkheads, stringers,
+    // livery patterns, and prow-to-stern weathering in unified ship space (zero
+    // per-component restarts or triplanar axis seams).
     float pshade = 1.0;
     float ptrim = 0.0;
     float pbare = 0.0;
+    float hw_gp = 0.0;
+    float hw_fr = 0.0;
+    vec3 hw_glass = vec3(0.0);
     if (fitted) {
-        vec4 E = v_edge;
-        vec2 n = v_cells.xy;
-        vec2 span = max(vec2(E.x + E.z, E.y + E.w), 1e-4);
-        vec2 st = clamp(vec2(E.x, E.y) / span, 0.0, 1.0);
-        vec2 cs = span / n;
-        float m = min(cs.x, cs.y);
-        // Distance in from the flat's rim (negative on the bevels).
-        float rim = min(min(E.x, E.y), min(E.z, E.w)) - v_cells.w;
-        vec2 g = st * n;
-        vec2 id = min(floor(g), n - 1.0);
-        vec2 fg = g - id;
-        // Plates mirror about the face's centre line, so mirrored parts
-        // and symmetric faces read as designed.
-        vec2 sid = vec2(min(id.x, n.x - 1.0 - id.x), id.y);
-        float h = hash13(vec3(sid, v_cells.z * 97.0));
-        float h2 = hash13(vec3(sid + 11.0, v_cells.z * 57.0));
-        float sx = min(id.x > 0.5 ? fg.x : 9.0, id.x < n.x - 1.5 ? 1.0 - fg.x : 9.0) * cs.x;
-        float sy = min(id.y > 0.5 ? fg.y : 9.0, id.y < n.y - 1.5 ? 1.0 - fg.y : 9.0) * cs.y;
-        float ws = m * 0.014;
-        float seam = line(min(sx, sy), ws, px);
-        // Long plates split along their length into two or three.
-        float k = cs.y > cs.x * 1.2 ? 1.0 + floor(h2 * 2.99) : 1.0;
-        float fy = fract(fg.y * k);
-        float sub = k > 1.5 ? line(min(fy, 1.0 - fy) * cs.y / k, ws * 0.6, px) : 0.0;
-        // Border band and its line, following the face outline.
-        float bw = m * 0.11;
-        float border = 1.0 - smoothstep(bw - px, bw + px, rim);
-        float bline = line(abs(rim - bw), ws * 0.8, px);
-        // Accented faces rim themselves in the secondary colour.
-        ptrim = (1.0 - smoothstep(bw * 0.5 - px, bw * 0.5 + px, rim)) * step(1.0, v_cells.z) * step(0.0, rim + v_cells.w);
-        // DECISION plate-details [deliberate]: Plates carry sparse details: an inset hatch on a few, a stencilled serial on the odd one, painted rims chipped back to metal in patches, a rare bare plate, and close up each plate breaks into a fine staggered grid with hairline seams.
-        //   why: layered detail that only resolves up close gives a sense of scale.
-        // An inset hatch on a few plates.
-        vec2 q = abs(fg - 0.5) * cs;
-        vec2 hh = cs * 0.5 - m * 0.18;
-        float hd = max(q.x - hh.x, q.y - hh.y);
-        float hatch = h > 0.78 ? line(abs(hd), ws * 0.7, px) : 0.0;
-        float inhatch = h > 0.78 ? step(hd, 0.0) : 0.0;
-        // A stencilled serial on the odd plate: a row of glyph blocks
-        // squared to the plate, just inside its corner.
-        vec2 pl = fg * cs;
-        float gw = m * 0.06;
-        vec2 gq = (pl - vec2(m * 0.2, m * 0.2)) / vec2(gw, gw * 1.6);
-        if (livery && h2 > 0.9 && gq.x > 0.0 && gq.x < 6.0 && gq.y > 0.0 && gq.y < 1.0 && gw > px * 0.7) {
-            vec2 gc = floor(gq * vec2(1.0, 3.0));
-            vec2 gf = fract(gq * vec2(1.0, 3.0));
-            float on = step(0.35, hash13(vec3(gc + sid * 7.0, v_cells.z)));
-            ptrim = max(ptrim, on * step(0.18, gf.x) * step(gf.x, 0.82) * step(0.12, gf.y) * step(gf.y, 0.88));
+        bool is_ship = v_cells.x > 1.5;
+        vec3 hp = v_edge.xyz;
+        float L = max(v_edge.w, 1.0);
+        float W = max(v_cells.y, 0.5);
+        float H = max(v_cells.z, 0.5);
+        float seed = v_cells.w * 97.0;
+        float ax = abs(hp.x);
+        float sx = clamp(ax / W, 0.0, 1.0);
+        float sy = clamp(hp.y / H, -1.0, 1.0);
+        float sz = clamp(hp.z / L, 0.0, 1.0);
+        vec3 mn = normalize(v_atmo.xyz + vec3(0.0, 0.0, 1e-5));
+        vec3 amn = abs(mn);
+
+        // 1. Seamless 3D structural cut planes wrapping the entire ship:
+        //    - Transverse bulkhead frames along Z (non-uniform aerospace bay rhythm)
+        //    - Longitudinal deck/wing stringers along |X| (aligned straight to centerline)
+        //    - Waterline hull chines along Y (wrapping flanks and vertical fins)
+        float z_bays = is_ship ? (5.0 + floor(fract(seed * 0.17) * 3.0)) : 7.0;
+        float bz_step = L / z_bays;
+        float z_coord = hp.z / bz_step;
+        float bi_z = floor(z_coord);
+        float bf_z = fract(z_coord);
+        float split_z = 0.34 + 0.34 * hash13(vec3(bi_z, seed, 1.3));
+        float sub_z = bf_z < split_z ? 0.0 : 1.0;
+        float lz = bf_z < split_z ? bf_z / split_z : (bf_z - split_z) / (1.0 - split_z);
+        float bay_len_z = (bf_z < split_z ? split_z : 1.0 - split_z) * bz_step;
+        float dz = min(lz, 1.0 - lz) * bay_len_z;
+
+        float x_cols = 2.5 + floor(fract(seed * 0.31) * 2.5);
+        float bx_step = W / x_cols;
+        float x_coord = ax / bx_step;
+        float bi_x = floor(x_coord);
+        float fx = fract(x_coord);
+        float dx = min(fx, 1.0 - fx) * bx_step;
+
+        float y_rows = 1.8 + floor(fract(seed * 0.53) * 1.4);
+        float by_step = H / y_rows;
+        float y_coord = (hp.y + H) / by_step;
+        float bi_y = floor(y_coord);
+        float fy = fract(y_coord);
+        float dy = min(fy, 1.0 - fy) * by_step;
+
+        // Smooth normal weights fade each cut plane as the surface turns parallel to it.
+        float wz = smoothstep(0.92, 0.45, amn.z);
+        float wx = smoothstep(0.90, 0.45, amn.x);
+        float wy = smoothstep(0.88, 0.42, amn.y);
+        float ws = max(L * 0.0014, 0.004);
+        float open = smoothstep(0.55, 0.92, v_misc.w);
+        float seam_z = line(dz, ws * 1.15, px) * wz * 0.88;
+        float seam_x = line(dx, ws, px) * wx * 0.76;
+        float seam_y = line(dy, ws, px) * wy * 0.72;
+        float seam = max(seam_z, max(seam_x, seam_y));
+
+        // 3D analytic bevel catch-light mapped into the face's tangent frame.
+        float bfade = clamp(ws / max(px, 1e-4) * 1.6, 0.0, 1.0) * (0.35 + 0.65 * open);
+        float x_sgn = hp.x >= 0.0 ? 1.0 : -1.0;
+        float gx = x_sgn * (fx < 0.5 ? -1.0 : 1.0) * (1.0 - smoothstep(ws, ws * 2.4 + px, dx)) * (1.0 - seam_x * 0.5) * wx;
+        float gy = (fy < 0.5 ? -1.0 : 1.0) * (1.0 - smoothstep(ws, ws * 2.4 + px, dy)) * (1.0 - seam_y * 0.5) * wy;
+        float gz = (lz < 0.5 ? -1.0 : 1.0) * (1.0 - smoothstep(ws, ws * 2.4 + px, dz)) * (1.0 - seam_z * 0.5) * wz;
+        float axis = v_uv.w;
+        vec3 bevel_b = axis < 0.5 ? (T * gz - B * gy) : (axis < 1.5 ? (T * gx + B * gz) : (T * gx - B * gy));
+        bump += bevel_b * 0.16 * bfade;
+
+        // 2. Holistic 3D macro patina + per-bay finish variation across the whole hull.
+        vec3 cell_id = vec3(bi_x, bi_y, bi_z * 2.0 + sub_z);
+        float h = hash13(cell_id + vec3(seed * 0.17, seed * 0.31, 7.0));
+        float h2 = hash13(cell_id + vec3(19.0, seed * 0.53, 3.0));
+        float macro = noise3(vec3(ax, hp.y, hp.z) / max(L * 0.28, 0.5) + vec3(seed * 0.11));
+
+        // Sparse crisp service hatch inside large open dorsal/wing bays.
+        float detail_groove = 0.0;
+        if (open > 0.65 && amn.y > 0.55 && h > 0.86 && bx_step > L * 0.06 && bay_len_z > L * 0.06) {
+            vec2 hq = abs(vec2(fx - 0.5, lz - 0.5)) * vec2(bx_step, bay_len_z);
+            vec2 hh = vec2(bx_step, bay_len_z) * 0.26;
+            float hd = max(hq.x - hh.x, hq.y - hh.y);
+            detail_groove = line(abs(hd), ws * 0.75, px) * 0.72 * smoothstep(0.55, 0.82, amn.y);
         }
-        // Painted rims chip back to metal in patches; a rare bare plate.
-        if (livery) {
-            float nz = noise3(vec3(uv * 0.09, v_cells.z * 13.0));
-            float patchy = smoothstep(0.4, 0.7, noise3(vec3(uv * 0.02, v_cells.z * 7.0 + 3.0)));
-            float wear = (1.0 - smoothstep(0.0, 0.05 + v_cells.w * 0.6, rim + (nz - 0.5) * 0.08)) * patchy;
-            pbare = max(step(0.975, h), wear * 0.85);
+
+        // 3. Holistic whole-ship livery schemes & prow-to-stern environmental narrative.
+        if (is_ship && livery) {
+            float aa = max(px / L * 1.6, 0.0018);
+            float aa_x = max(px / W * 1.6, 0.0022);
+            float belly = smoothstep(0.12, -0.42, sy);
+            float dorsal = smoothstep(0.18, 0.80, sy);
+            float aft_heat = smoothstep(0.68, 0.98, sz);
+            float prow_wear = smoothstep(0.15, 0.02, sz) * smoothstep(0.52, 0.86, macro);
+            pshade *= (1.0 - 0.15 * belly + 0.04 * dorsal) * (1.0 - 0.18 * aft_heat);
+
+            float scheme = floor(mod(seed * 0.73, 6.0));
+            float on_upper = smoothstep(-0.18, 0.14, sy);
+            float tip_flash = smoothstep(0.84 - aa_x, 0.84 + aa_x, sx);
+            if (scheme < 0.5) {
+                // Scheme 0: Twin longitudinal racing stripes + wingtip flash.
+                float su = 0.18 + 0.08 * fract(seed * 0.41);
+                float main_s = 1.0 - smoothstep(0.036, 0.036 + aa_x, abs(sx - su));
+                float pin_s = 1.0 - smoothstep(0.009, 0.009 + aa_x, abs(sx - (su + 0.062)));
+                float span_z = smoothstep(0.12, 0.16, sz) * (1.0 - smoothstep(0.84, 0.89, sz));
+                ptrim = max(max(main_s, pin_s * 0.85) * on_upper * span_z, tip_flash * 0.9);
+            } else if (scheme < 1.5) {
+                // Scheme 1: Painted nose cone + swept aerospace chevron across fuselage & wings.
+                float nose_cap = 1.0 - smoothstep(0.17 - aa, 0.17 + aa, sz);
+                float chev_d = abs((sz - 0.36) - sx * 0.36);
+                float chev = 1.0 - smoothstep(0.042, 0.042 + aa, chev_d);
+                float chev_pin = 1.0 - smoothstep(0.010, 0.010 + aa, abs(chev_d - 0.066));
+                ptrim = max(nose_cap * 0.92, max(chev, chev_pin * 0.85) * (0.35 + 0.65 * on_upper));
+            } else if (scheme < 2.5) {
+                // Scheme 2: Midship transverse fleet band + twin flanking pinstripes.
+                float band_c = 0.48 + 0.10 * fract(seed * 0.23);
+                float band = 1.0 - smoothstep(0.048, 0.048 + aa, abs(sz - band_c));
+                float pin1 = 1.0 - smoothstep(0.009, 0.009 + aa, abs(sz - (band_c - 0.072)));
+                float pin2 = 1.0 - smoothstep(0.009, 0.009 + aa, abs(sz - (band_c + 0.072)));
+                ptrim = max(band, max(pin1, pin2) * 0.85);
+            } else if (scheme < 3.5) {
+                // Scheme 3: Centerline dorsal spine accent + swept outer wingtip livery.
+                float spine = (1.0 - smoothstep(0.085, 0.085 + aa_x, sx)) * smoothstep(0.05, 0.35, sy) * smoothstep(0.10, 0.14, sz) * (1.0 - smoothstep(0.82, 0.88, sz));
+                float swept_wing = smoothstep(0.68 - aa_x, 0.68 + aa_x, sx + (sz - 0.5) * 0.18);
+                ptrim = max(spine * 0.92, swept_wing * 0.88);
+            } else if (scheme < 4.5) {
+                // Scheme 4: Two-tone industrial fore/aft split with crisp border stripe.
+                float split_pos = 0.64;
+                float aft_zone = smoothstep(split_pos - aa, split_pos + aa, sz);
+                float border = 1.0 - smoothstep(0.022, 0.022 + aa, abs(sz - (split_pos - 0.032)));
+                pshade *= 1.0 - 0.22 * aft_zone;
+                ptrim = max(border * 0.95, tip_flash * 0.75);
+            } else {
+                // Scheme 5: Clean naval minimalist — prow collar + subtle wingtip flash.
+                float collar = (1.0 - smoothstep(0.026, 0.026 + aa, abs(sz - 0.19))) * (1.0 - smoothstep(0.32, 0.45, sx));
+                ptrim = max(collar * 0.9, tip_flash * 0.85);
+            }
+
+            // Bare satin titanium accent plates & subtle leading-edge prow wear.
+            pbare = max(step(0.94, h) * (1.0 - smoothstep(0.0, 0.1, seam)) * 0.80, prow_wear * 0.32);
+            S.r = clamp(S.r + 0.10 * aft_heat + 0.05 * belly - 0.05 * prow_wear, 0.06, 0.92);
         }
-        // Plate finish: tone and roughness in steps.
-        float groove = max(max(seam, bline), max(sub * 0.7, hatch * 0.8));
-        pshade = (0.94 + 0.08 * h - 0.06 * border - 0.04 * inhatch) * (1.0 - 0.5 * groove);
-        S.r = clamp(S.r + (floor(h2 * 3.0) - 1.0) * 0.07 + 0.06 * border + 0.25 * groove, 0.05, 0.95);
-        S.b *= 1.0 - 0.45 * groove;
-        // Close up, each plate breaks into a fine staggered grid.
-        float close = 1.0 - smoothstep(-2.2, -0.4, v_lod);
-        if (close > 0.0) {
-            vec2 mc = max(floor(cs / (m * vec2(0.5, 0.34)) + 0.5), 1.0);
-            vec2 r = fg * mc;
-            r.x += 0.5 * step(1.0, mod(floor(r.y), 2.0));
-            vec2 fr = fract(r);
-            vec2 rc = cs / mc;
-            float e = min(min(fr.x, 1.0 - fr.x) * rc.x, min(fr.y, 1.0 - fr.y) * rc.y);
-            close *= smoothstep(6.0, 14.0, min(rc.x, rc.y) / px);
-            float hair = line(e, ws * 0.3, px) * step(bw, rim);
-            float rid = hash13(vec3(floor(r), v_cells.z * 37.0 + h));
-            pshade *= mix(1.0, (0.98 + 0.04 * rid) * (1.0 - 0.2 * hair), close);
-            S.r = clamp(S.r + close * ((rid - 0.5) * 0.06 + 0.12 * hair), 0.05, 0.95);
+
+        // 4. Co-designed holistic windows: sit cleanly inside unobstructed 3D hull bays,
+        //    never crossing a bulkhead/waterline seam and never intersecting attached parts.
+        if (is_ship && v_cells.x > 2.5 && v_layer.z > 0.1 && v_layer.w < 0.5 && open > 0.72) {
+            float flank = smoothstep(0.32, 0.55, amn.x) * (1.0 - smoothstep(0.45, 0.65, amn.y)) * (1.0 - smoothstep(0.25, 0.45, mn.z));
+            float prow_face = smoothstep(-0.42, -0.68, mn.z) * (1.0 - smoothstep(0.42, 0.62, amn.y)) * smoothstep(0.08, 0.25, sy);
+            float face_ok = max(flank, prow_face);
+            float in_deck = step(0.10, sz) * step(sz, 0.80) * step(-0.08, sy) * step(sy, 0.62);
+            float in_bay = step(0.14, lz) * step(lz, 0.86) * step(0.24, fy) * step(fy, 0.76);
+            float bay_hab = hash13(vec3(bi_y, bi_z * 2.0 + sub_z, seed + 41.0));
+            float deck_on = face_ok * in_deck * in_bay * step(0.34, bay_hab);
+            if (deck_on > 0.01) {
+                float wstyle = v_layer.x;
+                float wtint = v_layer.y;
+                float wpitch = clamp(L * 0.013, 0.18, 0.44);
+                float along = flank >= prow_face ? hp.z : ax;
+                float u = along / wpitch;
+                float col = floor(u);
+                float fu = fract(u);
+                float v = (fy - 0.24) / 0.52;
+                float v0 = 0.20;
+                float v1 = 0.80;
+                float u0 = 0.18;
+                float u1 = 0.82;
+                float fpad = 0.12;
+                float lit_bias = 0.76;
+                if (wstyle > 0.5 && wstyle < 1.5) {
+                    v0 = 0.26; v1 = 0.74; u0 = 0.12; u1 = 0.88; fpad = 0.16; lit_bias = 0.36;
+                } else if (wstyle >= 1.5 && wstyle < 2.5) {
+                    v0 = 0.18; v1 = 0.82; u0 = 0.06; u1 = 0.94; fpad = 0.12; lit_bias = 0.24;
+                } else if (wstyle >= 2.5) {
+                    v0 = 0.12; v1 = 0.88; u0 = 0.30; u1 = 0.70; fpad = 0.12; lit_bias = 0.52;
+                }
+                float pane = deck_on * step(v0, v) * step(v, v1) * step(u0, fu) * step(fu, u1);
+                float frame = deck_on * step(max(v0 - fpad, 0.0), v) * step(v, min(v1 + fpad, 1.0)) * step(max(u0 - fpad * 0.8, 0.0), fu) * step(fu, min(u1 + fpad * 0.8, 1.0)) * (1.0 - pane);
+                vec3 wcell = vec3(col, bi_y, seed * 0.13 + bi_z);
+                float cluster = noise3(vec3(col * 0.16, bi_y * 0.6, seed * 0.19));
+                float flick = floor(params2.x * 0.03 + hash13(wcell + 5.0) * 40.0);
+                float lit = step(lit_bias - cluster * 0.45, hash13(wcell + vec3(0.0, 0.0, flick * 0.0137)));
+                float hcol = hash13(wcell + 2.0);
+                vec3 warm = mix(vec3(1.0, 0.72, 0.42), vec3(0.75, 0.88, 1.0), step(0.7, hcol));
+                if (wtint > 0.5 && wtint < 1.5) {
+                    warm = mix(vec3(1.0, 0.52, 0.14), vec3(1.0, 0.82, 0.44), hcol);
+                } else if (wtint >= 1.5 && wtint < 2.5) {
+                    warm = mix(vec3(1.0, 0.86, 0.62), vec3(1.0, 0.96, 0.88), hcol);
+                } else if (wtint >= 2.5) {
+                    warm = mix(vec3(0.28, 0.78, 1.0), vec3(0.78, 0.96, 1.0), hcol);
+                }
+                float grad = mix(1.15, 0.75, clamp((v - v0) / max(v1 - v0, 0.01), 0.0, 1.0));
+                warm *= (0.65 + 0.55 * hash13(wcell + 9.0)) * grad;
+                float size = min(by_step * 0.52 * (v1 - v0), wpitch * (u1 - u0));
+                float far = smoothstep(0.35, 1.2, px / max(size, 1e-4));
+                float avg = deck_on * mix(0.20, 0.40, step(0.5, wstyle) * step(wstyle, 2.5));
+                float lp = mix(pane * lit, avg * (0.4 + 0.4 * cluster), far);
+                hw_gp = mix(pane, avg * 1.4, far);
+                hw_fr = frame * (1.0 - far);
+                hw_glass = warm * lp * v_layer.z;
+                // Trim paint cleanly frames around window openings instead of smearing over them.
+                ptrim *= 1.0 - clamp(hw_gp + hw_fr, 0.0, 1.0);
+            }
         }
+
+        float groove = max(seam, detail_groove);
+        float plate_var = (0.96 + 0.07 * h) * (0.96 + 0.08 * macro);
+        pshade *= plate_var * (1.0 - 0.34 * groove);
+        S.r = clamp(S.r + (floor(h2 * 3.0) - 1.0) * 0.055 + (macro - 0.5) * 0.08 + 0.22 * groove, 0.06, 0.92);
+        S.g = clamp(S.g + (h - 0.5) * 0.09 - 0.10 * groove, 0.0, 1.0);
+        S.b *= 1.0 - 0.32 * groove;
     }
     if (livery) {
         // Livery masks: shade, trim, bare metal -> this part's paint. A
@@ -350,29 +484,12 @@ void main() {
         float trim = max(max(A.g, band), ptrim);
         float bare = max(A.b, pbare);
         float shade = A.r * pshade;
-        if (!fitted) {
-            float close = 1.0 - smoothstep(-2.2, -0.4, v_lod);
-            if (close > 0.0) {
-                vec2 q = uv / vec2(16.0, 8.0);
-                q.x += 0.5 * step(1.0, mod(floor(q.y), 2.0));
-                vec2 cell = floor(q);
-                vec2 fq = fract(q);
-                float e = min(min(fq.x, 1.0 - fq.x) * 16.0, min(fq.y, 1.0 - fq.y) * 8.0);
-                float seam = 1.0 - smoothstep(0.04, 0.04 + exp2(v_lod) * 1.2, e);
-                float id = hash13(vec3(cell, v_misc.x * 0.37));
-                shade *= mix(1.0, (0.96 + 0.08 * id) * (1.0 - 0.45 * seam), close);
-                S.r = clamp(S.r + close * ((id - 0.5) * 0.14 + 0.3 * seam), 0.05, 0.95);
-                S.b *= 1.0 - 0.4 * seam * close;
-            }
-        }
         vec3 paint = mix(v_tint.rgb, v_tint2.rgb, trim);
         // Paint reads as painted metal: a touch desaturated.
         paint = mix(paint, vec3(dot(paint, vec3(0.3, 0.55, 0.15))), 0.12);
         S.g = mix(S.g, 0.85, pbare * (1.0 - A.b));
         // DECISION satin-bare-metal [deliberate]: Bare-metal plates are satin, never mirror-bright.
         //   why: a mirror finish reflects the star field as sparkle.
-        // Bare plates are satin, never mirror-bright: a mirror shows the
-        // star field as sparkle.
         S.r = mix(S.r, max(S.r, 0.5), pbare);
         A.rgb = mix(paint, vec3(0.6, 0.62, 0.66), bare) * shade;
         tint = vec3(1.0);
@@ -380,7 +497,18 @@ void main() {
     } else {
         A.rgb *= pshade;
     }
-    vec3 glass = vec3(0.0);
+    vec3 glass = hw_glass;
+    if (hw_gp > 0.0) {
+        A.rgb = mix(A.rgb, vec3(0.05, 0.07, 0.09), hw_gp);
+        S = mix(S, vec4(0.06, 0.1, 1.0, S.a), hw_gp);
+        tint = mix(tint, vec3(1.0), hw_gp);
+        bump *= 1.0 - hw_gp;
+    }
+    if (hw_fr > 0.0) {
+        A.rgb = mix(A.rgb, A.rgb * 0.35, hw_fr);
+        S.r = mix(S.r, 0.42, hw_fr);
+        S.b *= 1.0 - 0.55 * hw_fr;
+    }
 
     // ---- layered material: an overlay confined to a band of the part ----
     float kind = v_layer.w;
@@ -401,35 +529,68 @@ void main() {
         } else if (kind < 2.5) {
             // DECISION lit-windows [deliberate]: Windows are procedural rows of panes lit in clusters that switch on and off slowly, fading to their average brightness once a pane is smaller than a pixel.
             //   why: inhabited structures look alive without shimmering at distance.
-            // Windows: rows of panes along the band, lit in clusters.
+            // Windows: 4 styles (0 porthole, 1 armoured slit, 2 panoramic bridge, 3 tall observation)
+            // and 4 interior lighting palettes (0 mixed, 1 amber, 2 warm white, 3 cyan).
+            float wstyle = v_layer.x;
+            float wtint = v_layer.y;
             float h = (hi - lo) / rows;
             float r = floor((t - lo) / h);
             float v = (t - lo) / h - r;
             float u = v_mask.x / pitch;
             float col = floor(u);
             float fu = fract(u);
-            float pane = inside * step(0.22, v) * step(v, 0.78) * step(0.18, fu) * step(fu, 0.82);
-            float frame = inside * step(0.12, v) * step(v, 0.88) * step(0.1, fu) * step(fu, 0.9) * (1.0 - pane);
+            float v0 = 0.22;
+            float v1 = 0.78;
+            float u0 = 0.18;
+            float u1 = 0.82;
+            float fpad = 0.10;
+            float lit_bias = 0.84;
+            if (wstyle > 0.5 && wstyle < 1.5) {
+                // Style 1: Armoured slit viewports (EVE Rifter / gunship style).
+                v0 = 0.28; v1 = 0.72; u0 = 0.12; u1 = 0.88; fpad = 0.16; lit_bias = 0.32;
+            } else if (wstyle >= 1.5 && wstyle < 2.5) {
+                // Style 2: Continuous multi-pane panoramic command bridge strip.
+                v0 = 0.16; v1 = 0.84; u0 = 0.06; u1 = 0.94; fpad = 0.12; lit_bias = 0.18;
+            } else if (wstyle >= 2.5) {
+                // Style 3: Tall narrow observation / cathedral windows.
+                v0 = 0.10; v1 = 0.90; u0 = 0.30; u1 = 0.70; fpad = 0.12; lit_bias = 0.55;
+            }
+            float pane = inside * step(v0, v) * step(v, v1) * step(u0, fu) * step(fu, u1);
+            float frame = inside * step(max(v0 - fpad, 0.0), v) * step(v, min(v1 + fpad, 1.0)) * step(max(u0 - fpad * 0.8, 0.0), fu) * step(fu, min(u1 + fpad * 0.8, 1.0)) * (1.0 - pane);
             vec3 cell = vec3(col, r, v_mask.z);
             float cluster = noise3(vec3(col * 0.13, r * 0.5, v_mask.z * 7.1));
             float flick = floor(params2.x * 0.03 + hash13(cell + 5.0) * 40.0);
-            float lit = step(0.84 - cluster * 0.5, hash13(cell + vec3(0.0, 0.0, flick * 0.0137)));
-            vec3 warm = mix(vec3(1.0, 0.72, 0.42), vec3(0.75, 0.88, 1.0), step(0.7, hash13(cell + 2.0)));
-            warm *= 0.6 + 0.6 * hash13(cell + 9.0);
+            float lit = step(lit_bias - cluster * 0.5, hash13(cell + vec3(0.0, 0.0, flick * 0.0137)));
+            float hcol = hash13(cell + 2.0);
+            vec3 warm = mix(vec3(1.0, 0.72, 0.42), vec3(0.75, 0.88, 1.0), step(0.7, hcol));
+            if (wtint > 0.5 && wtint < 1.5) {
+                warm = mix(vec3(1.0, 0.52, 0.14), vec3(1.0, 0.82, 0.44), hcol);
+            } else if (wtint >= 1.5 && wtint < 2.5) {
+                warm = mix(vec3(1.0, 0.86, 0.62), vec3(1.0, 0.96, 0.88), hcol);
+            } else if (wtint >= 2.5) {
+                warm = mix(vec3(0.28, 0.78, 1.0), vec3(0.78, 0.96, 1.0), hcol);
+            }
+            // Subtle interior depth gradient inside each pane (brighter toward cabin floor).
+            float grad = mix(1.15, 0.75, clamp((v - v0) / max(v1 - v0, 0.01), 0.0, 1.0));
+            warm *= (0.65 + 0.55 * hash13(cell + 9.0)) * grad;
             // Far away, panes shrink below a pixel: fade to their average.
-            float size = min(h * 0.56, pitch * 0.64);
-            float far = smoothstep(0.35, 1.2, px / size);
-            float avg = inside * 0.2;
-            float lp = mix(pane * lit, avg * (0.35 + 0.4 * cluster), far);
-            float gp = mix(pane, avg * 1.6, far);
+            float size = min(h * (v1 - v0), pitch * (u1 - u0));
+            float far = smoothstep(0.35, 1.2, px / max(size, 1e-4));
+            float avg = inside * mix(0.22, 0.45, step(0.5, wstyle) * step(wstyle, 2.5));
+            float lp = mix(pane * lit, avg * (0.4 + 0.4 * cluster), far);
+            float gp = mix(pane, avg * 1.5, far);
             if (gp > 0.0) {
-                A.rgb = mix(A.rgb, vec3(0.06, 0.08, 0.1), gp);
-                S = mix(S, vec4(0.06, 0.0, 1.0, S.a), gp);
+                A.rgb = mix(A.rgb, vec3(0.05, 0.07, 0.09), gp);
+                S = mix(S, vec4(0.06, 0.1, 1.0, S.a), gp);
                 tint = mix(tint, vec3(1.0), gp);
                 bump *= 1.0 - gp;
             }
+            // Recessed dark metallic window bezel around the pane.
+            float fr = frame * (1.0 - far);
+            A.rgb = mix(A.rgb, A.rgb * 0.35, fr);
+            S.r = mix(S.r, 0.42, fr);
+            S.b *= 1.0 - 0.55 * fr;
             glass = warm * lp * v_layer.z;
-            S.b *= 1.0 - 0.45 * frame * (1.0 - far);
         } else {
             // Light strip: a dashed emissive line through the band.
             float d = fract(v_mask.x / pitch);
@@ -831,7 +992,22 @@ float hash12(vec2 p) {
     return fract((p3.x + p3.y) * p3.z);
 }
 void main() {
-    vec3 c = texture2D(scene, v_uv).rgb;
+    vec2 q = v_uv - 0.5;
+    float warp = clamp(grade.w, 0.0, 1.2);
+    vec3 c;
+    if (warp > 0.005) {
+        // Radial chromatic split + subtle peripheral warp-tunnel glow during warp.
+        vec2 off = q * (0.011 * warp);
+        c = vec3(
+            texture2D(scene, v_uv + off).r,
+            texture2D(scene, v_uv).g,
+            texture2D(scene, v_uv - off).b
+        );
+        float edge = smoothstep(0.18, 0.68, length(q));
+        c += vec3(0.12, 0.34, 0.62) * (edge * edge * 0.26 * warp);
+    } else {
+        c = texture2D(scene, v_uv).rgb;
+    }
     vec3 b = texture2D(bloom, v_uv).rgb;
     c = c + b * grade.x;
     c *= params.w;
@@ -840,7 +1016,6 @@ void main() {
     c = aces(c);
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c = mix(vec3(l), c, grade.y);
-    vec2 q = v_uv - 0.5;
     c *= 1.0 - dot(q, q) * grade.z;
     c = pow(c, vec3(1.0 / 2.2));
     c += (hash12(gl_FragCoord.xy) - 0.5) / 255.0;

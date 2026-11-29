@@ -46,10 +46,10 @@ use super::greeble::{greeble_all, Greebles, Kit};
 use crate::fp::{lerp, smoothstep};
 use crate::geom::{convex_hull, Shape};
 use crate::gfx::materials::Mat::{self, *};
-use crate::gfx::model::{glow, part, Facing, Glow, GlowKind::*, Layer, LayerKind, Model, Part, Wrap};
-use crate::rng::{mix64, Gen, Rng};
+use crate::gfx::model::{glow, part, Facing, Glow, GlowKind::*, Layer, LayerKind, Model, Part, WindowStyle, WindowTint, Wrap};
+use crate::rng::{Gen, Rng};
 use crate::sim::design::*;
-use crate::sim::faction::Faction;
+use crate::sim::faction::{Ethos, Faction};
 use glam::{vec2, vec3, Quat, Vec2, Vec3};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -162,11 +162,29 @@ fn clip(poly: &[Vec2], axis: Vec2, d: f32) -> Vec<Vec2> {
     out
 }
 
-/// A fin: root chord `a`→`b`, tip chord `ta`→`tb`, `t` thick at the root.
+/// A chined airfoil fin: sharp leading edge `a`→`ta`, thick spar at 35% chord,
+/// crisp tapered trailing edge `b`→`tb`, `t` thick at the root spar.
 pub(super) fn blade(a: Vec3, b: Vec3, ta: Vec3, tb: Vec3, t: f32) -> Shape {
     let n = (b - a).cross(ta - a).normalize_or_zero();
     let n = if n == Vec3::ZERO { Vec3::X } else { n };
-    Shape::from_points([a + n * t, a - n * t, b + n * t, b - n * t, ta + n * t * 0.35, ta - n * t * 0.35, tb + n * t * 0.35, tb - n * t * 0.35])
+    let rm = a.lerp(b, 0.35);
+    let tm = ta.lerp(tb, 0.35);
+    let rt = t;
+    let tt = t * 0.38;
+    Shape::from_points([
+        a + n * (rt * 0.22),
+        a - n * (rt * 0.22),
+        rm + n * rt,
+        rm - n * rt,
+        b + n * (rt * 0.3),
+        b - n * (rt * 0.3),
+        ta + n * (tt * 0.22),
+        ta - n * (tt * 0.22),
+        tm + n * tt,
+        tm - n * tt,
+        tb + n * (tt * 0.3),
+        tb - n * (tt * 0.3),
+    ])
 }
 
 /// A square-section beam between two points.
@@ -196,14 +214,18 @@ fn section_outline(gn: &Genome, w: f32, h: f32, t: f32) -> Vec<Vec2> {
     let keel = lerp(0.45, 1.0, gn.get(FLAT)) * (1.0 - 0.35 * ms * bow);
     // Faceted hulls sit on a flat rather than a point.
     let phase = PI / n as f32;
+    let chine = (1.0 - gn.get(ROUND)) * (1.0 - gn.get(SQUARE) * 0.4) * 0.14;
     (0..n)
         .map(|i| {
             let a = TAU * i as f32 / n as f32 + phase;
             let (c, s) = (a.cos(), a.sin());
             let k = 2.0 / e;
             let y = s.signum() * s.abs().powf(k);
+            let x = c.signum() * c.abs().powf(k);
             let narrow = lerp(1.0, if y > 0.0 { crown } else { keel }, y.abs());
-            vec2(w * 0.5 * c.signum() * c.abs().powf(k) * narrow, h * 0.5 * y)
+            // Subtle bevelled hull chine along the shoulders of angular craft.
+            let shoulder = 1.0 + chine * (1.0 - (y.abs() - 0.35).abs() * 2.5).max(0.0);
+            vec2(w * 0.5 * x * narrow * shoulder, h * 0.5 * y)
         })
         .collect()
 }
@@ -253,21 +275,33 @@ impl Node {
 /// pinch in at a neck between a prow and a broad stern, more the further
 /// the bulge gene sits from the middle.
 fn taper(gn: &Genome, t: f32) -> f32 {
-    let nose = lerp(0.04, 0.85, gn.get(NOSE).powf(1.3));
-    let tail = lerp(0.45, 1.0, gn.get(TAIL));
-    let bulge = lerp(0.3, 0.7, gn.get(BULGE));
-    let k = if t < bulge {
-        lerp(nose, 1.0, smoothstep(0.0, 1.0, (t / bulge).sqrt()))
+    let nose = lerp(0.06, 0.82, gn.get(NOSE).powf(1.3));
+    let tail = lerp(0.48, 0.96, gn.get(TAIL));
+    let bulge = lerp(0.32, 0.68, gn.get(BULGE));
+    // Smooth/rounded hulls use a strictly convex aerodynamic profile so the
+    // entire fuselage lofts as one continuous, seamless curved body.
+    if gn.get(ROUND) > 0.48 {
+        if t < bulge {
+            lerp(nose, 1.0, (t / bulge).clamp(0.0, 1.0).powf(0.55))
+        } else {
+            let u = ((t - bulge) / (1.0 - bulge).max(1e-4)).clamp(0.0, 1.0);
+            lerp(1.0, tail, u.powf(1.55))
+        }
     } else {
-        lerp(1.0, tail, smoothstep(0.0, 1.0, (t - bulge) / (1.0 - bulge)))
-    };
-    let amp = smoothstep(0.4, 0.85, gn.get(ELONG)) * (gn.get(BULGE) - 0.5).abs() * 1.1;
-    let at = lerp(0.62, 0.32, gn.get(BULGE));
-    k * (1.0 - amp * (-((t - at) / 0.13).powi(2)).exp())
+        let k = if t < bulge {
+            lerp(nose, 1.0, smoothstep(0.0, 1.0, (t / bulge).sqrt()))
+        } else {
+            lerp(1.0, tail, smoothstep(0.0, 1.0, (t - bulge) / (1.0 - bulge)))
+        };
+        let amp = smoothstep(0.45, 0.88, gn.get(ELONG)) * (gn.get(BULGE) - 0.5).abs() * 0.9;
+        let at = lerp(0.62, 0.32, gn.get(BULGE));
+        k * (1.0 - amp * (-((t - at) / 0.13).powi(2)).exp())
+    }
 }
 
 /// Where the lofted sections of a body sit.
 const STATIONS: [f32; 7] = [0.0, 0.08, 0.24, 0.44, 0.64, 0.84, 1.0];
+const STATIONS_SMOOTH: [f32; 9] = [0.0, 0.05, 0.14, 0.27, 0.44, 0.62, 0.78, 0.90, 1.0];
 
 // DECISION profile-offset [deliberate]: Height swells a little ahead of or behind width along the body.
 //   why: so the side profile and the plan view don't simply scale together.
@@ -315,6 +349,7 @@ fn on_body(c: &Ctx, n: &Node, t: f32, p: Vec2, z: f32) -> Vec3 {
 struct Ctx {
     gn: Genome,
     pal: Palette,
+    ethos: Ethos,
     role: Role,
     /// The core's length: the whole hull's scale.
     scale: f32,
@@ -333,7 +368,36 @@ impl Ctx {
         matches!(self.role, Role::Fighter | Role::Courier) && !self.station
     }
     fn window_pitch(&self) -> f32 {
-        if self.station { 0.9 } else { (self.scale * 0.009).clamp(0.14, 0.34) }
+        if self.station { 0.9 } else { (self.scale * 0.011).clamp(0.14, 0.36) }
+    }
+    fn window_tint(&self) -> WindowTint {
+        if self.station {
+            WindowTint::Mixed
+        } else {
+            match self.ethos {
+                Ethos::Pirate | Ethos::Industrial => WindowTint::Amber,
+                Ethos::Mercantile => WindowTint::WarmWhite,
+                Ethos::Military => if self.pal.engine == EngineHot { WindowTint::Amber } else { WindowTint::Cyan },
+                Ethos::Collective => WindowTint::Cyan,
+            }
+        }
+    }
+    fn hull_window_style(&self) -> WindowStyle {
+        if self.station {
+            WindowStyle::Porthole
+        } else {
+            match self.ethos {
+                Ethos::Pirate | Ethos::Industrial => WindowStyle::Slit,
+                Ethos::Mercantile | Ethos::Collective if self.x(ROUND) > 0.45 => WindowStyle::Tall,
+                _ => WindowStyle::Porthole,
+            }
+        }
+    }
+    fn bridge_window_style(&self) -> WindowStyle {
+        match self.ethos {
+            Ethos::Pirate | Ethos::Industrial => WindowStyle::Slit,
+            _ => WindowStyle::Panoramic,
+        }
     }
 }
 
@@ -404,28 +468,64 @@ fn rotate_part(p: Part, q: Quat, pivot: Vec3) -> Part {
 /// spread core may fork at the bow into two prongs, deep enough on very
 /// spread ones to leave daylight through the slot; a deep core grows a keel.
 fn body(c: &Ctx, n: &Node, core: bool) -> (Vec<Part>, Vec<Solid>) {
-    let smooth = c.x(FACETS) > 0.6 && c.x(ROUND) > 0.45 && !matches!(c.pal.hull, Brushed | Titanium);
+    let smooth = c.x(ROUND) > 0.48 && !c.station;
+    let t_of = |z: f32| ((z + n.len * 0.5) / n.len).clamp(0.0, 1.0);
+    let loft = |rings: &[(Vec<Vec2>, f32)]| -> Shape { Shape::from_points(rings.iter().flat_map(|(r, z)| r.iter().map(move |p| on_body(c, n, t_of(*z), *p, *z))).collect::<Vec<_>>()) };
+    let outline = |t: f32, w: f32, h: f32| section_outline(&c.gn, w.max(0.02), h.max(0.02), t);
+    // Ships loft as one unified, sculpted fuselage (smooth or crisp-chined) so
+    // the hull reads as a single engineered spacecraft rather than chopped-up
+    // overlapping bricks.
+    if !c.station {
+        let stations: &[f32] = if smooth { &STATIONS_SMOOTH } else { &STATIONS };
+        let rings: Vec<(Vec<Vec2>, f32)> = stations
+            .iter()
+            .map(|&t| {
+                let (z, w, h) = body_section(n, &c.gn, t);
+                (outline(t, w, h), z)
+            })
+            .collect();
+        let mut p = part(loft(&rings), c.pal.hull);
+        if smooth {
+            p = p.soft();
+        }
+        let s = Solid::of(&p.shape);
+        let mut parts = vec![p];
+        // Clean structural dorsal spine / mantle on larger angular hulls for layered depth.
+        if core && !smooth && !c.small() {
+            let mantle_rings: Vec<(Vec<Vec2>, f32)> = [0.22, 0.45, 0.72, 0.88]
+                .iter()
+                .map(|&t| {
+                    let (z, w, h) = body_section(n, &c.gn, t);
+                    let o = outline(t, w * 0.68, h * 1.06);
+                    let top = clip(&o, vec2(0.0, 1.0), h * 0.12);
+                    (if top.len() >= 3 { top } else { o }, z)
+                })
+                .collect();
+            parts.push(part(loft(&mantle_rings), c.pal.hull).sharp());
+        }
+        return (parts, vec![s]);
+    }
     let big = core || n.len > c.scale * 0.35;
-    let plated = big || (c.x(DETAIL) > 0.55 && n.len > c.scale * 0.2);
-    let stripe = c.x(ROUND) > 0.5;
-    let gap = if plated { n.len * lerp(0.006, 0.016, c.x(DETAIL)) } else { 0.0 };
-    let waist = lerp(0.05, 0.11, c.x(DETAIL));
-    let spine = plated && core && n.wid > n.hgt * 1.3;
-    let bare = (plated && big && c.x(DETAIL) > 0.6 && c.x(ASYM) > 0.35).then_some(4);
+    let plated = big || (c.x(DETAIL) > 0.58 && n.len > c.scale * 0.24);
+    let stripe = c.x(ROUND) > 0.35;
+    let gap = if plated { n.len * lerp(0.003, 0.009, c.x(DETAIL)) } else { 0.0 };
+    let waist = lerp(0.035, 0.08, c.x(DETAIL));
+    let spine = plated && core && n.wid > n.hgt * 1.4 && !c.small();
+    let bare = (plated && big && !c.small() && n.len > c.scale * 0.5 && c.x(DETAIL) > 0.62 && c.x(ASYM) > 0.38).then_some(4);
     let ship_core = core && !c.station && c.x(SYM) <= 0.62;
-    let fork = ship_core && c.x(FLAT) < 0.55 && c.x(SPREAD) > 0.5 && !c.small();
+    let fork = ship_core && c.x(FLAT) < 0.55 && c.x(SPREAD) > 0.55 && !c.small();
     let prongs = if c.x(SPREAD) > 0.75 { 3 } else { 2 };
-    let shingle = plated && c.x(SQUARE) > 0.45;
-    let lip = lerp(1.03, 1.08, c.x(SQUARE));
-    let over = n.len * 0.045;
-    let inner = 0.86;
+    let shingle = plated && c.x(SQUARE) > 0.52 && !c.small();
+    let lip = lerp(1.025, 1.06, c.x(SQUARE));
+    let over = n.len * 0.04;
+    let inner = 0.88;
     let section = |t: f32| {
         let (z, w, h) = body_section(n, &c.gn, t);
         // Forked bows hold their width out to the tips; only the height tapers.
         if fork && t < STATIONS[prongs] { (z, body_section(n, &c.gn, STATIONS[prongs]).1, h) } else { (z, w, h) }
     };
     let fork_gap = |w: f32| w * lerp(0.14, 0.28, c.x(SPREAD));
-    let belly = lerp(1.0, 0.58, smoothstep(0.35, 0.8, c.x(DECAY)));
+    let belly = lerp(1.0, 0.68, smoothstep(0.35, 0.8, c.x(DECAY)));
     let mut parts = vec![];
     let mut solids = vec![];
     let mut push = |p: Part, solid: bool, parts: &mut Vec<Part>| {
@@ -434,9 +534,6 @@ fn body(c: &Ctx, n: &Node, core: bool) -> (Vec<Part>, Vec<Solid>) {
         }
         parts.push(p);
     };
-    let t_of = |z: f32| ((z + n.len * 0.5) / n.len).clamp(0.0, 1.0);
-    let loft = |rings: &[(Vec<Vec2>, f32)]| -> Shape { Shape::from_points(rings.iter().flat_map(|(r, z)| r.iter().map(move |p| on_body(c, n, t_of(*z), *p, *z))).collect::<Vec<_>>()) };
-    let outline = |t: f32, w: f32, h: f32| section_outline(&c.gn, w.max(0.02), h.max(0.02), t);
     let last_seg = STATIONS.len() - 2;
 
     // The chassis, segment by segment: one continuous dark core under the
@@ -572,21 +669,39 @@ fn body(c: &Ctx, n: &Node, core: bool) -> (Vec<Part>, Vec<Solid>) {
                 continue;
             }
             let top = split[0][j].1;
-            // DECISION shell-colour-blocking [deliberate]: On some genomes the lower shells take a darker shade of the paint, and angular hulls get accent rims on their decks.
-            // DECISION hull-markings [deliberate]: Each plated body gets one marking: a trim collar just behind the bow, a deck of lit windows just above the waist on crewed hulls, or a racing stripe along the upper flank of rounder hulls.
-            // Colour blocking by shell: on some genomes the lower shells take
-            // a darker shade of the paint, and angular ones rim their decks.
             let p = part(loft(&ring_j), c.pal.hull).tone(if top || !plated { 1.0 } else { belly });
-            let p = if plated && c.x(FACETS) < 0.45 { p.accent() } else { p };
-            let p = if smooth { p.soft() } else { p };
             let p = if first && !stripe {
                 // A collar in the trim colour just behind the bow...
                 p.layer(Layer::paint(n.f).band(0.8, 0.9))
             } else if windows && top {
                 // ...a deck of small windows just above the waist...
-                p.layer(Layer::windows(n.u).facing(Facing::Side).band(0.12, 0.3).rows(1 + (n.hgt > c.scale * 0.25) as u32).pitch(c.window_pitch()).glow(1.1).seed(n.o.length() + g as f32))
+                p.layer(
+                    Layer::windows(n.u)
+                        .facing(Facing::Side)
+                        .band(0.14, 0.34)
+                        .rows(1 + (n.hgt > c.scale * 0.25) as u32)
+                        .pitch(c.window_pitch())
+                        .glow(1.25)
+                        .win_style(c.hull_window_style())
+                        .win_tint(c.window_tint())
+                        .seed(n.o.length() + g as f32),
+                )
+            } else if core && c.small() && top && !first && (c.role == Role::Courier || c.x(DETAIL) > 0.5) {
+                // Sparse aft cabin viewport slits integrated cleanly into the hull flank
+                // (2-3 purposeful viewports, not a dense airliner row).
+                p.layer(
+                    Layer::windows(n.u)
+                        .facing(Facing::Side)
+                        .band(0.32, 0.54)
+                        .rows(1)
+                        .pitch((c.scale * 0.068).max(0.45))
+                        .glow(1.35)
+                        .win_style(WindowStyle::Slit)
+                        .win_tint(c.window_tint())
+                        .seed(n.o.length() + g as f32 + 17.0),
+                )
             } else if stripe && top && !first {
-                // ...or a racing stripe along the upper flank of rounder hulls.
+                // ...or a racing stripe along the upper flank.
                 p.layer(Layer::paint(n.u).facing(Facing::Side).band(0.55, 0.68))
             } else {
                 p
@@ -602,7 +717,7 @@ fn body(c: &Ctx, n: &Node, core: bool) -> (Vec<Part>, Vec<Solid>) {
             cast(&solids_now, n.at(vec3(0.0, sheer(c, n, t), z)), -n.u)
         };
         let (_, w, h) = body_section(n, &c.gn, 0.5);
-        let depth = h * lerp(0.28, 0.5, c.x(SQUARE));
+        let depth = h * lerp(0.24, 0.42, c.x(SQUARE));
         let (a, b) = (belly(0.22) + n.u * h * 0.05, belly(0.86) + n.u * h * 0.05);
         let (ta, tb) = (a.lerp(b, 0.25) - n.u * depth, b - n.u * depth * 0.8);
         parts.push(part(blade(a, b, ta, tb, w * 0.1), c.pal.hull).layer(Layer::paint(-n.u).band(0.8, 1.0)));
@@ -661,86 +776,209 @@ fn blade_part(c: &Ctx, n: &Node) -> (Vec<Part>, Vec3, (Vec3, Vec3)) {
     let ta = root + n.f * n.len + aft * (sweep - n.wid * tip_chord * 0.5);
     let tb = ta + aft * n.wid * tip_chord;
     let side = !c.station && n.f.y.abs() < 0.6;
-    let crank = if side { smoothstep(0.5, 0.85, c.x(SPLAY)) } else { 0.0 };
+    let crank = if side && n.len > n.wid * 0.7 { smoothstep(0.55, 0.88, c.x(SPLAY)) } else { 0.0 };
     let wing = |a: Vec3, b: Vec3, ta: Vec3, tb: Vec3, th: f32, band: Option<(f32, f32)>| {
         let p = part(blade(a, b, ta, tb, th), c.pal.hull);
-        let p = if c.x(FACETS) < 0.45 { p.accent() } else { p };
         let p = match band {
-            Some((lo, hi)) => p.layer(Layer::paint(n.f).band(lo, hi)),
-            None => p,
+            Some((lo, hi)) if c.station => p.layer(Layer::paint(n.f).band(lo, hi)),
+            _ => p,
         };
-        if c.x(ROUND) > 0.6 { p.soft() } else { p }
+        if c.x(ROUND) > 0.48 { p.soft() } else { p }
     };
     let mut out = vec![];
     let tip = if crank > 0.0 {
         // Bend the outer panel about the chord line at the elbow.
-        let k = 0.48;
+        let k = 0.5;
         let (ea, eb) = (a.lerp(ta, k), b.lerp(tb, k));
-        let angle = crank * 0.55 * if c.x(FLAT) > 0.5 { 1.0 } else { -1.0 } * n.f.x.signum();
+        let angle = crank * 0.42 * if c.x(FLAT) > 0.5 { 1.0 } else { -1.0 } * n.f.x.signum();
         let q = Quat::from_axis_angle((eb - ea).normalize_or_zero(), angle);
         let bend = |p: Vec3| ea + q * (p - ea);
         let (ta2, tb2) = (bend(ta), bend(tb));
-        out.push(wing(a, b, ea, eb, n.hgt * 0.5, None));
-        out.push(wing(ea, eb, ta2, tb2, n.hgt * 0.5 * 0.6, Some((0.7, 1.0))));
-        // The knuckle: a short, thick fairing over the joint.
-        let (ka, kb) = (ea - aft * n.wid * 0.04, eb + aft * n.wid * 0.02);
-        let span = (ta - a).normalize_or_zero() * n.len * 0.05;
-        out.push(part(blade(ka - span, kb - span, ka + span, kb + span, n.hgt * 0.9), c.pal.second).sharp());
+        out.push(wing(a, b, ea, eb, n.hgt * 0.6, None));
+        out.push(wing(ea, eb, ta2, tb2, n.hgt * 0.6 * 0.6, Some((0.72, 1.0))));
+        // The knuckle: a sleek metallic joint collar over the wing elbow.
+        let (ka, kb) = (ea - aft * n.wid * 0.03, eb + aft * n.wid * 0.02);
+        let span = (ta - a).normalize_or_zero() * n.len * 0.032;
+        out.push(part(blade(ka - span, kb - span, ka + span, kb + span, n.hgt * 0.72), c.pal.hull).sharp());
         let (elbow, end) = ((ea + eb) * 0.5, (ta2 + tb2) * 0.5);
         (end + n.f * n.hgt, (elbow.lerp(end, (0.92 - k) / (1.0 - k)), (end - elbow).normalize_or(n.f)))
     } else {
-        out.push(wing(a, b, ta, tb, n.hgt * 0.5, Some((0.84, 1.0))));
+        out.push(wing(a, b, ta, tb, n.hgt * 0.6, Some((0.84, 1.0))));
         let (start, end) = ((a + b) * 0.5, (ta + tb) * 0.5);
         (end + n.f * n.hgt, (start.lerp(end, 0.92), (end - start).normalize_or(n.f)))
     };
     let (tip, perch) = tip;
-    // The fairing: a short, thick collar round the root.
-    let reach = 0.14;
-    let fa = a - aft * n.wid * 0.06 - n.f * n.len * 0.04;
-    let fb = b + aft * n.wid * 0.04 - n.f * n.len * 0.04;
+    // The root strake / shoulder fairing: sleek low-profile root blend into the fuselage.
+    let reach = 0.24;
+    let fa = a - aft * n.wid * 0.22 - n.f * n.len * 0.08;
+    let fb = b + aft * n.wid * 0.10 - n.f * n.len * 0.08;
     let (fta, ftb) = (a.lerp(ta, reach), b.lerp(tb, reach));
-    out.push(part(blade(fa, fb, fta - aft * n.wid * 0.03, ftb, n.hgt * 1.6), c.pal.second).sharp());
+    out.push(part(blade(fa, fb, fta - aft * n.wid * 0.03, ftb, n.hgt * 1.15), c.pal.hull).sharp());
+    // Canted wingtip stabilizer / winglet on swept angular primary wings.
+    if !c.station && side && n.depth == 1 && crank == 0.0 && c.x(ROUND) < 0.5 && c.x(SWEEP) > 0.35 && n.len > c.scale * 0.18 {
+        let up_dir = (Vec3::Y * if c.x(FLAT) > 0.5 { 1.0 } else { -1.0 } + n.f * 0.3).normalize();
+        let wl = (n.len * 0.24).min(n.wid * 0.65);
+        let wta = ta + up_dir * wl + aft * (wl * 0.35);
+        let wtb = tb + up_dir * wl * 0.85 + aft * (wl * 0.12);
+        out.push(part(blade(ta, tb, wta, wtb, n.hgt * 0.45), c.pal.hull).sharp());
+    }
     (out, tip, perch)
 }
 
-// DECISION engine-style [deliberate]: Engines are bells set into a block of structure with the hot core recessed inside; square genomes get square ducts with vanes instead. Big multi-engine bodies get armoured cowls running past the nozzles so they sit in a shadowed bay.
-/// Engines on the aft cap of a body: bells set into a block of structure,
-/// hot cores recessed inside them, and on big bodies a pair of armoured
-/// cowls running aft past the nozzles so they sit in a shadowed bay. Square
-/// genomes get square ducts with vanes instead of round bells.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Nozzle {
+    /// Wide elongated rectangular slot duct with diffuser vanes (EVE Caldari/Minmatar style).
+    Slot,
+    /// Elongated smooth elliptical/oval thruster bell.
+    Oval,
+    /// Classic sculpted round rocket bell.
+    Bell,
+    /// Chamfered hexagonal armoured nozzle.
+    Hex,
+    /// Axis-aligned rectangular armoured duct with vectoring vanes (never rotated 45°).
+    Box,
+}
+
+fn nozzle_style(c: &Ctx, core: bool) -> Nozzle {
+    let pick = (c.rng.fork(41).next_u64().0 % 10) as usize;
+    if c.x(ROUND) > 0.52 {
+        match pick % 3 {
+            0 => Nozzle::Oval,
+            _ => Nozzle::Bell,
+        }
+    } else if c.small() && core {
+        // Small ships get rich thruster variety including elongated EVE-style slots and ovals.
+        match pick % 5 {
+            0 => Nozzle::Slot,
+            1 => Nozzle::Oval,
+            2 => Nozzle::Bell,
+            3 => Nozzle::Hex,
+            _ => Nozzle::Box,
+        }
+    } else if c.x(SQUARE) > 0.62 {
+        match pick % 3 {
+            0 => Nozzle::Slot,
+            1 => Nozzle::Box,
+            _ => Nozzle::Hex,
+        }
+    } else {
+        match pick % 4 {
+            0 => Nozzle::Bell,
+            1 => Nozzle::Hex,
+            2 => Nozzle::Oval,
+            _ => Nozzle::Slot,
+        }
+    }
+}
+
+// DECISION engine-style [deliberate]: Engines come in five architectures (elongated slot ducts, elongated oval bells, round bells, hexagonal armoured nozzles, and axis-aligned box ducts), set into a structural aft block with recessed glowing cores.
+/// Engines on the aft cap of a body: varied thruster architectures (elongated
+/// slots, ovals, round bells, hex ducts, axis-aligned boxes) seated in an aft
+/// structural block with recessed plasma cores.
 fn engines(c: &Ctx, n: &Node, count: usize) -> Piece {
     let (z, w, h) = body_section(n, &c.gn, 1.0);
-    let (w, h) = (w.max(n.wid * 0.35), h.max(n.hgt * 0.35));
+    let (w, h) = (w.max(n.wid * 0.38), h.max(n.hgt * 0.38));
     let y = sheer(c, n, 1.0);
     let at_ = |p: Vec3| n.at(p + vec3(0.0, y, 0.0));
     let mut pc = Piece::default();
     let block = Shape::from_points(section_outline(&c.gn, w * 0.92, h * 0.92, 1.0).into_iter().flat_map(|p| [at_(vec3(p.x * 0.97, p.y * 0.97, z - n.len * 0.07)), at_(vec3(p.x * 0.9, p.y * 0.9, z + n.len * 0.05))]).collect::<Vec<_>>());
     pc.parts.push(part(block, c.pal.second));
-    let wide = w > h * 1.4;
-    let r = if wide { (w / (count as f32 * 2.3)).min(h * 0.38) } else { (h / (count as f32 * 2.3)).min(w * 0.38) };
+    let style = nozzle_style(c, n.depth == 0);
+    let wide = w >= h * 1.15;
     let aft = -n.f;
-    let square = c.x(SQUARE) > 0.6;
-    let q = Quat::from_rotation_arc(Vec3::Z, aft) * if square { Quat::from_rotation_z(PI / 4.0) } else { Quat::IDENTITY };
-    for i in 0..count {
-        let off = (i as f32 - (count as f32 - 1.0) * 0.5) * r * 2.3;
-        let at = at_(if wide { vec3(off, 0.0, z + n.len * 0.05) } else { vec3(0.0, off, z + n.len * 0.05) });
-        let sides = if square { 4 } else if r > 1.0 { 16 } else { 10 };
-        let rr = if square { r * 1.3 } else { r };
-        pc.parts.push(part(Shape::frustum(sides, rr * 0.8, rr, r * 1.1).rotate(q).at(at + aft * r * 0.5), c.pal.metal).round(r * 0.1));
-        // The hot core sits back inside the bell, framed by its dark lip.
-        pc.parts.push(part(Shape::cylinder(sides, rr * 0.66, r * 0.08).rotate(q).at(at + aft * r * 0.62), c.pal.engine));
-        if square {
-            // Exhaust vanes across the duct.
-            for v in [-0.3, 0.3] {
-                let d = n.u * rr * 0.62 * v;
-                pc.parts.push(part(Shape::cuboid(rr * 1.0, r * 0.05, r * 0.5).rotate(Quat::from_rotation_arc(Vec3::Z, aft)).at(at + aft * r * 0.9 + d), c.pal.second).sharp());
+    let q = Quat::from_rotation_arc(Vec3::Z, aft);
+    let r = if wide { (w / (count as f32 * 2.3)).min(h * 0.36) } else { (h / (count as f32 * 2.3)).min(w * 0.36) };
+    let r = r.min(n.len * 0.14);
+
+    match style {
+        Nozzle::Slot => {
+            // Elongated rectangular thruster slot (1 wide slot on small/single-engine ships,
+            // or a pair of elongated slots).
+            let slots = if count > 2 { 2 } else { 1 };
+            let sw = if wide { (w * 0.78 / slots as f32).min(r * 4.2) } else { (w * 0.62).min(r * 2.2) };
+            let sh = if wide { (h * 0.44).min(r * 1.35) } else { (h * 0.74 / slots as f32).min(r * 3.8) };
+            let d = (sw.min(sh) * 0.95).max(r * 0.7);
+            for i in 0..slots {
+                let off = (i as f32 - (slots as f32 - 1.0) * 0.5) * (if wide { sw * 1.12 } else { sh * 1.12 });
+                let at = at_(if wide { vec3(off, 0.0, z + n.len * 0.04) } else { vec3(0.0, off, z + n.len * 0.04) });
+                let ch = sw.min(sh) * 0.16;
+                pc.parts.push(part(Shape::chamfered(sw * 1.06, sh * 1.06, d * 0.42, ch).rotate(q).at(at + aft * d * 0.14), c.pal.second).sharp());
+                pc.parts.push(part(Shape::chamfered(sw * 0.96, sh * 0.96, d * 0.85, ch * 0.9).taper(1.06).rotate(q).at(at + aft * d * 0.52), c.pal.second).sharp());
+                pc.parts.push(part(Shape::cuboid(sw * 0.82, sh * 0.72, d * 0.16).rotate(q).at(at + aft * d * 0.84), DarkPlate).sharp());
+                pc.parts.push(part(Shape::cuboid(sw * 0.74, sh * 0.58, d * 0.08).rotate(q).at(at + aft * d * 0.91), c.pal.engine));
+                // Crisp metallic diffuser vanes across the elongated slot.
+                let vanes = 2;
+                for v in 0..vanes {
+                    let f = (v as f32 + 1.0) / (vanes as f32 + 1.0) - 0.5;
+                    let (vw, vh, dp) = if sw >= sh {
+                        (sw * 0.04, sh * 0.76, n.right() * sw * 0.72 * f)
+                    } else {
+                        (sw * 0.76, sh * 0.04, n.u * sh * 0.72 * f)
+                    };
+                    pc.parts.push(part(Shape::cuboid(vw, vh, d * 0.36).rotate(q).at(at + aft * d * 0.82 + dp), c.pal.metal).sharp());
+                }
+                // Twin side-by-side plumes along the elongated slot so exhaust matches its width.
+                let gr = sw.min(sh) * 0.64;
+                let span = (sw - sh).abs() * 0.28;
+                let dir = if sw >= sh { n.right() } else { n.u };
+                for s in [-1.0, 1.0] {
+                    pc.glows.push(glow(Engine, at + aft * d * 1.0 + dir * span * s, c.pal.engine_color, gr));
+                }
             }
         }
-        pc.glows.push(glow(Engine, at + aft * r * 1.15, c.pal.engine_color, r * 1.7));
+        Nozzle::Oval => {
+            // Smooth elongated elliptical thruster bells.
+            let n_eng = count.min(2);
+            let (sx, sy) = if wide { (1.55, 0.76) } else { (0.76, 1.55) };
+            let rr = (r * 0.96).min(if wide { w / (n_eng as f32 * 2.1 * sx) } else { h / (n_eng as f32 * 2.1 * sy) });
+            let scale = vec3(sx, sy, 1.0);
+            for i in 0..n_eng {
+                let off = (i as f32 - (n_eng as f32 - 1.0) * 0.5) * rr * 2.2 * if wide { sx } else { sy };
+                let at = at_(if wide { vec3(off, 0.0, z + n.len * 0.04) } else { vec3(0.0, off, z + n.len * 0.04) });
+                pc.parts.push(part(Shape::cylinder(16, rr * 1.08, rr * 0.34).scale(scale).rotate(q).at(at + aft * rr * 0.14), c.pal.second).soft());
+                pc.parts.push(part(Shape::frustum(16, rr * 1.0, rr * 0.84, rr * 0.82).scale(scale).rotate(q).at(at + aft * rr * 0.52), c.pal.metal).soft());
+                // Seat dark throat & glowing plasma core cleanly at the nozzle lip (outside the solid frustum).
+                pc.parts.push(part(Shape::cylinder(16, rr * 0.74, rr * 0.10).scale(scale).rotate(q).at(at + aft * rr * 0.95), DarkPlate).sharp());
+                pc.parts.push(part(Shape::cylinder(16, rr * 0.62, rr * 0.06).scale(scale).rotate(q).at(at + aft * rr * 1.01), c.pal.engine));
+                let span = rr * (sx - sy).abs() * 0.32;
+                let dir = if wide { n.right() } else { n.u };
+                for s in [-1.0, 1.0] {
+                    pc.glows.push(glow(Engine, at + aft * rr * 1.08 + dir * span * s, c.pal.engine_color, rr * 0.92));
+                }
+            }
+        }
+        Nozzle::Bell | Nozzle::Hex | Nozzle::Box => {
+            let sides = match style {
+                Nozzle::Box => 4,
+                Nozzle::Hex => 6,
+                _ => if r > 1.0 { 16 } else { 12 },
+            };
+            let rr = if style == Nozzle::Box { r * 1.04 } else { r };
+            for i in 0..count {
+                let off = (i as f32 - (count as f32 - 1.0) * 0.5) * r * 2.35;
+                let at = at_(if wide { vec3(off, 0.0, z + n.len * 0.04) } else { vec3(0.0, off, z + n.len * 0.04) });
+                // Structural mount collar seated into the engine block.
+                pc.parts.push(part(Shape::cylinder(sides, rr * 1.06, r * 0.32).rotate(q).at(at + aft * r * 0.12), c.pal.second).sharp());
+                // Converging thruster shroud (NOTE: frustum(4,..) is already axis-aligned, never rotated 45°!).
+                let shroud_mat = if style == Nozzle::Bell { c.pal.metal } else { c.pal.second };
+                let shroud = part(Shape::frustum(sides, rr * 0.98, rr * 0.82, r * 0.78).rotate(q).at(at + aft * r * 0.50), shroud_mat);
+                pc.parts.push(if style == Nozzle::Bell { shroud.soft() } else { shroud.round(r * 0.07) });
+                // Dark throat & glowing plasma core cleanly exposed at the nozzle mouth.
+                pc.parts.push(part(Shape::cylinder(sides, rr * 0.72, r * 0.10).rotate(q).at(at + aft * r * 0.90), DarkPlate).sharp());
+                pc.parts.push(part(Shape::cylinder(sides, rr * 0.58, r * 0.06).rotate(q).at(at + aft * r * 0.96), c.pal.engine));
+                if style == Nozzle::Box {
+                    for v in [-0.26, 0.26] {
+                        let d = n.u * rr * 0.52 * v;
+                        pc.parts.push(part(Shape::cuboid(rr * 1.15, r * 0.055, r * 0.22).rotate(q).at(at + aft * r * 0.94 + d), c.pal.metal).sharp());
+                    }
+                }
+                pc.glows.push(glow(Engine, at + aft * r * 1.04, c.pal.engine_color, r * 1.08));
+            }
+        }
     }
     // Cowls: top and bottom over a row of engines, port and starboard over a stack.
-    if n.len > c.scale * 0.3 && count > 1 {
-        let reach = r * 1.6;
+    if n.len > c.scale * 0.32 && count > 1 && c.x(ROUND) <= 0.48 {
+        let reach = r * 1.5;
         for side in [-1.0, 1.0] {
             let (p, th) = if wide { (vec3(0.0, side * (h * 0.46), 0.0), h * 0.08) } else { (vec3(side * (w * 0.46), 0.0, 0.0), w * 0.08) };
             let span = if wide { vec3(w * 0.44, 0.0, 0.0) } else { vec3(0.0, h * 0.44, 0.0) };
@@ -752,7 +990,7 @@ fn engines(c: &Ctx, n: &Node, count: usize) -> Piece {
                     [p + span * k + thick, p + span * k - thick, p - span * k + thick, p - span * k - thick].map(|q| at_(q + vec3(0.0, 0.0, zz)))
                 })
                 .collect();
-            pc.parts.push(part(Shape::from_points(pts), c.pal.hull).layer(Layer::paint(-n.f).band(0.85, 1.0)));
+            pc.parts.push(part(Shape::from_points(pts), c.pal.hull));
         }
     }
     pc
@@ -779,11 +1017,21 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
         Kind::Body => {
             let (parts, solids) = body(c, &n, core);
             pc.parts.extend(parts);
-            // DECISION engines-by-function [deliberate]: Engines go wherever a body faces aft: the core and any pod over 30% of its length. Nothing is placed by ship type.
-            // Bodies running fore-and-aft carry engines: the core and big pods.
+            // Bodies running fore-and-aft carry engines: the core and substantial aft-reaching nacelles
+            // (skip forward pods whose exhaust would fire into wings or hull behind them).
             let aft_facing = !c.station && n.f.dot(Vec3::NEG_Z) > 0.9;
-            if aft_facing && (core || n.len > c.scale * 0.3) {
+            let clear_aft = core || (n.depth == 1 && n.len > c.scale * 0.34 && n.o.z + n.len * 0.4 > c.scale * 0.05);
+            if aft_facing && clear_aft {
                 pc.add(engines(c, &n, if core { engine_count(c) } else { 1 }));
+                // Forward intake collar on outboard engine nacelles so they read as propulsion pods.
+                if !core {
+                    let (z0, w0, h0) = body_section(&n, &c.gn, 0.06);
+                    let front = n.at(vec3(0.0, 0.0, z0));
+                    let q = Quat::from_rotation_arc(Vec3::Z, n.f);
+                    let rad = w0.min(h0).max(n.wid * 0.24) * 0.46;
+                    pc.parts.push(part(Shape::cylinder(8, rad * 1.12, n.len * 0.06).rotate(q).at(front), c.pal.second).sharp());
+                    pc.parts.push(part(Shape::cylinder(8, rad * 0.86, n.len * 0.04).rotate(q).at(front + n.f * n.len * 0.025), Grille).sharp());
+                }
             }
             solids
         }
@@ -801,35 +1049,55 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
             vec![s]
         }
     };
-    // DECISION growth-limits [default]: Growth recurses up to 1 to 3 levels deep by the depth gene (one more for stations), within a budget of 26 parts for ships and 40 for stations.
-    let max_depth = 1 + (c.x(DEPTH) * 2.4) as u8 + c.station as u8;
-    // DECISION fins-end-clean [deliberate]: Nothing grows on dorsal or ventral fins.
-    // Dorsal and ventral fins end clean: nothing perches on their tips.
-    let fin = n.kind == Kind::Blade && !c.station && n.f.y.abs() > 0.7;
-    if n.depth >= max_depth || *budget == 0 || fin {
+    // DECISION growth-limits [default]: Ships keep a single clean architectural tier (depth 1) so sub-components never stack or collide; stations grow deeper.
+    let max_depth = if c.station { 2 + (c.x(DEPTH) > 0.55) as u8 } else { 1 };
+    // Wings and fins on ships always end clean: never jam pods onto wingtips.
+    let clean_end = n.kind == Kind::Blade && !c.station;
+    if n.depth >= max_depth || *budget == 0 || clean_end {
         return pc;
     }
-    // DECISION branch-sites [inferred]: The branch gene sets how many things grow off a body, thinning by 40% each level down. The core always grows at least one.
-    // How many sites: the branch gene, thinning with depth.
-    let base = (c.x(BRANCH) * 3.2 + 0.4).floor();
-    let sites = (base * (1.0 - 0.4 * n.depth as f32)).round().max(if core { 1.0 } else { 0.0 }) as usize;
+    // DECISION branch-sites [inferred]: The branch gene sets how many things grow off a body, thinning by 50% each level down. The core always grows at least one.
+    let base = (c.x(BRANCH) * 2.6 + 0.5).floor();
+    let sites = if n.kind == Kind::Blade {
+        1
+    } else if !c.station {
+        // Ships get 1 primary lateral pair (wings or nacelles), plus at most 1 well-separated secondary feature on larger/branched hulls.
+        if c.x(BRANCH) > 0.58 && !c.small() { 2 } else { 1 }
+    } else {
+        (base * (1.0 - 0.5 * n.depth as f32)).round().max(if core { 1.0 } else { 0.0 }) as usize
+    };
     let radial = core && c.x(SYM) > 0.62;
-    let fold = if radial { 3 + (c.x(SYM) > 0.82) as usize + c.station as usize } else { 2 };
+    let fold = if radial { 3 + (c.x(SYM) > 0.84) as usize + c.station as usize } else { 2 };
+    let sites = if radial && !c.station { 1 } else { sites };
+    let primary_blade = g.f32() < c.x(SPLAY).powf(0.8);
     for s in 0..sites {
         if *budget == 0 {
             break;
         }
-        // DECISION site-placement [inferred]: Children attach between 25% and 85% along a body, leaning aft with the sweep gene, mostly on the sides with the odd dorsal, ventral or diagonal site. Blades carry children only near their tips.
-        // Where: along the body, leaning aft with the sweep gene.
+        // Well-separated longitudinal stations so primary wings/nacelles and secondary fins never overlap.
         let t = match n.kind {
-            Kind::Body => lerp(0.25, 0.85, (g.f32() * 0.55 + c.x(SWEEP) * 0.45).clamp(0.0, 1.0)),
+            Kind::Body if !c.station && s == 0 => lerp(0.46, 0.72, c.x(SWEEP)),
+            Kind::Body if !c.station => if primary_blade { 0.24 } else { lerp(0.68, 0.82, c.x(SWEEP)) },
+            Kind::Body => lerp(0.28, 0.84, (g.f32() * 0.55 + c.x(SWEEP) * 0.45).clamp(0.0, 1.0)),
             Kind::Blade => 0.92,
         };
-        // Around: sides mostly, the odd dorsal or ventral site.
-        let theta = if radial { s as f32 * 0.6 } else { *g.pick(&[0.0, 0.0, 0.0, 0.5, -0.5, FRAC_PI_2, -FRAC_PI_2]) };
+        let theta = if radial {
+            let phase = if fold == 3 { FRAC_PI_2 } else if fold == 4 { PI * 0.25 } else { 0.0 };
+            phase + s as f32 * (PI / fold as f32)
+        } else if !c.station && core && s == 0 {
+            *g.pick(&[0.0, 0.0, 0.0, 0.14, -0.14])
+        } else if !c.station && core {
+            // Secondary site on a ship: clean ventral fin or forward canards, never overlapping primary wings.
+            if primary_blade { 0.0 } else { -FRAC_PI_2 }
+        } else {
+            *g.pick(&[0.0, 0.0, 0.42, -0.42, FRAC_PI_2, -FRAC_PI_2])
+        };
         let on_plane = !radial && (theta.abs() - FRAC_PI_2).abs() < 0.01;
-        // DECISION pod-or-blade [inferred]: Each child is a blade with probability from the splay gene, otherwise a pod. Only bodies grow blades.
-        let is_blade = g.f32() < c.x(SPLAY).powf(0.8) && n.kind == Kind::Body;
+        let is_blade = if !c.station && core {
+            if s == 0 { primary_blade } else { true }
+        } else {
+            g.f32() < c.x(SPLAY).powf(0.8) && n.kind == Kind::Body
+        };
         let (centre, out) = match n.kind {
             Kind::Body => {
                 let (z, _, _) = body_section(&n, &c.gn, t);
@@ -841,37 +1109,46 @@ fn grow(c: &Ctx, g: &mut Gen, n: Node, budget: &mut usize) -> Piece {
             //   why: on swept wings the old spot was well ahead of the wing, so tip pods floated free of it.
             Kind::Blade => perch,
         };
-        let decay = lerp(0.3, 0.58, c.x(DECAY)) * g.range(0.85, 1.1);
+        let decay = lerp(0.32, 0.56, c.x(DECAY)) * g.range(0.85, 1.1);
         let child = if is_blade {
-            // DECISION blade-proportions [inferred]: Blade span scales with the body (its height for dorsal and ventral blades, its width for side ones) and the decay gene. Small ships get 1.5x longer spans.
+            // DECISION blade-proportions [inferred]: Blade span scales with the body (its height for dorsal and ventral blades, its width for side ones) and the decay gene. Small ships get 1.4x longer spans.
             //   why: fighters read better with prominent wings.
-            // Blades stay slender: a modest chord, a span scaled to the body.
-            // Dorsal and ventral blades scale with the body's height, side ones with its width.
-            let reach = if out.dot(n.u).abs() > 0.7 { n.hgt.min(n.wid) * 0.9 } else { n.wid.max(n.hgt) };
-            let span = reach * lerp(0.6, 1.4, c.x(DECAY)) * g.range(0.85, 1.15) * if c.small() { 1.5 } else { 1.0 };
-            let chord = (n.len * decay * lerp(0.45, 0.7, 1.0 - c.x(SWEEP) * 0.5)).min(span * 1.3);
-            let thick = chord * lerp(0.04, 0.09, c.x(SQUARE));
+            // Dorsal and ventral fins stay sleek and compact; side wings scale cleanly with width.
+            let vertical = out.dot(n.u).abs() > 0.7;
+            let reach = if vertical { n.hgt.min(n.wid) * 0.58 } else { n.wid.max(n.hgt) * if radial { 0.85 } else { 1.0 } };
+            let min_span = if core && !vertical && !c.station { n.wid * if c.small() { 0.82 } else { 0.52 } } else { 0.0 };
+            let span = (reach * lerp(0.6, 1.28, c.x(DECAY)) * g.range(0.88, 1.12) * if c.small() && !vertical { 1.42 } else { 1.0 }).max(min_span);
+            let chord = (n.len * decay * lerp(0.48, 0.72, 1.0 - c.x(SWEEP) * 0.5)).min(span * 1.4);
+            let thick = chord * lerp(0.058, 0.115, c.x(SQUARE));
             let u = n.f.cross(out).normalize_or_zero();
             let u = if u == Vec3::ZERO { n.u } else if u.dot(n.u) < 0.0 { -u } else { u };
-            Node { o: centre - out * n.wid * 0.04 + out * span * 0.5, f: out, u, len: span, wid: chord, hgt: thick, kind: Kind::Blade, depth: n.depth + 1 }
+            Node { o: centre - out * n.wid * 0.05 + out * span * 0.5, f: out, u, len: span, wid: chord, hgt: thick, kind: Kind::Blade, depth: n.depth + 1 }
         } else {
             // DECISION pods-parallel [deliberate]: Pods always run parallel to the ship. On spread genomes they stand off the hull, joined by a pylon.
-            // Pods run parallel to the ship; blade tips carry them too.
+            // Pods run parallel to the ship; blade tips carry compact, muscular pods (never skinny needles).
             let ship_f = if c.station { Vec3::Y } else { Vec3::NEG_Z };
-            let len = if n.kind == Kind::Blade { n.wid * 1.6 } else { n.len * decay };
-            let elong = lerp(2.0, 6.0, c.x(ELONG));
-            let wid = len / elong * g.range(0.9, 1.1);
-            let hgt = wid * lerp(0.7, 1.0, c.x(FLAT));
-            let stand = if c.x(SPREAD) > 0.45 { c.x(SPREAD) * n.wid.max(n.hgt) * 0.9 } else { 0.0 };
+            let len = if n.kind == Kind::Blade { (n.wid * 0.88).min(c.scale * 0.30) } else { (n.len * decay).max(if core && s == 0 && !c.station { n.len * 0.42 } else { 0.0 }) };
+            let elong = lerp(1.8, 3.0, c.x(ELONG));
+            let wid = (len / elong * g.range(0.92, 1.08)).min(if n.kind == Kind::Blade { n.hgt * 2.8 } else { n.wid * 0.72 });
+            let hgt = wid * lerp(0.72, 1.0, c.x(FLAT));
+            let min_stand = if core && s == 0 && !c.station { n.wid * if c.small() { 0.30 } else { 0.22 } } else { 0.0 };
+            let stand = if n.kind == Kind::Blade {
+                0.0
+            } else if c.x(SPREAD) > 0.38 {
+                ((c.x(SPREAD) - 0.24) * n.wid.max(n.hgt) * 0.76).max(min_stand)
+            } else {
+                min_stand
+            };
             let r = if out.dot(n.u).abs() > 0.7 { hgt } else { wid } * 0.5;
             // DECISION mandibles [deliberate]: On low-sweep cores, forward pods thrust out past the bow like mandibles, toed in slightly.
             // Low-sweep cores thrust their forward pods out past the bow
             // like mandibles, toed in a touch.
             let mandible = core && !c.station && n.kind == Kind::Body && c.x(SWEEP) < 0.35 && t < 0.55 && out.y.abs() < 0.7;
-            let (len, shift) = if mandible { (len * 1.2, ship_f * n.len * (0.35 - c.x(SWEEP)) * 1.1) } else { (len, -ship_f * n.len * c.x(SWEEP) * 0.15) };
+            let (len, shift) = if mandible { (len * 1.15, ship_f * n.len * (0.35 - c.x(SWEEP)) * 0.9) } else { (len, -ship_f * n.len * c.x(SWEEP) * 0.14) };
             let up = if c.station { Vec3::Z } else { Vec3::Y };
             let f = if mandible { Quat::from_axis_angle(up, 0.06 * out.x.signum()) * ship_f } else { ship_f };
-            Node { o: centre + out * (r * 0.55 + stand) + shift, f, u: up, len, wid, hgt, kind: Kind::Body, depth: n.depth + 1 }
+            let depth = if n.kind == Kind::Blade { max_depth } else { n.depth + 1 };
+            Node { o: centre + out * (r * 0.45 + stand) + shift, f, u: up, len, wid, hgt, kind: Kind::Body, depth }
         };
         *budget = budget.saturating_sub(if radial { fold } else if on_plane { 1 } else { 2 });
         let mut sub = grow(c, g, child, budget);
@@ -926,17 +1203,19 @@ enum Gun {
     Wedge,
 }
 
-/// A turret on a surface facing `up` (+1 top, -1 belly).
+/// A turret on a surface facing `up` (+1 top, -1 belly): seated on an armoured
+/// barbette ring so it looks bolted into a weapon deck rather than floating.
 fn turret(c: &Ctx, style: Gun, at: Vec3, up: f32, r: f32) -> Vec<Part> {
+    let barbette = part(Shape::cylinder(8, r * 1.12, r * 0.28).rot_x(FRAC_PI_2).at(at + vec3(0.0, up * r * 0.06, 0.0)), DarkPlate).sharp();
     let base = match style {
-        Gun::Dome => part(Shape::sphere(24, r).scale(vec3(1.0, 0.55, 1.0)).at(at), c.pal.second).smooth(),
-        Gun::Box => part(Shape::chamfered(r * 1.7, r * 0.9, r * 1.9, r * 0.25).at(at + vec3(0.0, up * r * 0.4, 0.0)), c.pal.second),
-        Gun::Wedge => part(Shape::wedge(r * 1.8, r * 0.8, r * 2.2, r * 0.3).at(at + vec3(0.0, up * r * 0.35, 0.0)), c.pal.second).sharp(),
+        Gun::Dome => part(Shape::sphere(24, r).scale(vec3(1.0, 0.55, 1.0)).at(at + vec3(0.0, up * r * 0.14, 0.0)), c.pal.second).smooth(),
+        Gun::Box => part(Shape::chamfered(r * 1.65, r * 0.85, r * 1.9, r * 0.24).at(at + vec3(0.0, up * r * 0.42, 0.0)), c.pal.second),
+        Gun::Wedge => part(Shape::wedge(r * 1.75, r * 0.78, r * 2.15, r * 0.28).at(at + vec3(0.0, up * r * 0.36, 0.0)), c.pal.second).sharp(),
     };
-    let y = at.y + up * r * 0.4;
+    let y = at.y + up * r * 0.44;
     let len = r * 2.6;
-    let barrels = (0..2).map(|b| part(Shape::cylinder(6, r * 0.12, len).at_xyz(at.x + (b as f32 - 0.5) * r * 0.5, y, at.z - len * 0.5), c.pal.metal).sharp());
-    std::iter::once(base).chain(barrels).collect()
+    let barrels = (0..2).map(|b| part(Shape::cylinder(6, r * 0.12, len).at_xyz(at.x + (b as f32 - 0.5) * r * 0.52, y, at.z - len * 0.52), c.pal.metal).sharp());
+    [barbette, base].into_iter().chain(barrels).collect()
 }
 
 /// A short glazed loft in the hull's own section: a canopy or a bridge
@@ -948,46 +1227,151 @@ fn canopy(c: &Ctx, core: &Node, at: Vec3, w: f32, h: f32, len: f32, mat: Mat) ->
     part(Shape::from_points(pts), mat)
 }
 
-/// Cockpit or bridge, guns, a ring, mining gear.
+/// Cockpit or bridge, guns, a ring, mining gear — seated on the actual emergent hull solids.
 fn dress(c: &Ctx, core: &Node, pc: &mut Piece) {
-    let (_, core_parts) = body(c, core, true);
+    let core_parts: Vec<Solid> = pc.parts.iter().filter(|p| p.mat == c.pal.hull).map(|p| Solid::of(&p.shape)).collect();
+    let hit = |t: f32, x: f32, up: f32| -> Option<Vec3> {
+        let (z, _, _) = body_section(core, &c.gn, t);
+        let o = core.at(vec3(x, sheer(c, core, t), z));
+        let dir = core.u * up;
+        core_parts.iter().filter_map(|s| s.exit(o, dir)).reduce(f32::max).map(|d| o + dir * d)
+    };
     let top = |t: f32, x: f32, up: f32| {
         let (z, _, _) = body_section(core, &c.gn, t);
         cast(&core_parts, core.at(vec3(x, sheer(c, core, t), z)), core.u * up)
     };
     let l = c.scale;
-    // DECISION cockpit-or-bridge [deliberate]: Fighters and couriers get a canopy faceted like the hull. Everything else gets a bridge as its landmark: a narrow pedestal under a broad, overhanging command deck with a window slit and a sensor bar with beacons. The genes decide whether it stands fore or aft and whether it sits off the centreline.
+    let wtint = c.window_tint();
+    let bilateral = !c.station && c.x(SYM) <= 0.62;
+    // DECISION cockpit-or-bridge [deliberate]: Fighters and couriers get a cockpit matching their hull's character (armoured Rifter-style slit visor, multi-pane fighter canopy, or sleek glass blister) plus secondary cheek/cabin/nose windows in multiple places. Larger ships get a terraced command bridge plus prow/flank viewports.
     if c.small() {
-        // A canopy faceted like the hull, on a coaming of structure.
-        let at = top(0.28, 0.0, 1.0);
-        let (_, w, h) = body_section(core, &c.gn, 0.28);
-        let (cw, ch) = ((w * 0.42).min(l * 0.12), (h * 0.5).min(l * 0.07));
-        pc.parts.push(canopy(c, core, at - core.u * ch * 0.3, cw * 1.15, ch * 0.8, l * 0.26, c.pal.second).sharp());
-        let glass = canopy(c, core, at - core.u * ch * 0.05, cw, ch, l * 0.22, Glass);
-        pc.parts.push(if c.x(FACETS) < 0.4 { glass.sharp() } else { glass.soft() });
+        let t_cockpit = lerp(0.24, 0.34, c.x(SWEEP) * 0.5);
+        let at = top(t_cockpit, 0.0, 1.0);
+        let (_, w, h) = body_section(core, &c.gn, t_cockpit);
+        let (cw, ch) = ((w * 0.52).min(l * 0.16), (h * 0.58).min(l * 0.095));
+        let clen = l * lerp(0.24, 0.34, 1.0 - c.x(SQUARE) * 0.4);
+        let armored_slit = c.x(SQUARE) > 0.54 || matches!(c.ethos, Ethos::Industrial | Ethos::Pirate);
+        let bubble = !armored_slit && c.x(ROUND) > 0.52;
+        if armored_slit {
+            // Low-slung armoured Rifter-style cockpit: sloped armoured fairing, recessed glowing
+            // slit visor, and a tight overhanging armoured brow (never a tall boxy brick).
+            pc.parts.push(canopy(c, core, at - core.u * ch * 0.22, cw * 1.12, ch * 0.62, clen * 0.98, c.pal.hull).sharp());
+            let visor = canopy(c, core, at + core.u * ch * 0.06 + core.f * clen * 0.04, cw * 0.96, ch * 0.58, clen * 0.68, c.pal.second)
+                .sharp()
+                .layer(
+                    Layer::windows(core.u)
+                        .facing(Facing::Any)
+                        .band(0.24, 0.78)
+                        .rows(1)
+                        .pitch((cw * 0.34).max(0.14))
+                        .glow(1.75)
+                        .win_style(WindowStyle::Slit)
+                        .win_tint(wtint)
+                        .seed(l + 3.0),
+                );
+            pc.parts.push(visor);
+            // Tight armoured brow cap.
+            pc.parts.push(canopy(c, core, at + core.u * ch * 0.36 - core.f * clen * 0.04, cw * 0.92, ch * 0.24, clen * 0.76, c.pal.second).sharp());
+        } else if bubble {
+            // Sleek Mercantile / Collective panoramic glass blister in a metallic collar.
+            pc.parts.push(canopy(c, core, at - core.u * ch * 0.22, cw * 1.16, ch * 0.72, clen * 1.08, c.pal.metal).soft());
+            pc.parts.push(canopy(c, core, at + core.u * ch * 0.08, cw * 0.96, ch * 1.04, clen * 0.88, Glass).soft());
+        } else {
+            // Sleek multi-pane fighter canopy: sculpted coaming with glowing instrument slit,
+            // faceted reflective glass, and dark metallic dorsal canopy ribs.
+            pc.parts.push(
+                canopy(c, core, at - core.u * ch * 0.14, cw * 1.22, ch * 0.82, clen * 1.02, c.pal.second)
+                    .sharp()
+                    .layer(
+                        Layer::windows(core.u)
+                            .facing(Facing::Any)
+                            .band(0.42, 0.76)
+                            .rows(1)
+                            .pitch((cw * 0.32).max(0.14))
+                            .glow(1.5)
+                            .win_style(WindowStyle::Slit)
+                            .win_tint(wtint)
+                            .seed(l + 7.0),
+                    ),
+            );
+            let glass = canopy(c, core, at + core.u * ch * 0.14, cw * 1.02, ch * 1.06, clen * 0.82, Glass);
+            pc.parts.push(if c.x(FACETS) < 0.45 { glass.sharp() } else { glass.soft() });
+            // Metallic canopy frame arch over the mid-glass.
+            pc.parts.push(part(Shape::cuboid(cw * 0.96, ch * 0.12, clen * 0.08).at(at + core.u * ch * 0.52 - core.f * clen * 0.05), c.pal.metal).sharp());
+        }
+        // Aft dorsal spine fairing trailing smoothly out of the cockpit.
+        let rear = at - core.f * clen * 0.62;
+        pc.parts.push(part(blade(rear - core.f * l * 0.08, rear + core.f * l * 0.14, rear - core.f * l * 0.05 + core.u * ch * 0.55, rear + core.f * l * 0.04 + core.u * ch * 0.55, cw * 0.22), c.pal.hull).sharp());
+        // Forward nose observation window on blunt-nosed Couriers (only when there is hull at the centreline prow).
+        if c.role == Role::Courier && c.x(NOSE) > 0.4 && hit(0.06, 0.0, 1.0).is_some() {
+            let (zn, wn, hn) = body_section(core, &c.gn, 0.04);
+            let nose_at = core.at(vec3(0.0, sheer(c, core, 0.04) + hn * 0.08, zn));
+            let obs = part(Shape::chamfered((wn * 0.56).max(l * 0.06), (hn * 0.42).max(l * 0.036), l * 0.08, l * 0.008).at(nose_at), c.pal.second)
+                .sharp()
+                .layer(
+                    Layer::windows(core.u)
+                        .facing(Facing::Toward(core.f))
+                        .band(0.24, 0.76)
+                        .rows(1)
+                        .pitch((wn * 0.24).max(0.14))
+                        .glow(1.5)
+                        .win_style(WindowStyle::Panoramic)
+                        .win_tint(wtint)
+                        .seed(l + 43.0),
+                );
+            pc.parts.push(obs);
+        }
     } else if !c.station {
-        // The bridge is the ship's landmark: a narrow pedestal of structure
-        // under a broad, overhanging command deck with a thin window slit,
-        // a sensor bar on top. Where it stands, fore or aft, and whether it
-        // sits off the centreline, the genes decide.
-        let tb = lerp(0.3, 0.74, c.x(SWEEP) * 0.65 + c.x(BULGE) * 0.35);
-        let off = if c.x(ASYM) > 0.55 { (c.x(ASYM) - 0.55) * 0.5 } else { 0.0 };
+        // Terraced command citadel: broad armoured base housing, stepped structural neck,
+        // wide overhanging command deck with glowing viewport slit, and an asymmetric sensor mast.
+        let tb = if c.role == Role::Hauler {
+            lerp(0.18, 0.34, c.x(BULGE))
+        } else {
+            lerp(0.32, 0.72, c.x(SWEEP) * 0.65 + c.x(BULGE) * 0.35)
+        };
+        let off = if c.x(ASYM) > 0.55 { (c.x(ASYM) - 0.55) * 0.45 } else { 0.0 };
         let (_, w, h) = body_section(core, &c.gn, tb);
         let at = top(tb, w * off, 1.0);
-        let (bw, bh, bl) = (w * lerp(0.34, 0.5, c.x(FLAT)), (h * lerp(0.3, 0.48, 0.5 * c.x(SQUARE) + 0.5 * c.x(FLAT))).min(l * 0.1), l * lerp(0.15, 0.24, c.x(ELONG)));
-        pc.parts.push(canopy(c, core, at - core.u * bh * 0.3, bw * 0.75, bh * 1.0, bl * 0.9, c.pal.second).sharp());
-        let deck = at + core.u * bh * 0.55 + core.f * bl * 0.08;
-        pc.parts.push(canopy(c, core, deck, bw * 1.15, bh * 0.75, bl, c.pal.hull).layer(Layer::windows(Vec3::Y).facing(Facing::Side).band(0.5, 0.66).rows(1).pitch(c.window_pitch()).glow(1.2)));
-        // Seated on the deck roof (its crown is 0.47 bh up), not hovering over it.
-        let bar_at = deck + core.u * bh * 0.45 - core.f * bl * 0.12;
-        let span = bw * 0.95;
-        pc.parts.push(part(Shape::cuboid(span, bh * 0.1, bl * 0.16).at(bar_at), c.pal.second).sharp());
-        for x in [-1.0, 1.0] {
-            let foot = bar_at + core.right() * x * span * 0.4;
-            let mast = (l * 0.003).max(0.02);
-            pc.parts.push(part(beam(foot, foot + core.u * bh * 0.8, mast), c.pal.metal).sharp());
-            pc.glows.push(glow(Blink, foot + core.u * bh * 0.85, c.pal.lamp_color, 0.25 * (l / 40.0).max(1.0).sqrt()));
-        }
+        let (bw, bh, bl) = (w * lerp(0.38, 0.56, c.x(FLAT)), (h * lerp(0.28, 0.44, 0.5 * c.x(SQUARE) + 0.5 * c.x(FLAT))).min(l * 0.095), l * lerp(0.16, 0.25, c.x(ELONG)));
+        // Lower terraced base housing seated flush into the dorsal hull.
+        pc.parts.push(canopy(c, core, at - core.u * bh * 0.28, bw * 1.05, bh * 0.72, bl * 1.15, c.pal.hull).sharp());
+        // Recessed structural pedestal neck.
+        pc.parts.push(canopy(c, core, at + core.u * bh * 0.1, bw * 0.72, bh * 0.78, bl * 0.82, c.pal.second).sharp());
+        // Overhanging command deck with lit viewport strip.
+        let deck = at + core.u * bh * 0.52 + core.f * bl * 0.06;
+        pc.parts.push(
+            canopy(c, core, deck, bw * 1.14, bh * 0.7, bl * 0.94, c.pal.hull).layer(
+                Layer::windows(Vec3::Y)
+                    .facing(Facing::Side)
+                    .band(0.42, 0.68)
+                    .rows(1)
+                    .pitch(c.window_pitch())
+                    .glow(1.5)
+                    .win_style(c.bridge_window_style())
+                    .win_tint(wtint),
+            ),
+        );
+        // Compact armoured roof cap + off-centre comms/sensor tower (no symmetrical "cat ears").
+        let roof = deck + core.u * bh * 0.36 - core.f * bl * 0.08;
+        pc.parts.push(part(Shape::chamfered(bw * 0.72, bh * 0.16, bl * 0.46, bh * 0.04).at(roof), c.pal.second).sharp());
+        let mast_foot = roof + core.right() * bw * 0.22 - core.f * bl * 0.06;
+        let mast_r = (l * 0.0035).max(0.025);
+        pc.parts.push(part(beam(mast_foot, mast_foot + core.u * bh * 0.65, mast_r), c.pal.metal).sharp());
+        pc.parts.push(part(Shape::cuboid(bw * 0.38, bh * 0.06, bl * 0.08).at(mast_foot + core.u * bh * 0.45), c.pal.second).sharp());
+        pc.glows.push(glow(Blink, mast_foot + core.u * bh * 0.7, c.pal.lamp_color, 0.22 * (l / 40.0).max(1.0).sqrt()));
+    }
+    // Raked aft dorsal vertical stabilizer fin on angular fighters, couriers & gunships.
+    if let Some((a0, b0)) = (bilateral && c.x(ROUND) < 0.48 && matches!(c.role, Role::Fighter | Role::Courier | Role::Gunship))
+        .then(|| hit(0.66, 0.0, 1.0).zip(hit(0.92, 0.0, 1.0)))
+        .flatten()
+    {
+        let (_, w, h) = body_section(core, &c.gn, 0.78);
+        let fin_h = (h * lerp(0.45, 0.85, c.x(SPLAY))).min(l * 0.14);
+        let a = a0 - core.u * fin_h * 0.12;
+        let b = b0 - core.u * fin_h * 0.12;
+        let ta = a.lerp(b, 0.55) + core.u * fin_h;
+        let tb = b - core.f * l * 0.05 + core.u * fin_h * 0.88;
+        pc.parts.push(part(blade(a, b, ta, tb, (w * 0.08).max(l * 0.012)), c.pal.hull).sharp());
     }
     // DECISION turrets [inferred]: Turrets come in mirrored pairs along the middle of the hull, alternating top and bottom (all on top for small ships). Their style follows the hull: domes on round genomes, boxes on square ones, wedges otherwise.
     // Guns along the dorsal and ventral lines.
@@ -998,9 +1382,11 @@ fn dress(c: &Ctx, core: &Node, pc: &mut Piece) {
         let (_, w, h) = body_section(core, &c.gn, t);
         let up = if i % 2 == 0 || c.small() { 1.0 } else { -1.0 };
         let r = (w.min(h) * 0.16).max(l * 0.012);
-        let gun = turret(c, style, top(t, w * 0.22, up), up, r);
-        pc.parts.extend(gun.iter().cloned());
-        pc.parts.extend(gun.into_iter().map(Part::mirror_x));
+        if let Some(pos) = hit(t, w * 0.22, up).or_else(|| hit(t, w * 0.42, up)) {
+            let gun = turret(c, style, pos, up, r);
+            pc.parts.extend(gun.iter().cloned());
+            pc.parts.extend(gun.into_iter().map(Part::mirror_x));
+        }
     }
     // DECISION rings [deliberate]: The ring gene grows armoured arcs close round the waist, each held by a pylon: two at the flanks, or one per fold on radial hulls. They are lit with windows on crewed hulls.
     //   why: arcs hugging the hull look like structure; floating hoops read as decoration.
@@ -1031,8 +1417,46 @@ fn dress(c: &Ctx, core: &Node, pc: &mut Piece) {
             pc.parts.push(part(blade(foot - a * 1.2, foot + a * 1.1, head - a * 0.9, head + a * 0.9, l * 0.01), c.pal.second).sharp());
         }
     }
+    // Haulers: modular freight containers strapped in structural racks along the flanks,
+    // plus an industrial forward nose cab viewport so haulers read as piloted bulk freighters.
+    if c.role == Role::Hauler && !c.station {
+        let racks = 2 + (c.x(ELONG) > 0.55) as usize;
+        for i in 0..racks {
+            let t = lerp(0.28, 0.72, (i as f32 + 0.5) / racks as f32);
+            let (z, w, h) = body_section(core, &c.gn, t);
+            let cy = sheer(c, core, t) - h * 0.1;
+            let cl = (l * 0.36 / racks as f32).min(l * 0.16);
+            let cw = (w * 0.36).max(l * 0.05);
+            let ch = (h * 0.52).max(l * 0.055);
+            for side in [-1.0, 1.0] {
+                let anchor = cast(&core_parts, core.at(vec3(0.0, cy, z)), core.right() * side);
+                let pod = anchor + core.right() * side * cw * 0.42;
+                let container = part(Shape::chamfered(cw, ch, cl, cw * 0.14).at(pod), c.pal.hull);
+                let strap = part(Shape::cuboid(cw * 1.08, ch * 1.08, cl * 0.14).at(pod), c.pal.second).sharp();
+                pc.parts.extend([container, strap]);
+            }
+        }
+        if hit(0.06, 0.0, 1.0).is_some() {
+            let (zn, wn, hn) = body_section(core, &c.gn, 0.06);
+            let cab_at = core.at(vec3(0.0, sheer(c, core, 0.06) + hn * 0.16, zn));
+            let cab = part(Shape::chamfered((wn * 0.68).max(l * 0.08), (hn * 0.36).max(l * 0.04), l * 0.1, l * 0.01).at(cab_at), c.pal.second)
+                .sharp()
+                .layer(
+                    Layer::windows(core.u)
+                        .facing(Facing::Side)
+                        .band(0.28, 0.72)
+                        .rows(1)
+                        .pitch((wn * 0.22).max(0.2))
+                        .glow(1.5)
+                        .win_style(WindowStyle::Slit)
+                        .win_tint(wtint)
+                        .seed(l + 61.0),
+                );
+            pc.parts.push(cab);
+        }
+    }
     // DECISION miner-dress [deliberate]: Miners are the only role with role-specific parts: a drill for a nose and a claw either side.
-    // Miners: a drill for a nose and claws either side.
+    // Miners: a drill for a nose, claws either side, and a lit industrial work-cab.
     if c.role == Role::Miner && !c.station {
         let nose = core.at(vec3(0.0, 0.0, -core.len * 0.5));
         let (_, w, _) = body_section(core, &c.gn, 0.1);
@@ -1050,39 +1474,86 @@ fn dress(c: &Ctx, core: &Node, pc: &mut Piece) {
 
 // DECISION detail-clustering [deliberate]: Surface detail comes in two scales, clustered on machinery and on the aft half and top of the plated bodies. Forward armour stays clean.
 //   why: big smooth plate reads against busy machinery; detail everywhere is noise.
-/// Two scales of surface detail, in the structural material, clustered
-/// where the machinery is: on the bare chassis, along the aft half and the
-/// top of the plated bodies. Forward armour stays clean, so it reads as big
-/// smooth plate against busy machinery.
+/// Two scales of surface detail, in the hull's own palette, clustered
+/// where the machinery is and mirrored on bilateral ships so detail reads
+/// as engineered architecture rather than random scatter.
 fn detail(c: &Ctx, parts: Vec<Part>) -> Vec<Part> {
-    let amount = lerp(0.15, 1.0, c.x(DETAIL));
+    // Ships rely on the hull-wide aerospace plating shader rather than scattered
+    // greeble boxes (which used to land awkwardly on wings and sleek armour).
+    // Stations and heavy capitals keep subtle structural machinery greebles.
+    if !c.station && !matches!(c.role, Role::Capital | Role::Hauler) {
+        return parts;
+    }
+    let scale_k = if c.station { 0.85 } else { 0.35 };
+    let amount = lerp(0.16, 0.95, c.x(DETAIL)) * scale_k;
     let hull_axis = if c.station { Vec3::NEG_Y } else { Vec3::Z };
     let machinery = |p: &&Part| p.mat == c.pal.second && p.soft;
-    let aft = |p: &Part| c.station || p.shape.centroid().z > -c.scale * 0.08;
-    let armour = |p: &&Part| p.mat == c.pal.hull && aft(p) && p.layer.is_none_or(|l| l.kind != LayerKind::Windows);
-    let hosts: Vec<Part> = parts.iter().filter(|p| machinery(p) || armour(p)).take(16).cloned().collect();
+    let aft = |p: &Part| c.station || p.shape.centroid().z > -c.scale * 0.10;
+    // Never greeble thin blades/wings: only thick structural bodies.
+    let thick_enough = |p: &Part| {
+        let (lo, hi) = p.shape.points.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), &q| (a.min(q), b.max(q)));
+        (hi - lo).min_element() > c.scale * 0.06
+    };
+    let armour = |p: &&Part| p.mat == c.pal.hull && !p.soft && aft(p) && thick_enough(p) && p.layer.is_none_or(|l| l.kind != LayerKind::Windows);
+    let hosts: Vec<Part> = parts.iter().filter(|p| machinery(p) || armour(p)).take(12).cloned().collect();
     let k = hosts.len();
-    let coarse = (c.scale * 0.03).max(0.14);
+    let coarse = (c.scale * 0.028).max(0.12);
     let fine = coarse * 0.38;
     let seed = c.rng.fork(91).next_u64().0;
-    let kit = Kit::Ship(c.pal.second);
-    let big = greeble_all(hosts.clone(), Greebles::new(coarse, 5.0 * amount / (coarse * coarse), seed).facing(Facing::Toward(Vec3::Y)).kit(kit));
-    let small = greeble_all(hosts, Greebles::new(fine, 3.0 * amount / (fine * fine), seed ^ 7).facing(Facing::Side).axis(hull_axis).kit(kit));
-    // `greeble_all` hands back the hosts first; keep only the new bits.
-    parts.into_iter().chain(big.into_iter().skip(k).take(160)).chain(small.into_iter().skip(k).take(220)).collect()
+    let kit = Kit::Ship(c.pal.hull, c.pal.second, c.pal.metal);
+    let big = greeble_all(hosts.clone(), Greebles::new(coarse, 4.5 * amount / (coarse * coarse), seed).facing(Facing::Toward(Vec3::Y)).kit(kit));
+    let small = greeble_all(hosts, Greebles::new(fine, 2.8 * amount / (fine * fine), seed ^ 7).facing(Facing::Side).axis(hull_axis).kit(kit));
+    let added: Vec<Part> = big.into_iter().skip(k).take(100).chain(small.into_iter().skip(k).take(120)).collect();
+    let bilateral = !c.station && c.x(SYM) <= 0.62;
+    if bilateral {
+        let right: Vec<Part> = added.into_iter().filter(|p| p.shape.centroid().x >= -c.scale * 0.005).collect();
+        let mirrored: Vec<Part> = right.iter().filter(|p| p.shape.centroid().x > c.scale * 0.01).cloned().map(Part::mirror_x).collect();
+        parts.into_iter().chain(right).chain(mirrored).collect()
+    } else {
+        parts.into_iter().chain(added).collect()
+    }
 }
 
 /// Grow a whole hull, its core `c.scale` long.
 fn hull(c: &Ctx) -> Model {
     let l = c.scale;
     // DECISION core-proportions [inferred]: The core is 1.4 to 5.5 times as long as it is wide (stations squatter), and from 0.28 to 1.6 times as tall as it is wide: flat genomes lie low, deep ones stand tall.
-    let elong = lerp(1.4, 5.5, c.x(ELONG).powf(1.2)) * if c.station { 0.6 } else { 1.0 };
+    let mut elong = lerp(1.4, 5.2, c.x(ELONG).powf(1.2)) * if c.station { 0.6 } else { 1.0 };
+    let mut flat = lerp(0.28, 1.45, c.x(FLAT).powf(1.5));
+    if !c.station {
+        // Short/wide hulls read as sleek saucers or flying wings, never tall chopped-off walls.
+        if elong < 2.2 {
+            flat = flat.min(lerp(0.36, 0.72, (elong - 1.4) / 0.8));
+        }
+        match c.role {
+            Role::Hauler => {
+                elong = elong.clamp(1.9, 3.2);
+                flat = flat.max(0.56);
+            }
+            Role::Courier => {
+                elong = elong.clamp(1.65, 2.55);
+                flat = flat.clamp(0.32, 0.56);
+            }
+            Role::Fighter => {
+                elong = elong.clamp(1.70, 2.75);
+                flat = flat.clamp(0.28, 0.54);
+            }
+            Role::Gunship => {
+                elong = elong.clamp(1.85, 3.2);
+                flat = flat.clamp(0.36, 0.68);
+            }
+            Role::Capital => {
+                elong = elong.clamp(2.2, 4.4);
+            }
+            _ => {}
+        }
+    }
     let wid = l / elong;
     let (f, u) = if c.station { (Vec3::Y, Vec3::Z) } else { (Vec3::NEG_Z, Vec3::Y) };
-    // Flat genomes lie low; deep ones stand taller than they are wide.
-    let core = Node { o: Vec3::ZERO, f, u, len: l, wid, hgt: wid * lerp(0.28, 1.6, c.x(FLAT).powf(1.5)), kind: Kind::Body, depth: 0 };
     let mut g = Gen::seeded(c.rng.fork(1).next_u64().0);
-    let mut budget = if c.station { 40 } else { 26 };
+    let mut budget = if c.station { 40 } else { 24 };
+    // Flat genomes lie low; deep ones stand taller than they are wide.
+    let core = Node { o: Vec3::ZERO, f, u, len: l, wid, hgt: wid * flat, kind: Kind::Body, depth: 0 };
     let mut pc = grow(c, &mut g, core, &mut budget);
     dress(c, &core, &mut pc);
     let m = Model::new().with_all(detail(c, pc.parts));
@@ -1090,27 +1561,10 @@ fn hull(c: &Ctx) -> Model {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn context(gn: Genome, pal: Palette, role: Role, tier: u8, guns: usize, seed: u64, scale: f32, station: bool) -> Ctx {
-    // DECISION crewed-ships [inferred]: Only stations, capitals, haulers and upgraded gunships count as crewed, which decides where lit windows appear. Fighters, couriers and miners have none.
-    let crewed = station || matches!(role, Role::Capital | Role::Hauler) || (role == Role::Gunship && tier > 0);
-    Ctx { gn, pal, role, scale, crewed, guns, rng: Rng::new(seed), station }
-}
-
-/// The model for a design. Pure and deterministic.
-pub fn design(key: DesignKey) -> Model {
-    let d = Design::of(key);
-    let f = Faction::of(key.faction);
-    let pal = palette(&f, d.has(Motif::Chrome) && f.language.metal > 0.35);
-    let seed = mix64(key.seed as u64 ^ 0x5419_9e11 ^ (key.faction.0 as u64) << 40);
-    // DECISION fit-to-radius [deliberate]: Each hull is grown twice: once to measure, then again scaled so it fits the design's gameplay radius.
-    //   why: what you see matches what you hit.
-    // Grow once to measure, then again at the size that fits the hull radius.
-    let guns = d.hull.high as usize;
-    let first = hull(&context(d.genome, pal, key.role, key.tier, guns, seed, 2.0 * d.hull.radius, false));
-    let k = (d.hull.radius * 1.05 / first.radius().max(0.1)).clamp(0.4, 1.6);
-    let c = context(d.genome, pal, key.role, key.tier, guns, seed, 2.0 * d.hull.radius * k, false);
-    let round = lerp(0.0015, 0.012, c.x(ROUND)) * c.scale;
-    bevel_big(hull(&c), c.scale * 0.05, round).liveried(f.paint, f.trim)
+fn context(gn: Genome, pal: Palette, ethos: Ethos, role: Role, _tier: u8, guns: usize, seed: u64, scale: f32, station: bool) -> Ctx {
+    // DECISION crewed-ships [inferred]: Stations, capitals, haulers, miners and gunships carry hull deck windows; fighters and couriers carry cockpit + cheek/cabin viewports via `dress()`.
+    let crewed = station || matches!(role, Role::Capital | Role::Hauler | Role::Miner | Role::Gunship);
+    Ctx { gn, pal, ethos, role, scale, crewed, guns, rng: Rng::new(seed), station }
 }
 
 /// A station's superstructure, grown by the same rule from the owner's
@@ -1120,7 +1574,7 @@ pub(super) fn superstructure(f: &Faction, seed: u64, scale: f32) -> Model {
     // Only a light lean toward station habits: the faction's own symmetry,
     // proportions, squareness and blades still shape the silhouette.
     let gn = f.language.genome.lean(&[(SYM, 0.9), (BRANCH, 0.75), (DEPTH, 0.65)], 0.3);
-    let c = context(gn, palette(f, false), Role::Capital, 2, 0, seed, scale, true);
+    let c = context(gn, palette(f, false), f.ethos, Role::Capital, 2, 0, seed, scale, true);
     bevel_big(hull(&c), scale * 0.04, lerp(0.003, 0.012, c.x(ROUND)) * scale)
 }
 

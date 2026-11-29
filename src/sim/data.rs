@@ -1,21 +1,34 @@
 //! Static game data: commodities, factions, ship classes, station economies.
 //! Plain tables; no behaviour beyond lookups.
 
+use enum_assoc::Assoc;
 use glam::Vec3;
 
 
 // DECISION nine-commodities [inferred]: The economy trades nine goods: raw ore, ice and crystal; refined alloy and fuel; food; and high-value electronics, munitions and biogel.
 //   why: enough for a production chain with a few links, few enough to learn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+// DECISION base-prices [default]: Base prices run from 14 cr (ice) to 240 cr (biogel); refined goods are worth several times their inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Assoc)]
+#[func(pub fn name(self) -> &'static str)]
+#[func(pub fn base_price(self) -> f32)]
 pub enum Commodity {
+    #[assoc(name = "Ore", base_price = 18.0)]
     Ore,
+    #[assoc(name = "Ice", base_price = 14.0)]
     Ice,
+    #[assoc(name = "Crystal", base_price = 70.0)]
     Crystal,
+    #[assoc(name = "Alloy", base_price = 55.0)]
     Alloy,
+    #[assoc(name = "Fuel", base_price = 32.0)]
     Fuel,
+    #[assoc(name = "Food", base_price = 26.0)]
     Food,
+    #[assoc(name = "Electronics", base_price = 120.0)]
     Electronics,
+    #[assoc(name = "Munitions", base_price = 90.0)]
     Munitions,
+    #[assoc(name = "Biogel", base_price = 240.0)]
     Biogel,
 }
 
@@ -31,33 +44,6 @@ impl Commodity {
         Commodity::Munitions,
         Commodity::Biogel,
     ];
-    pub fn name(self) -> &'static str {
-        match self {
-            Commodity::Ore => "Ore",
-            Commodity::Ice => "Ice",
-            Commodity::Crystal => "Crystal",
-            Commodity::Alloy => "Alloy",
-            Commodity::Fuel => "Fuel",
-            Commodity::Food => "Food",
-            Commodity::Electronics => "Electronics",
-            Commodity::Munitions => "Munitions",
-            Commodity::Biogel => "Biogel",
-        }
-    }
-    // DECISION base-prices [default]: Base prices run from 14 cr (ice) to 240 cr (biogel); refined goods are worth several times their inputs.
-    pub fn base_price(self) -> f32 {
-        match self {
-            Commodity::Ore => 18.0,
-            Commodity::Ice => 14.0,
-            Commodity::Crystal => 70.0,
-            Commodity::Alloy => 55.0,
-            Commodity::Fuel => 32.0,
-            Commodity::Food => 26.0,
-            Commodity::Electronics => 120.0,
-            Commodity::Munitions => 90.0,
-            Commodity::Biogel => 240.0,
-        }
-    }
 }
 
 // ---- factions & ships (generated; see `faction` and `design`) ---------------
@@ -70,38 +56,20 @@ pub use super::faction::{Ethos, Faction, FactionId, INDEPENDENT};
 // DECISION damage-types [deliberate]: Three damage types: kinetic does 1.6x to shields and 0.6x to hull, energy is even, explosive does 0.5x to shields and 1.7x to hull.
 //   why: strip shields with slugs, then finish with warheads, so loadouts matter.
 /// Damage types trade shield damage against hull damage.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Assoc)]
+#[func(pub fn vs_shield(self) -> f32)]
+#[func(pub fn vs_hull(self) -> f32)]
+#[func(pub fn name(self) -> &'static str)]
 pub enum DamageType {
     /// Slugs: brutal on shields, glance off plating.
+    #[assoc(vs_shield = 1.6, vs_hull = 0.6, name = "KIN")]
     Kinetic,
     /// Even-handed.
+    #[assoc(vs_shield = 1.0, vs_hull = 1.0, name = "EN")]
     Energy,
     /// Warheads: splash on shields, gut hulls.
+    #[assoc(vs_shield = 0.5, vs_hull = 1.7, name = "HE")]
     Explosive,
-}
-
-impl DamageType {
-    pub fn vs_shield(self) -> f32 {
-        match self {
-            DamageType::Kinetic => 1.6,
-            DamageType::Energy => 1.0,
-            DamageType::Explosive => 0.5,
-        }
-    }
-    pub fn vs_hull(self) -> f32 {
-        match self {
-            DamageType::Kinetic => 0.6,
-            DamageType::Energy => 1.0,
-            DamageType::Explosive => 1.7,
-        }
-    }
-    pub fn name(self) -> &'static str {
-        match self {
-            DamageType::Kinetic => "KIN",
-            DamageType::Energy => "EN",
-            DamageType::Explosive => "HE",
-        }
-    }
 }
 
 // Everything about a weapon lives in its one record below: numbers, colour,
@@ -121,6 +89,7 @@ pub enum WeaponKind {
     Autocannon,
     Railgun,
     Missiles,
+    BoardingPod,
 }
 
 /// How a weapon's damage reaches its target.
@@ -132,6 +101,8 @@ pub enum Delivery {
     Beam,
     /// A self-steering missile on the secondary trigger that eats Munitions.
     Guided,
+    /// A self-steering breacher craft carrying combat droids to invade a ship.
+    Boarding,
 }
 
 /// What colour its shots burn.
@@ -148,6 +119,7 @@ pub enum Family {
     Laser,
     Cannon,
     Missile,
+    Boarding,
 }
 
 /// The stock fits that carry a weapon (see `Design::stock_fit`). Each tag is
@@ -164,6 +136,8 @@ pub enum Stock {
     Brawler,
     /// Gunships' and capitals' missile slot.
     Rack,
+    /// Assault gunships' and capitals' boarding pod bay.
+    Breacher,
     /// A capital's first gun.
     CapitalLead,
     /// A capital's third gun.
@@ -196,19 +170,48 @@ pub struct WeaponStats {
     pub legend: bool,
     /// What a yard swaps it for when a stock fit is over the hull's grid.
     pub trim_to: Option<WeaponKind>,
+    /// What stands on the hull socket it's fitted to.
+    pub turret: Turret,
+}
+
+/// The look of a weapon's mount on the hull.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turret {
+    /// Compact turret with twin short emitter barrels.
+    TwinEmitter,
+    /// Squat housing behind one big focusing lens.
+    Lens,
+    /// Boxy turret with a rotary barrel cluster.
+    Rotary,
+    /// Low wedge with two long parallel rails.
+    Rails,
+    /// Tilted box of launch tubes.
+    Launcher,
+    /// Cradle holding a small craft.
+    Cradle,
 }
 
 impl WeaponStats {
     pub fn guided(&self) -> bool {
-        self.delivery == Delivery::Guided
+        matches!(self.delivery, Delivery::Guided | Delivery::Boarding)
     }
     pub fn beam(&self) -> bool {
         self.delivery == Delivery::Beam
     }
+    pub fn boarding(&self) -> bool {
+        self.delivery == Delivery::Boarding
+    }
 }
 
 impl WeaponKind {
-    pub const ALL: [WeaponKind; 5] = [WeaponKind::PulseLaser, WeaponKind::BeamLaser, WeaponKind::Autocannon, WeaponKind::Railgun, WeaponKind::Missiles];
+    pub const ALL: [WeaponKind; 6] = [
+        WeaponKind::PulseLaser,
+        WeaponKind::BeamLaser,
+        WeaponKind::Autocannon,
+        WeaponKind::Railgun,
+        WeaponKind::Missiles,
+        WeaponKind::BoardingPod,
+    ];
 
     /// The first weapon in the table carrying a stock tag.
     pub fn stock(want: impl Fn(&Stock) -> bool) -> Option<WeaponKind> {
@@ -234,35 +237,43 @@ impl WeaponKind {
                 dtype: Energy, delivery: Delivery::Bolt,
                 damage: 8.0, cooldown: 0.2, speed: 1400.0, ttl: 1.0, flux: 7.0, spread: 0.004,
                 price: 4_000, color: ShotColor::Lamp, family: Family::Laser, fit: (12.0, 20.0, 1.0),
-                stock: &[Stock::FavouriteOfOthers, Stock::Light], legend: true, trim_to: None,
+                stock: &[Stock::FavouriteOfOthers, Stock::Light], legend: true, trim_to: None, turret: Turret::TwinEmitter,
             },
             WeaponKind::BeamLaser => WeaponStats {
                 name: "Beam Laser", blurb: "Golden beam. Hits the instant it touches.",
                 dtype: Energy, delivery: Delivery::Beam,
                 damage: 3.6, cooldown: 0.1, speed: 1.0e6, ttl: 0.0015, flux: 2.6, spread: 0.0,
                 price: 9_500, color: ShotColor::Fixed(Vec3::new(1.0, 0.76, 0.32)), family: Family::Laser, fit: (16.0, 24.0, 1.5),
-                stock: &[Stock::FavouriteOf(&[Ethos::Collective]), Stock::CapitalThird], legend: true, trim_to: None,
+                stock: &[Stock::FavouriteOf(&[Ethos::Collective]), Stock::CapitalThird], legend: true, trim_to: None, turret: Turret::Lens,
             },
             WeaponKind::Autocannon => WeaponStats {
                 name: "Autocannon", blurb: "Hosepipe of slugs. Strips shields.",
                 dtype: Kinetic, delivery: Delivery::Bolt,
                 damage: 4.0, cooldown: 0.08, speed: 1150.0, ttl: 1.0, flux: 3.0, spread: 0.02,
                 price: 5_500, color: ShotColor::Fixed(Vec3::new(1.0, 0.8, 0.45)), family: Family::Cannon, fit: (8.0, 15.0, 1.5),
-                stock: &[Stock::FavouriteOf(&[Ethos::Pirate, Ethos::Industrial]), Stock::Brawler], legend: true, trim_to: None,
+                stock: &[Stock::FavouriteOf(&[Ethos::Pirate, Ethos::Industrial]), Stock::Brawler], legend: true, trim_to: None, turret: Turret::Rotary,
             },
             WeaponKind::Railgun => WeaponStats {
                 name: "Railgun", blurb: "Slow, hard, far. Shield breaker.",
                 dtype: Kinetic, delivery: Delivery::Bolt,
                 damage: 34.0, cooldown: 1.0, speed: 2600.0, ttl: 0.9, flux: 26.0, spread: 0.0,
                 price: 14_000, color: ShotColor::Fixed(Vec3::new(0.75, 0.85, 1.0)), family: Family::Cannon, fit: (30.0, 35.0, 2.5),
-                stock: &[Stock::FavouriteOf(&[Ethos::Military]), Stock::CapitalLead], legend: true, trim_to: Some(WeaponKind::Autocannon),
+                stock: &[Stock::FavouriteOf(&[Ethos::Military]), Stock::CapitalLead], legend: true, trim_to: Some(WeaponKind::Autocannon), turret: Turret::Rails,
             },
             WeaponKind::Missiles => WeaponStats {
                 name: "Hornet Rack", blurb: "Guided warheads. One Munitions per 4.",
                 dtype: Explosive, delivery: Delivery::Guided,
                 damage: 48.0, cooldown: 1.6, speed: 420.0, ttl: 6.0, flux: 0.0, spread: 0.05,
                 price: 9_000, color: ShotColor::Fixed(Vec3::new(1.0, 0.5, 0.25)), family: Family::Missile, fit: (6.0, 30.0, 2.0),
-                stock: &[Stock::Rack], legend: false, trim_to: None,
+                stock: &[Stock::Rack], legend: false, trim_to: None, turret: Turret::Launcher,
+            },
+            // DECISION boarding-pod [deliberate]: A guided breacher craft carrying combat droids. Punches through deflector shields (taking light shield-burn losses if shields are up) and starts an internal deck-by-deck fight against crew and security turrets.
+            WeaponKind::BoardingPod => WeaponStats {
+                name: "Breacher Pod", blurb: "Launches droid boarding craft to invade ships.",
+                dtype: Kinetic, delivery: Delivery::Boarding,
+                damage: 6.0, cooldown: 5.5, speed: 300.0, ttl: 9.0, flux: 12.0, spread: 0.04,
+                price: 12_500, color: ShotColor::Fixed(Vec3::new(0.45, 0.95, 0.65)), family: Family::Boarding, fit: (10.0, 28.0, 3.0),
+                stock: &[Stock::Breacher], legend: false, trim_to: None, turret: Turret::Cradle,
             },
         }
     }
@@ -270,14 +281,22 @@ impl WeaponKind {
 
 // ---- stations & economy -----------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Assoc)]
+#[func(pub fn name(self) -> &'static str)]
 pub enum StationKind {
+    #[assoc(name = "Trade Hub")]
     Hub,
+    #[assoc(name = "Refinery")]
     Refinery,
+    #[assoc(name = "Shipyard")]
     Shipyard,
+    #[assoc(name = "Agri Ring")]
     Farm,
+    #[assoc(name = "Foundry")]
     Foundry,
+    #[assoc(name = "Mining Outpost")]
     Outpost,
+    #[assoc(name = "Pirate Den")]
     Den,
 }
 
@@ -290,17 +309,6 @@ pub struct Recipe {
 use Commodity::*;
 
 impl StationKind {
-    pub fn name(self) -> &'static str {
-        match self {
-            StationKind::Hub => "Trade Hub",
-            StationKind::Refinery => "Refinery",
-            StationKind::Shipyard => "Shipyard",
-            StationKind::Farm => "Agri Ring",
-            StationKind::Foundry => "Foundry",
-            StationKind::Outpost => "Mining Outpost",
-            StationKind::Den => "Pirate Den",
-        }
-    }
 
     // DECISION production-chain [inferred]: Outposts pull ore and ice from nothing; refineries make alloy (from ore) and fuel (from ice); farms grow food from ice or biogel; foundries make electronics and munitions from alloy. Hubs, shipyards and dens only consume. Every station eats food.
     //   why: a chain long enough that goods have to move between stations, which is what traders and the player do.
@@ -350,7 +358,7 @@ impl StationKind {
         match self {
             StationKind::Shipyard | StationKind::Foundry => &WeaponKind::ALL,
             StationKind::Hub => &[WeaponKind::PulseLaser, WeaponKind::Autocannon],
-            StationKind::Den => &[WeaponKind::Autocannon, WeaponKind::Missiles],
+            StationKind::Den => &[WeaponKind::Autocannon, WeaponKind::Missiles, WeaponKind::BoardingPod],
             StationKind::Outpost => &[WeaponKind::PulseLaser],
             _ => &[],
         }
@@ -384,64 +392,43 @@ impl StationKind {
 // ---- crew & industry ---------------------------------------------------------
 
 // DECISION crew-roles [inferred]: Four crew roles: pilot, gunner, engineer and prospector (see `flight::effective_stats`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Assoc)]
+#[func(pub fn name(self) -> &'static str)]
+#[func(pub fn perk(self) -> &'static str)]
 pub enum CrewRole {
+    #[assoc(name = "Pilot", perk = "+4% speed & turn / skill")]
     Pilot,
+    #[assoc(name = "Gunner", perk = "+6% damage / skill")]
     Gunner,
+    #[assoc(name = "Engineer", perk = "+10% shields, hull repair")]
     Engineer,
+    #[assoc(name = "Prospector", perk = "+12% mining / skill")]
     Prospector,
 }
 
 impl CrewRole {
     pub const ALL: [CrewRole; 4] = [CrewRole::Pilot, CrewRole::Gunner, CrewRole::Engineer, CrewRole::Prospector];
-    pub fn name(self) -> &'static str {
-        match self {
-            CrewRole::Pilot => "Pilot",
-            CrewRole::Gunner => "Gunner",
-            CrewRole::Engineer => "Engineer",
-            CrewRole::Prospector => "Prospector",
-        }
-    }
-    pub fn perk(self) -> &'static str {
-        match self {
-            CrewRole::Pilot => "+4% speed & turn / skill",
-            CrewRole::Gunner => "+6% damage / skill",
-            CrewRole::Engineer => "+10% shields, hull repair",
-            CrewRole::Prospector => "+12% mining / skill",
-        }
-    }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+// DECISION facilities [inferred]: The player can build five kinds of facility, each producing one good from nothing: mining rigs and ice harvesters need no standing; hydroponics, smelters and fab labs cost more and need good standing with the system's owner.
+//   why: a late-game money sink and income that grows with reputation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Assoc)]
+#[func(pub fn name(self) -> &'static str)]
+/// (product, units per second, price, standing required)
+#[func(pub fn spec(self) -> (Commodity, f32, i64, f32))]
 pub enum FacilityKind {
+    #[assoc(name = "Mining Rig", spec = (Ore, 0.6, 16_000, -100.0))]
     MiningRig,
+    #[assoc(name = "Ice Harvester", spec = (Ice, 0.7, 14_000, -100.0))]
     IceHarvester,
+    #[assoc(name = "Hydroponics Bay", spec = (Food, 0.45, 24_000, 5.0))]
     Hydroponics,
+    #[assoc(name = "Smelter", spec = (Alloy, 0.25, 42_000, 10.0))]
     Smelter,
+    #[assoc(name = "Fab Lab", spec = (Electronics, 0.12, 70_000, 25.0))]
     FabLab,
 }
 
 impl FacilityKind {
     pub const ALL: [FacilityKind; 5] = [FacilityKind::MiningRig, FacilityKind::IceHarvester, FacilityKind::Hydroponics, FacilityKind::Smelter, FacilityKind::FabLab];
-    pub fn name(self) -> &'static str {
-        match self {
-            FacilityKind::MiningRig => "Mining Rig",
-            FacilityKind::IceHarvester => "Ice Harvester",
-            FacilityKind::Hydroponics => "Hydroponics Bay",
-            FacilityKind::Smelter => "Smelter",
-            FacilityKind::FabLab => "Fab Lab",
-        }
-    }
-    // DECISION facilities [inferred]: The player can build five kinds of facility, each producing one good from nothing: mining rigs and ice harvesters need no standing; hydroponics, smelters and fab labs cost more and need good standing with the system's owner.
-    //   why: a late-game money sink and income that grows with reputation.
-    /// (product, units per second, price, standing required)
-    pub fn spec(self) -> (Commodity, f32, i64, f32) {
-        match self {
-            FacilityKind::MiningRig => (Ore, 0.6, 16_000, -100.0),
-            FacilityKind::IceHarvester => (Ice, 0.7, 14_000, -100.0),
-            FacilityKind::Hydroponics => (Food, 0.45, 24_000, 5.0),
-            FacilityKind::Smelter => (Alloy, 0.25, 42_000, 10.0),
-            FacilityKind::FabLab => (Electronics, 0.12, 70_000, 25.0),
-        }
-    }
 }

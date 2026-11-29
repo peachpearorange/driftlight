@@ -249,7 +249,7 @@ pub fn asteroid(variant: u8, ore: Commodity) -> Model {
         (1.0 - 0.35 * hollow - 0.3 * low).clamp(0.35, 1.0)
     }).collect();
     let look = rock_look(mat, variant as f32 * 0.37 + 0.11, 1.0);
-    let mesh = Mesh { verts: pos, normals, tris, ao, rock: Some(look) };
+    let mesh = Mesh { verts: pos, normals, tris, ao, rock: Some(look), ..Default::default() };
     Model::new().with(mesh_part(mesh, mat))
 }
 
@@ -355,7 +355,7 @@ pub fn debris(variant: u8) -> Model {
             let normals: Vec<Vec3> = normals.into_iter().map(|n| n.normalize_or_zero()).collect();
             let ao = local.iter().map(|q| (0.55 + 0.45 * q.length()).clamp(0.4, 1.0)).collect();
             let look = rock_look(p.mat, (s % 97) as f32 * 0.37, 1.0 / p.r.max(0.5));
-            mesh_part(Mesh { verts: pos, normals, tris, ao, rock: Some(look) }, p.mat)
+            mesh_part(Mesh { verts: pos, normals, tris, ao, rock: Some(look), ..Default::default() }, p.mat)
         })
         .collect();
     Model::new().with_all(rocks)
@@ -384,4 +384,17 @@ pub fn pod() -> Model {
         .with(part(Shape::cylinder(8, 1.75, 0.6).rot_x(std::f32::consts::FRAC_PI_2).at_xyz(0.0, -1.6, 0.0), DarkPlate))
         .glow(glow(Blink, Vec3::new(0.0, 2.3, 0.0), Vec3::new(1.0, 0.8, 0.3), 1.6))
         .rounded(0.4)
+}
+
+/// A launchable droid breacher craft: armored hull, pointed hull-cutter nose,
+/// stabilizer fins and thruster bell (oriented along -Z).
+pub fn boarding_pod() -> Model {
+    Model::new()
+        .with(part(Shape::cylinder(8, 1.4, 4.6).rot_x(std::f32::consts::FRAC_PI_2), DarkPlate))
+        .with(part(Shape::cone(8, 1.35, 2.2).rot_x(-std::f32::consts::FRAC_PI_2).at_xyz(0.0, 0.0, -3.3), Hazard))
+        .with(part(Shape::cylinder(8, 1.0, 1.0).rot_x(std::f32::consts::FRAC_PI_2).at_xyz(0.0, 0.0, 2.5), Gunmetal))
+        .with(part(Shape::cuboid(3.4, 0.22, 1.6).at_xyz(0.0, 0.0, 1.1), Gunmetal))
+        .with(part(Shape::cuboid(0.22, 2.6, 1.6).at_xyz(0.0, 0.0, 1.1), Gunmetal))
+        .glow(glow(Engine, Vec3::new(0.0, 0.0, 3.1), Vec3::new(0.45, 0.95, 0.65), 2.4))
+        .rounded(0.25)
 }

@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 miniquad = "0.4.11"
 glam = "0.34"
+enum-assoc = "1.4.2"
 
 [profile.dev]
 opt-level = 1

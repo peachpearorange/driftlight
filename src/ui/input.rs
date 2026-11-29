@@ -240,12 +240,12 @@ pub fn pilot(w: World, input: &Input, dt: f32) -> World {
     let mut turn = Vec3::new(input.axis(Down, Up), input.axis(Right, Left) + input.axis(D, A), input.axis(E, Q));
     let direct = w.view.mouse_steer;
     let aim = if direct && input.screen.y > 0.0 { cursor_aim(&w, &me, input) } else { Vec3::ZERO };
-    // DECISION mouse-steering [deliberate]: Under direct control the mouse steers like a virtual stick: the offset from screen centre sets the turn rate. Full rate is reached 45% of the screen height from centre, past a dead zone of 5% of that, along an expo curve (25% linear, 75% cubic).
-    //   why: the cubic part gives fine aim near the centre while keeping full rate at the edge.
+    // DECISION mouse-steering [deliberate]: Under direct control the mouse steers like a virtual stick: the offset from screen centre sets the turn rate. Full rate is reached 45% of the screen height from centre, with no dead zone, along an expo curve (25% linear, 75% cubic).
+    //   why: the player asked for no steering deadzone; the cubic part still gives fine aim near the centre while keeping full rate at the edge.
     if direct && input.screen.y > 0.0 {
         let off = (input.mouse - input.screen * 0.5) / (input.screen.y * 0.45);
         let curve = |x: f32| {
-            let a = ((x.abs() - 0.05) / 0.95).clamp(0.0, 1.0);
+            let a = x.abs().clamp(0.0, 1.0);
             (0.25 * a + 0.75 * a * a * a) * x.signum()
         };
         turn.y -= curve(off.x);
@@ -298,11 +298,14 @@ pub fn pilot(w: World, input: &Input, dt: f32) -> World {
     let st = crate::sim::flight::effective_stats(&w, &me);
     let set = w.view.set_speed.unwrap_or_else(|| (me.body.vel.dot(me.body.forward()) / top).clamp(0.0, 1.0));
     // The drive's push grows with the root of its speed boost, as in flight.
+    // Cutting thrust with S lowers the throttle setting at a crisp constant rate
+    // (never slowing to a crawl at low throttle); the ship itself still coasts via space friction.
     let gain = st.accel * (top / st.speed.max(1.0)).sqrt() / top;
+    let cut = gain.max(1.0);
     let set = if thrust.z < 0.0 {
         (set + dt * gain).min(1.0)
     } else if thrust.z > 0.0 {
-        (set - dt * crate::sim::flight::drag(set * top) / top).max(0.0)
+        (set - dt * cut).max(0.0)
     } else {
         set
     };

@@ -254,7 +254,11 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
 
     // Target panel.
     if let Some(t) = w.view.target {
-        let rows = if matches!(t, Target::Ship(_)) { 5.0 } else { 4.0 };
+        let boarding = match t {
+            Target::Ship(id) => w.boardings.get(&id),
+            _ => None,
+        };
+        let rows = if matches!(t, Target::Ship(_)) { if boarding.is_some() { 6.0 } else { 5.0 } } else { 4.0 };
         let r = Rect::new(sc.w - 168.0 * s, 8.0 * s, 160.0 * s, l * rows + 8.0 * s);
         v.extend(panel(r));
         let col = stance_color(w, me, t);
@@ -265,8 +269,8 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
             if let Some(o) = w.ships.get(&id) {
                 let os = o.stats();
                 v.push(emblem(r.x + 4.0 * s, r.y + 3.0 * s + 2.0 * l, rgb(o.faction.color())));
-                let state = if o.overload > 0.0 { "OVERLOAD" } else if o.venting { "VENTING" } else if o.shield_up { "SHIELDED" } else { "" };
-                v.push(text(r.x + 15.0 * s, r.y + 4.0 * s + 2.0 * l, format!("{} {} {}", o.faction.short(), if hostile(w, me, o) { "HOSTILE" } else { "" }, state), col));
+                let state = if o.is_derelict() { "DERELICT" } else if o.overload > 0.0 { "OVERLOAD" } else if o.venting { "VENTING" } else if o.shield_up { "SHIELDED" } else { "" };
+                v.push(text(r.x + 15.0 * s, r.y + 4.0 * s + 2.0 * l, format!("{} {} {}", o.faction.short(), if !o.is_derelict() && hostile(w, me, o) { "HOSTILE" } else { "" }, state), col));
                 v.extend(bar(Rect::new(r.x + 4.0 * s, r.y + 4.0 * s + 3.0 * l, 70.0 * s, 6.0 * s), o.hull / os.hull, HULL_C));
                 v.extend(bar(Rect::new(r.x + 80.0 * s, r.y + 4.0 * s + 3.0 * l, 70.0 * s, 6.0 * s), o.flux_frac(), FLUX_C));
                 // Subsystem pips: engines, weapons, shields, reactor.
@@ -274,6 +278,9 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
                     let k = o.subsys[i];
                     let c = if k <= 0.0 { BAD } else if k < 0.5 { GOLD } else { DIM };
                     v.push(text(r.x + 4.0 * s + i as f32 * 38.0 * s, r.y + 4.0 * s + 4.0 * l, &sub.name()[..3], c));
+                }
+                if let Some(b) = boarding {
+                    v.push(text(r.x + 4.0 * s, r.y + 4.0 * s + 5.0 * l, format!("BOARD [{}]: {}v{}+{}T", &b.zone.name()[..3].to_uppercase(), b.bots, b.defenders, b.turrets), GOOD));
                 }
             }
         } else if let Target::Station(id) = t {
@@ -371,6 +378,12 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
         let p = format!("ROUTE: {}", names.join(" > "));
         let tw = sc.text_w(&p, 1.0);
         v.push(text(c.x - tw * 0.5, 10.0 * s, p, Vec4::new(0.8, 0.6, 1.0, 1.0)));
+    }
+
+    if let Some(b) = w.boardings.get(&me.id) {
+        let p = format!("BOARDERS IN {}: {} BOTS vs {} CREW, {} TURRETS", b.zone.name().to_uppercase(), b.bots, b.defenders, b.turrets);
+        let tw = sc.text_w(&p, 1.0);
+        v.push(text(c.x - tw * 0.5, 26.0 * s, p, BAD));
     }
 
     v.extend(action_bar(w, sc));
@@ -702,6 +715,7 @@ fn weapon_icon(k: WeaponKind) -> Icon {
         Family::Laser => Icon::Laser,
         Family::Cannon => Icon::Cannon,
         Family::Missile => Icon::Missile,
+        Family::Boarding => Icon::Boarding,
     }
 }
 

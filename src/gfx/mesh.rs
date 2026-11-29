@@ -2,7 +2,6 @@
 //! flat hulls shade as crisp planes, rounded hulls carry smooth bevel normals.
 
 use super::atlas::MatInfo;
-use super::facet::{facets, owner};
 use super::materials::Mat;
 use super::model::{Layer, LayerKind, Model, Wrap};
 use super::texel::{RES, TILE};
@@ -188,23 +187,81 @@ impl Occluders {
         let far = self.inside(p + n * reach, skip) as u8 as f32;
         1.0 - 0.38 * near - 0.24 * far
     }
+    /// True when no other solid in the model intersects or sits right against
+    /// this triangle (tested at vertices, edge midpoints, and centroid along `n`).
+    fn clear_of_others(&self, ps: &[Vec3; 3], n: Vec3, skip: usize, margin: f32) -> bool {
+        let tri_lo = ps[0].min(ps[1]).min(ps[2]);
+        let tri_hi = ps[0].max(ps[1]).max(ps[2]);
+        let m = Vec3::splat(margin);
+        let pad = margin * 0.42;
+        let samples = [
+            ps[0],
+            ps[1],
+            ps[2],
+            (ps[0] + ps[1]) * 0.5,
+            (ps[1] + ps[2]) * 0.5,
+            (ps[2] + ps[0]) * 0.5,
+            (ps[0] + ps[1] + ps[2]) / 3.0,
+        ];
+        let offsets = [0.0, margin * 0.45, margin * 1.1];
+        !self.solids.iter().enumerate().any(|(i, (lo, hi, planes))| {
+            i != skip
+                && (tri_hi + m).cmpge(*lo).all()
+                && (tri_lo - m).cmple(*hi).all()
+                && samples.iter().any(|&q| {
+                    offsets.iter().any(|&d| {
+                        let probe = q + n * d;
+                        probe.cmpge(*lo - m).all()
+                            && probe.cmple(*hi + m).all()
+                            && planes.iter().all(|(pn, pd)| pn.dot(probe) <= *pd + pad)
+                    })
+                })
+        })
+    }
+}
+
+/// Whole-hull framing passed into `bake_indexed` for single-manifold ships.
+struct HullFrame {
+    mid: Vec3,
+    lo_z: f32,
+    half: Vec3,
+    len: f32,
+    mode: f32,
+    seed: f32,
+    ship: Option<super::model::ShipHull>,
 }
 
 /// A mesh part's vertices: shared between triangles that project their
 /// texture along the same axis (so the texture never smears across a
 /// projection seam), with the mesh's own normals and occlusion.
-fn bake_indexed(part: &super::model::Part, m: &super::model::Mesh, mi: MatInfo, verts: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
-    let tpu = mi.density * part.uv_scale * (RES / TILE) as f32;
-    let mut seen: HashMap<(u32, u32), u32> = HashMap::new();
-    for t in &m.tris {
+fn bake_indexed(
+    part: &super::model::Part,
+    m: &super::model::Mesh,
+    info: &HashMap<Mat, MatInfo>,
+    hull: &HullFrame,
+    verts: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let mut seen: HashMap<(u32, u32, Mat, bool), u32> = HashMap::new();
+    for (ti, t) in m.tris.iter().enumerate() {
+        let mat = m.tri_mat.get(ti).copied().unwrap_or(part.mat);
+        let mi = info[&mat];
+        let tpu = mi.density * part.uv_scale * (RES / TILE) as f32;
         let ps = t.map(|i| m.verts[i as usize]);
-        // Project along the axis the triangle's *direction from the centre*
-        // favours, not its own normal: on a bumpy rock the normal flips
-        // axis from one triangle to the next and the texture tears.
         let centre = (ps[0] + ps[1] + ps[2]) / 3.0;
-        let axis = project(centre, centre.normalize_or_zero()).0;
+        let fn_dir = (ps[1] - ps[0]).cross(ps[2] - ps[0]).normalize_or_zero();
+        // Rocks project radially from the centre; manifold hulls project by face normal.
+        let axis = if m.rock.is_some() { project(centre, centre.normalize_or_zero()).0 } else { project(centre, fn_dir).0 };
+        let plated = m.rock.is_none()
+            && matches!(
+                mat,
+                Mat::Livery(_) | Mat::Trim(_) | Mat::Brushed | Mat::Titanium | Mat::Chrome | Mat::Gunmetal | Mat::DarkPlate | Mat::Hull | Mat::Plate | Mat::Rust
+            );
+        let hull_skin = matches!(mat, Mat::Livery(_) | Mat::Brushed | Mat::Titanium);
+        let win_ok = m.tri_win.get(ti).copied().unwrap_or(false) && hull_skin;
+        let tri_mode = if win_ok && hull.ship.is_some() { 3.0 } else { hull.mode };
         for &i in t {
-            let key = (i, axis);
+            let key = (i, axis, mat, win_ok);
             let idx = *seen.entry(key).or_insert_with(|| {
                 let p = m.verts[i as usize];
                 let sn = m.normals[i as usize];
@@ -219,12 +276,11 @@ fn bake_indexed(part: &super::model::Part, m: &super::model::Mesh, mi: MatInfo, 
                     1 => [p.x, p.z],
                     _ => [p.x, -p.y],
                 };
-                let tint = part.field.as_ref().map_or(Vec4::new(1.0, 1.0, 1.0, 0.0), |f| f(p));
                 let ao = m.ao.get(i as usize).copied().unwrap_or(1.0);
-                if let Some(r) = m.rock {
+                let v = if let Some(r) = m.rock {
                     // Procedural rock: model position for the noise; the
                     // shader finds the model's axes itself (see MESH_VS).
-                    verts.push(Vertex {
+                    Vertex {
                         pos: p.to_array(),
                         normal: sn.to_array(),
                         uv: uv.map(|c| c * tpu),
@@ -238,24 +294,39 @@ fn bake_indexed(part: &super::model::Part, m: &super::model::Mesh, mi: MatInfo, 
                         edge: [0.0; 4],
                         cells: [0.0; 4],
                         tan: [1.0, 0.0, 0.0, 1.0],
-                    });
-                    return verts.len() as u32 - 1;
-                }
-                verts.push(Vertex {
-                    pos: p.to_array(),
-                    normal: sn.to_array(),
-                    uv: uv.map(|c| c * tpu),
-                    tint: tint.to_array(),
-                    tint2: [0.0; 4],
-                    misc: [mi.tile.0 as f32, mi.tile.1 as f32, mi.emissive, part.bone as f32],
-                    frame: [axis as f32, tpu, 0.0, 0.0],
-                    layer: [0.0; 4],
-                    mask: [0.0, 0.0, 0.0, ao],
-                    band: [0.0; 4],
-                    edge: [0.0; 4],
-                    cells: [0.0; 4],
-                    tan: tan.to_array(),
-                });
+                    }
+                } else {
+                    let (tint, tint2) = match (mat, part.paint) {
+                        (Mat::Livery(_), Some((a, b))) => (a.extend(0.0).to_array(), b.extend(1.0).to_array()),
+                        (Mat::Trim(_), Some((a, b))) => (b.extend(0.0).to_array(), a.extend(1.0).to_array()),
+                        _ => (part.field.as_ref().map_or(Vec4::new(1.0, 1.0, 1.0, 0.0), |f| f(p)).to_array(), [0.0; 4]),
+                    };
+                    let layer = match (win_ok, hull.ship) {
+                        (true, Some(sh)) if sh.crewed => [sh.win_style as u8 as f32, sh.win_tint as u8 as f32, 1.35, 0.0],
+                        _ => [0.0; 4],
+                    };
+                    let (edge, cells) = if plated && hull.ship.is_some() {
+                        ([p.x - hull.mid.x, p.y - hull.mid.y, p.z - hull.lo_z, hull.len], [tri_mode, hull.half.x, hull.half.y, hull.seed])
+                    } else {
+                        ([0.0; 4], [0.0; 4])
+                    };
+                    Vertex {
+                        pos: p.to_array(),
+                        normal: sn.to_array(),
+                        uv: uv.map(|c| c * tpu),
+                        tint,
+                        tint2,
+                        misc: [mi.tile.0 as f32, mi.tile.1 as f32, mi.emissive, part.bone as f32],
+                        frame: [axis as f32, tpu, 0.0, 0.0],
+                        layer,
+                        mask: [0.0, 0.0, 0.0, ao],
+                        band: [0.0; 4],
+                        edge,
+                        cells,
+                        tan: tan.to_array(),
+                    }
+                };
+                verts.push(v);
                 verts.len() as u32 - 1
             });
             indices.push(idx);
@@ -266,13 +337,36 @@ fn bake_indexed(part: &super::model::Part, m: &super::model::Mesh, mi: MatInfo, 
 pub fn bake_mesh(model: &Model, info: &HashMap<Mat, MatInfo>) -> MeshData {
     let mut verts = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
-    // Only hulls built from many parts need contact shading.
-    let occ = (model.parts.len() > 8).then(|| Occluders::new(model));
+    // Whole-model bounds for holistic, seamless 3D texturing across the entire hull.
+    let (hull_lo, hull_hi) = model
+        .parts
+        .iter()
+        .flat_map(|p| p.shape.points.iter().copied())
+        .fold((Vec3::MAX, Vec3::MIN), |(a, b), q| (a.min(q), b.max(q)));
+    let hull_mid = (hull_lo + hull_hi) * 0.5;
+    let hull_half = ((hull_hi - hull_lo) * 0.5).max(Vec3::splat(0.5));
+    let hull_len = (hull_hi.z - hull_lo.z).max(1.0);
+    let (hull_mode, hull_seed) = match model.ship_hull {
+        Some(sh) => (2.0, ((sh.seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40) as f32) / 16_777_216.0),
+        None => (1.0, ((model.radius() * 13.7 + hull_len * 7.3).sin() * 43758.547).fract().abs()),
+    };
+    let hull_frame = HullFrame {
+        mid: hull_mid,
+        lo_z: hull_lo.z,
+        half: hull_half,
+        len: hull_len,
+        mode: hull_mode,
+        seed: hull_seed,
+        ship: model.ship_hull,
+    };
+    // Build solid occluders only for multi-part models.
+    let occ = (model.parts.len() > 1 && (model.ship_hull.is_some() || model.parts.len() > 8)).then(|| Occluders::new(model));
     let reach = model.radius() * 0.025;
+    let win_margin = (model.radius() * 0.055).max(0.18);
     let mut solid = 0usize;
     for part in &model.parts {
         if let Some(m) = &part.mesh {
-            bake_indexed(part, m, info[&part.mat], &mut verts, &mut indices);
+            bake_indexed(part, m, info, &hull_frame, &mut verts, &mut indices);
             solid += 1;
             continue;
         }
@@ -302,10 +396,12 @@ pub fn bake_mesh(model: &Model, info: &HashMap<Mat, MatInfo>) -> MeshData {
             (b(c.x) * 65536.0 + b(c.y) * 256.0 + b(c.z), k)
         });
         let frame = part.layer.map(|l| LayerFrame::new(l, &part.shape.points, c, info[&l.mat]));
-        // Flat faces with fitted frames; spheres keep the world projection.
-        let faces = if part.smooth { vec![] } else { facets(&part.shape.points, Vec2::new(40.0, 64.0) / tpu) };
-        let bevel = part.round.max(0.0);
-        let plated = matches!(part.mat, Mat::Livery(_) | Mat::Trim(_) | Mat::Brushed | Mat::Titanium | Mat::Chrome);
+        let plated = !part.smooth
+            && matches!(
+                part.mat,
+                Mat::Livery(_) | Mat::Trim(_) | Mat::Brushed | Mat::Titanium | Mat::Chrome | Mat::Gunmetal | Mat::DarkPlate | Mat::Hull | Mat::Plate | Mat::Rust
+            );
+        let hull_skin = !part.smooth && matches!(part.mat, Mat::Livery(_) | Mat::Brushed | Mat::Titanium);
         for ((ps, ns), &n) in surf.tris.iter().zip(&surf.normals).zip(&surf.face) {
             let centre = (ps[0] + ps[1] + ps[2]) / 3.0;
             // Smooth parts (planets) blend their colour field across faces.
@@ -316,45 +412,56 @@ pub fn bake_mesh(model: &Model, info: &HashMap<Mat, MatInfo>) -> MeshData {
                 None => (tints, [0.0; 4]),
             };
             let axis = project(centre, n).0;
-            let face = owner(&faces, n, centre, bevel * 1.6 + 1e-3);
-            let tan = match face {
-                Some(f) => f.c.extend(1.0),
-                None => {
-                    let (ta, ba) = match axis {
-                        0 => (Vec3::Z, -Vec3::Y),
-                        1 => (Vec3::X, Vec3::Z),
-                        _ => (Vec3::X, -Vec3::Y),
-                    };
-                    ta.extend(if ta.cross(n).dot(ba) < 0.0 { -1.0 } else { 1.0 })
-                }
+            let (ta, ba) = match axis {
+                0 => (Vec3::Z, -Vec3::Y),
+                1 => (Vec3::X, Vec3::Z),
+                _ => (Vec3::X, -Vec3::Y),
             };
-            let lay = frame.as_ref().filter(|f| f.accepts(n, centre));
+            let tan = ta.extend(if ta.cross(n).dot(ba) < 0.0 { -1.0 } else { 1.0 });
+            // Geometric clearance check: windows never land where another part meets or covers this face.
+            let needs_clear = model.ship_hull.is_some_and(|sh| sh.crewed && hull_skin)
+                || frame.as_ref().is_some_and(|f| f.layer.kind == LayerKind::Windows);
+            let clear = !needs_clear || occ.as_ref().is_none_or(|o| o.clear_of_others(ps, n, skip, win_margin));
+            let lay = frame.as_ref().filter(|f| f.accepts(n, centre) && (f.layer.kind != LayerKind::Windows || clear));
             let along = lay.map_or([0.0; 3], |f| f.along(ps, n));
+            let holistic_win = lay.is_none() && hull_skin && clear;
+            let tri_mode = if holistic_win && model.ship_hull.is_some() { 3.0 } else { hull_mode };
             verts.extend(ps.iter().zip(ns).zip(along).zip(tints).map(|(((&p, &sn), s), tint)| {
                 let (layer, mask, band) = match lay {
                     Some(f) => {
                         let l = &f.layer;
                         let glow = if l.kind == LayerKind::Overlay { f.info.emissive.max(l.glow) } else { l.glow };
+                        let xy = if l.kind == LayerKind::Windows {
+                            [l.win_style as u8 as f32, l.win_tint as u8 as f32]
+                        } else {
+                            [f.info.tile.0 as f32, f.info.tile.1 as f32]
+                        };
                         (
-                            [f.info.tile.0 as f32, f.info.tile.1 as f32, glow, layer_kind(l.kind)],
+                            [xy[0], xy[1], glow, layer_kind(l.kind)],
                             [s, p.dot(l.axis), l.seed, 1.0],
                             [f.band.x, f.band.y, l.rows as f32, l.pitch],
                         )
                     }
-                    None => ([0.0; 4], [0.0, 0.0, 0.0, 1.0], [0.0; 4]),
+                    None => match (holistic_win, model.ship_hull) {
+                        (true, Some(sh)) if sh.crewed => (
+                            [sh.win_style as u8 as f32, sh.win_tint as u8 as f32, 1.35, 0.0],
+                            [0.0, 0.0, 0.0, 1.0],
+                            [0.0; 4],
+                        ),
+                        _ => ([0.0; 4], [0.0, 0.0, 0.0, 1.0], [0.0; 4]),
+                    },
                 };
                 let mut mask = mask;
                 if let Some(o) = &occ {
                     mask[3] = o.ao(p, sn.normalize_or_zero(), skip, reach);
                 }
-                let (uv, edge, cells) = match face {
-                    Some(f) => {
-                        // DECISION plates-on-hull-only [inferred]: Fitted plating only goes on hull and livery materials; machinery and other materials keep their own tile.
-                        // Plates only on hull materials; machinery keeps its own tile.
-                        let cells = if plated { [f.cells[0], f.cells[1], f.seed + (part.accent && f.n.y > 0.3) as u8 as f32, bevel] } else { [0.0; 4] };
-                        ((f.local(p) - f.lo).to_array().map(|c| c * tpu), f.dist(p), cells)
-                    }
-                    None => (project(p, n).1.map(|c| c * tpu), [0.0; 4], [0.0; 4]),
+                // Holistic whole-hull 3D coordinates: identical frame for every part on the ship
+                // so bulkheads, stringers, livery, and weathering flow seamlessly across joints.
+                let uv = project(p, n).1.map(|c| c * tpu);
+                let (edge, cells) = if plated {
+                    ([p.x - hull_mid.x, p.y - hull_mid.y, p.z - hull_lo.z, hull_len], [tri_mode, hull_half.x, hull_half.y, hull_seed])
+                } else {
+                    ([0.0; 4], [0.0; 4])
                 };
                 Vertex {
                     pos: p.to_array(),

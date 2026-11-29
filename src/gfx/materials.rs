@@ -104,35 +104,31 @@ impl Mat {
             Brushed => d(
                 Box::new(|p| {
                     let streak = vnoise(Vec2::new(p.x * 0.08, p.y * 6.0), 4, 61) * 0.6 + vnoise(Vec2::new(p.x * 0.3, p.y * 16.0), 8, 62) * 0.4;
-                    let pl = panels(p, 2, 1, 63);
-                    let tone = 0.9 + 0.12 * pl.id;
-                    Texel::metal(hex(0xb8bcc2) * tone * (0.92 + 0.12 * streak), 0.34 + 0.1 * streak)
-                        .with_height(0.5 + 0.3 * ramp(pl.edge, 0.3, 1.2))
-                        .pick(Texel::metal(hex(0x5a5e64), 0.5).with_ao(0.5).with_height(0.1), pl.edge < 0.3)
+                    let grain = fbm(p, 4, 3, 63);
+                    Texel::metal(hex(0xb8bcc2) * (0.92 + 0.10 * streak + 0.05 * grain), 0.32 + 0.10 * streak)
+                        .with_height(0.46 + 0.08 * streak + 0.04 * grain)
                 }),
                 0.0,
                 6.0,
             ),
             Titanium => d(
                 Box::new(|p| {
-                    // Temper colours run in bands where the hull took heat.
-                    let t = fbm(Vec2::new(p.x * 0.5, p.y), 2, 3, 64) * 0.7 + p.y / 32.0 * 0.3;
-                    let c = if t < 0.38 { hex(0x9ea3a8) } else if t < 0.5 { hex(0xc9b27a) } else if t < 0.6 { hex(0x8a5a9a) } else { hex(0x4a6ab0) };
-                    let pl = panels(p, 1, 2, 65);
-                    Texel::metal(c * (0.9 + 0.12 * pl.id), 0.36).with_height(0.5 + 0.3 * ramp(pl.edge, 0.3, 1.2)).pick(Texel::metal(hex(0x3a3c40), 0.5).with_ao(0.5).with_height(0.1), pl.edge < 0.3)
+                    // Cool satin titanium alloy with subtle temper variation and fine brushed grain.
+                    let streak = vnoise(Vec2::new(p.x * 0.12, p.y * 5.0), 4, 64);
+                    let temper = fbm(Vec2::new(p.x * 0.4, p.y * 0.8), 2, 3, 64);
+                    let base = hex(0x7c8490).lerp(hex(0x9a9386), ramp(temper, 0.45, 0.75) * 0.35);
+                    Texel::metal(base * (0.93 + 0.10 * streak), 0.30 + 0.08 * streak)
+                        .with_height(0.46 + 0.08 * streak)
                 }),
                 0.0,
                 5.0,
             ),
             Gunmetal => d(
                 Box::new(|p| {
-                    let pl = panels(p, 3, 2, 66);
-                    let sub = panels(p, 6, 4, 67);
-                    let tone = 0.85 + 0.2 * pl.id;
-                    Texel::metal(hex(0x3c4046) * tone, 0.18 + 0.12 * sub.id)
-                        .with_height(0.55 + 0.35 * ramp(pl.edge, 0.3, 1.4))
-                        .pick(Texel::metal(hex(0x1c1e22), 0.6).with_ao(0.45).with_height(0.2), sub.edge < 0.15)
-                        .pick(Texel::metal(hex(0x141518), 0.7).with_ao(0.35).with_height(0.0), pl.edge < 0.35)
+                    let grain = fbm(p, 5, 3, 66);
+                    let streak = vnoise(Vec2::new(p.x * 0.14, p.y * 4.5), 4, 67);
+                    Texel::metal(hex(0x3c4046) * (0.90 + 0.14 * grain), 0.22 + 0.10 * streak)
+                        .with_height(0.46 + 0.08 * grain)
                 }),
                 0.0,
                 6.0,
@@ -173,17 +169,19 @@ impl Mat {
             ),
             Glass => d(
                 Box::new(|p| {
-                    let frame = stripes(p.x, 16.0, 1.0) || stripes(p.y, 16.0, 1.0);
-                    let glint = (p.x - p.y).rem_euclid(24.0) < 2.0;
-                    Texel::dielectric(hex(0x0b1a2e), 0.04)
-                        .pick(Texel::dielectric(hex(0x9fd8ff), 0.1).with_emit(0.25), glint)
-                        .pick(Texel::metal(hex(0x30353b), 0.4), frame)
+                    // Deep reflective armoured canopy glass with crisp dark mullions and subtle interior sheen.
+                    let frame = stripes(p.x, 16.0, 1.3) || stripes(p.y, 16.0, 1.3);
+                    let sheen = fbm(p * 0.45, 2, 2, 78);
+                    let tint = hex(0x091620).lerp(hex(0x204d66), sheen * 0.7);
+                    Texel::new(tint, 0.06, 0.35)
+                        .with_emit(0.14 + 0.16 * sheen)
+                        .pick(Texel::metal(hex(0x22262c), 0.36).with_ao(0.7).with_height(0.9), frame)
                 }),
-                0.6,
+                0.7,
                 6.0,
             ),
-            EngineHot => d(Box::new(|p| Texel::glow(hex(0xffb35a).lerp(hex(0xfff2d0), fbm(p, 4, 2, 9)), 1.0)), 3.0, 4.0),
-            EngineCold => d(Box::new(|p| Texel::glow(hex(0x5ad1ff).lerp(hex(0xe0fbff), fbm(p, 4, 2, 10)), 1.0)), 2.5, 4.0),
+            EngineHot => d(Box::new(|p| Texel::glow(hex(0xff7824).lerp(hex(0xffdf9e), fbm(p, 4, 2, 9)), 1.0)), 2.2, 4.0),
+            EngineCold => d(Box::new(|p| Texel::glow(hex(0x28a8ff).lerp(hex(0xc8f4ff), fbm(p, 4, 2, 10)), 1.0)), 2.0, 4.0),
             Windows => d(
                 Box::new(|p| {
                     let lit = hash_cell(p, 4.0, 2.0, 12) > 0.35;
@@ -350,41 +348,25 @@ fn hash_cell(p: Vec2, w: f32, h: f32, seed: u64) -> f32 {
     crate::rng::hash01(seed, (p.x / w).floor() as i64, (p.y / h).floor() as i64, 0)
 }
 
-/// Generic hull plating: large panels, thin seams, the odd greeble strip,
-/// rivets at the corners and a little grime.
+/// Rolled aerospace alloy: subtle brushed grain and tonal mottle (panel lines
+/// are laid out hull-wide in the mesh shader so components never clash).
 fn plating(p: Vec2, base: Vec3, rough: f32, metal: f32, seed: u64) -> Texel {
-    let big = p.y < 16.0;
-    let pl = if big { panels(p, 1, 1, seed) } else { panels(p, 2, 1, seed + 5) };
-    let tone = 0.9 + 0.1 * steps(pl.id, 3.0);
-    let grime = fbm(p, 4, 3, seed + 1);
-    let seam = pl.edge < 1.0 || (p.y as i32 == 16);
-    let corner = (pl.local.x - 2.5).abs() < 0.6 && (pl.local.y - 2.5).abs() < 0.6;
-    let greeble = !big && (p.y - 22.0).abs() < 1.5 && (p.x as i32 % 6) < 3;
-    Texel::new(base * tone * (1.0 - 0.12 * grime), rough + 0.15 * grime, metal)
-        .pick(Texel::new(base * 0.72, rough + 0.1, metal).with_ao(0.85), greeble)
-        .pick(Texel::new(base * 0.5, 0.75, metal * 0.6).with_ao(0.55), seam)
-        .pick(Texel::metal(base * 1.2, 0.25), corner)
+    let grain = vnoise(Vec2::new(p.x * 0.14, p.y * 4.5), 4, seed + 2) * 0.6 + fbm(p, 5, 3, seed + 1) * 0.4;
+    let streak = ramp(vnoise(Vec2::new(p.x * 1.6, p.y * 0.14), 8, seed + 7), 0.64, 0.95);
+    let tone = 0.94 + 0.10 * grain - 0.08 * streak;
+    Texel::new(base * tone, (rough + 0.10 * streak - 0.04 * grain).clamp(0.08, 0.92), metal)
+        .with_height(0.46 + 0.08 * grain)
 }
 
-/// Hull plating for big structures: a grid of large panels, some split into
-/// smaller ones, each a slightly different tone; recessed seams; the odd
-/// hatch and a little streaky grime.
+/// Structural hull alloy: satin-matte metallic grain with subtle directional
+/// weathering, letting the hull-wide shader define the panel layout.
 fn hull_plate(p: Vec2, base: Vec3, seed: u64) -> Texel {
-    let big = panels(p, 2, 2, seed);
-    let (split, big_id) = (big.id > 0.55, big.id);
-    let pl = if split { panels(p, 4, 4, seed + 3) } else { big };
-    let tone = 0.86 + 0.22 * steps(pl.id, 4.0);
-    let streak = vnoise(Vec2::new(p.x * 2.0, p.y * 0.15), 8, seed + 5);
-    let grime = ramp(fbm(p, 3, 3, seed + 1), 0.45, 0.8) * 0.5 + ramp(streak, 0.6, 0.9) * 0.3;
-    let warm = steps(hash_cell(p, 16.0, 16.0, seed + 9), 3.0) * 0.04;
-    let colour = base * tone * (1.0 - 0.25 * grime) + Vec3::new(warm, warm * 0.6, 0.0);
-    let hatch = !split && (pl.local - pl.size * 0.5).abs().max_element() < 2.2 && big_id < 0.2;
-    let bevel = ramp(pl.edge, 0.3, 1.4);
-    Texel::new(colour, 0.5 + 0.25 * grime, 0.4)
-        .with_height(0.55 + 0.35 * bevel)
-        .with_ao(0.8 + 0.2 * bevel)
-        .pick(Texel::new(colour * 0.7, 0.5, 0.7).with_height(0.4).with_ao(0.7), hatch)
-        .pick(Texel::new(base * 0.35, 0.8, 0.5).with_ao(0.4).with_height(0.0), pl.edge < 0.4)
+    let grain = fbm(p, 4, 3, seed + 1);
+    let brush = vnoise(Vec2::new(p.x * 0.12, p.y * 5.0), 4, seed + 3);
+    let streak = ramp(vnoise(Vec2::new(p.x * 1.8, p.y * 0.16), 8, seed + 5), 0.62, 0.94);
+    let tone = (0.92 + 0.12 * grain + 0.05 * brush) * (1.0 - 0.14 * streak);
+    Texel::new(base * tone, (0.44 + 0.18 * streak - 0.06 * brush).clamp(0.12, 0.9), 0.48)
+        .with_height(0.48 + 0.08 * grain + 0.04 * brush)
 }
 
 /// A light fitting: bright lens, faint bands.
@@ -466,22 +448,23 @@ pub fn livery(k: u8) -> Livery {
 pub fn livery_texel(p: Vec2, l: &Livery) -> Texel {
     // Panels, borders and seams are laid out per face in the shader, fitted
     // to the hull (see gfx::facet); the tile only carries what has no
-    // edges of its own: mottle, grime streaking along the part, and wear.
+    // edges of its own: subtle tonal mottle, light lengthwise weathering, and edge wear.
     let mask = |shade: f32, trim: f32, bare: f32| Vec3::new(shade.clamp(0.0, 1.0), trim, bare);
     let grime = fbm(p, 3, 4, l.seed + 1);
-    let streak = ramp(vnoise(Vec2::new(p.x * 2.0, p.y * 0.12), 8, l.seed + 21), 0.55, 0.95);
-    let dirt = l.grime * (0.6 * ramp(grime, 0.35, 0.8) + 0.5 * streak);
+    let streak = ramp(vnoise(Vec2::new(p.x * 2.0, p.y * 0.14), 8, l.seed + 21), 0.62, 0.96);
+    let dirt = l.grime * (0.45 * ramp(grime, 0.45, 0.85) + 0.35 * streak);
     let mottle = fbm(p, 6, 3, l.seed + 5);
-    let shade = (0.97 + 0.05 * mottle) * (1.0 - 0.35 * dirt);
-    let sheen = lerp(0.34, 0.46, mottle) + 0.2 * dirt + (1.0 - l.gloss) * 0.1;
-    let paint = Texel::new(mask(shade, 0.0, 0.0), sheen, 0.12).with_height(0.5 + 0.06 * mottle);
+    let shade = (0.97 + 0.04 * mottle) * (1.0 - 0.18 * dirt);
+    let sheen = lerp(0.26, 0.40, mottle) + 0.14 * dirt + (1.0 - l.gloss) * 0.10;
+    let metal = lerp(0.22, 0.38, 1.0 - l.gloss) * (1.0 - 0.35 * dirt);
+    let paint = Texel::new(mask(shade, 0.0, 0.0), sheen, metal).with_height(0.5 + 0.05 * mottle);
 
-    let chipped = l.chip > 0.0 && fbm(p, 8, 3, l.seed + 3) > 1.0 - (0.08 + l.chip) * 0.3;
+    let chipped = l.chip > 0.0 && fbm(p, 8, 3, l.seed + 3) > 1.0 - (0.04 + l.chip) * 0.22;
     let scratch = {
         let v = p.x * 0.8 + p.y * 0.25 + fbm(p, 4, 2, l.seed + 7) * 6.0;
-        (v.rem_euclid(7.3) - 0.15).abs() < 0.06 && vnoise(p, 4, l.seed + 8) > 0.88 - l.chip * 0.2
+        (v.rem_euclid(7.3) - 0.15).abs() < 0.05 && vnoise(p, 4, l.seed + 8) > 0.91 - l.chip * 0.14
     };
-    let worn = Texel::metal(mask(1.0, 0.0, 1.0), 0.28).with_height(0.47);
+    let worn = Texel::metal(mask(0.96, 0.0, 1.0), 0.32).with_height(0.48);
     paint.pick(worn, chipped || scratch)
 }
 

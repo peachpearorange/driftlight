@@ -5,7 +5,7 @@
 //! and a handful of **motifs**; role and tier set the size and the baseline;
 //! form and motifs then bend the numbers (an armoured hull is tough and slow,
 //! a trussed one roomy and fragile, a winged one turns). The same motifs drive
-//! the model in `content::shipgen`, so what a ship looks like is what it does.
+//! the model in `content::hullgen`, so what a ship looks like is what it does.
 //!
 //! Fitting follows EVE: a hull has **powergrid** (MW), **CPU** (tf), internal
 //! **volume** (m³) and high / mid / low **slots**. Weapons go in highs, utility
@@ -188,7 +188,7 @@ impl Motif {
 
 /// Shape genes, each in [0,1]. A faction carries one; each of its designs is
 /// a small mutation of it, bent by the role. The model generator
-/// (`content::shipgen`) grows a hull from these numbers alone — there are no
+/// (`content::hullgen`) sculpts a hull from these numbers alone — there are no
 /// ship types in it — and the design's form and motifs are *read off* the
 /// genome, so the spec sheet describes the shape rather than choosing it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -631,13 +631,16 @@ impl Design {
         let light = pick(|t, _| *t == Stock::Light);
         let brawler = pick(|t, _| *t == Stock::Brawler);
         let rack = pick(|t, _| *t == Stock::Rack);
+        let breacher = pick(|t, _| *t == Stock::Breacher);
         let h = &self.hull;
         let guns: Vec<WeaponKind> = (0..h.high)
             .map(|i| match (self.key.role, i) {
                 (Role::Gunship, 0) if self.key.tier == 0 => rack,
+                (Role::Gunship, 2) if matches!(ethos, Ethos::Pirate | Ethos::Military) => breacher,
                 (Role::Gunship | Role::Capital, 1) => rack,
                 (Role::Capital, 0) => pick(|t, _| *t == Stock::CapitalLead),
                 (Role::Capital, 2) => pick(|t, _| *t == Stock::CapitalThird),
+                (Role::Capital, 3) => breacher,
                 (Role::Fighter, 0) => favourite,
                 (Role::Fighter, _) => brawler,
                 (Role::Courier | Role::Hauler | Role::Miner, _) => light,

@@ -19,6 +19,7 @@ pub const SYSTEMS: &[(&str, System)] = &[
     ("flight", flight::fly),
     ("guns", combat::fire),
     ("bolts", combat::projectiles),
+    ("boarding", boarding::tick),
     ("mining", combat::mining),
     ("salvage", salvage::salvage),
     ("economy", economy::economy),

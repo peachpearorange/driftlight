@@ -104,11 +104,13 @@ pub fn attack(s: &Ship, enemy: &Ship) -> Controls {
     let lined = facing(&s.body, aim);
     let thrust_z = if dist > 450.0 { -1.0 } else if dist < 150.0 { 0.6 } else { -0.3 };
     let strafe = if dist < 400.0 { (hash01(s.id as u64, (dist / 100.0) as i64, 0, 0) - 0.5) * 2.0 } else { 0.0 };
+    let has_boarder = s.mounts.iter().any(|m| m.kind.stats().boarding());
     Controls {
         thrust: Vec3::new(strafe, 0.0, thrust_z),
         turn: face(&s.body, aim - s.body.pos),
         fire: lined > 0.985 && dist < 1_150.0 && s.flux_frac() < 0.85,
-        fire2: lined > 0.9 && dist < 2_200.0 && enemy.hull < enemy.stats().hull * 0.8 + (s.id % 3) as f32,
+        fire2: (lined > 0.9 && dist < 2_200.0 && enemy.hull < enemy.stats().hull * 0.8 + (s.id % 3) as f32)
+            || (has_boarder && lined > 0.85 && dist < 2_200.0 && !enemy.is_derelict()),
         boost: dist > 1_200.0,
         shield: dist < 1_800.0 && s.flux_frac() < 0.92,
         vent: s.flux_frac() > 0.7 && (dist > 1_400.0 || enemy.overload > 0.0),
@@ -123,7 +125,7 @@ pub fn flee(s: &Ship, from: Vec3) -> Controls {
 }
 
 fn nearest_hostile<'a>(w: &'a World, s: &Ship, range: f32) -> Option<&'a Ship> {
-    min_by_f32(w.ships.values().filter(|o| o.system == s.system && o.id != s.id && o.body.pos.distance(s.body.pos) < range && hostile(w, s, o)), |o| o.body.pos.distance(s.body.pos))
+    min_by_f32(w.ships.values().filter(|o| o.system == s.system && o.id != s.id && !o.is_derelict() && o.body.pos.distance(s.body.pos) < range && hostile(w, s, o)), |o| o.body.pos.distance(s.body.pos))
 }
 
 fn attacker<'a>(w: &'a World, s: &Ship) -> Option<&'a Ship> {
@@ -415,6 +417,7 @@ pub fn decide(w: &World, s: &Ship) -> Decision {
         Brain::Guard { post, .. } => guard(w, s, *post),
         Brain::Assault { goal } => assault(w, s, *goal),
         Brain::Raider { facility } => raider(w, s, *facility),
+        Brain::Derelict => idle(s, Brain::Derelict),
     }
 }
 

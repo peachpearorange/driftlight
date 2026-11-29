@@ -76,7 +76,7 @@ fn habitat(s: &Site, r: f32, y: f32) -> Vec<Part> {
     }));
     v.extend(around(4, 0.0, 0.0, 0.3).map(|(a, _)| {
         let d = vec3(a.cos(), 0.0, a.sin());
-        part(beam(d * 18.0 + Vec3::Y * y, d * (r - 13.0) + Vec3::Y * y, 2.0), s.second)
+        part(beam(Vec3::Y * y, d * (r - 12.0) + Vec3::Y * y, 2.4), s.second)
     }));
     v.into_iter().map(|p| p.on(1)).collect()
 }
@@ -87,8 +87,8 @@ fn habitat(s: &Site, r: f32, y: f32) -> Vec<Part> {
 fn den(s: &Site, g: &mut Gen) -> Model {
     let junk: Vec<Part> = (0..14)
         .map(|i| {
-            let sz = vec3(g.range(10.0, 34.0), g.range(8.0, 22.0), g.range(10.0, 40.0));
-            let p = g.unit_vec3() * g.range(10.0, 48.0);
+            let sz = vec3(g.range(12.0, 34.0), g.range(10.0, 22.0), g.range(12.0, 40.0));
+            let p = g.unit_vec3() * g.range(8.0, 24.0);
             let mat = [s.second, DarkPlate, s.paint, s.second, s.paint, Hull][i % 6];
             let pt = part(Shape::cuboid(sz.x, sz.y, sz.z).rot_y(g.range(0.0, 3.0)).rot_x(g.range(-0.4, 0.4)).at(p), mat);
             if i % 3 == 0 { pt.layer(Layer::windows(Vec3::Y).facing(Facing::Side).band(0.25, 0.75).rows(3).pitch(1.4).seed(i as f32)) } else { pt }
@@ -96,14 +96,15 @@ fn den(s: &Site, g: &mut Gen) -> Model {
         .collect();
     let spikes: Vec<Part> = (0..8).map(|_| {
         let d = g.unit_vec3();
-        part(Shape::cone(4, 3.0, g.range(20.0, 40.0)).rotate(glam::Quat::from_rotation_arc(Vec3::NEG_Z, d)).at(d * 48.0), s.metal).sharp()
+        part(Shape::cone(4, 3.5, g.range(22.0, 42.0)).rotate(glam::Quat::from_rotation_arc(Vec3::NEG_Z, d)).at(d * 24.0), s.metal).sharp()
     }).collect();
     let m = Model::new()
         .bone(0, Vec3::ZERO)
-        .with(part(Shape::sphere(50, 28.0).jitter(g, 6.0), Rock))
+        .with(part(Shape::sphere(50, 28.0).jitter(g, 5.0), Rock))
         .with_all(super::greeble::greeble_all(junk, super::greeble::Greebles::new(1.5, 3.0, 17)))
         .with_all(spikes)
-        .with(part(Shape::cuboid(12.0, 4.0, 4.0).at_xyz(0.0, 0.0, 60.0), Windows));
+        .with(part(Shape::cuboid(10.0, 6.0, 42.0).at_xyz(0.0, 0.0, 22.0), s.second))
+        .with(part(Shape::cuboid(12.0, 5.0, 5.0).at_xyz(0.0, 0.0, 44.0), Windows));
     blinkers(m, 6, 56.0, 0.0, RED)
 }
 
@@ -111,13 +112,13 @@ fn den(s: &Site, g: &mut Gen) -> Model {
 
 // DECISION station-works [deliberate]: Under the superstructure, each station kind adds the works its trade needs: solar arrays for hubs, tanks for refineries, gantries for shipyards, glass domes for farms, glowing furnaces for foundries, lit modules for outposts.
 //   why: you can tell what a station does from its silhouette.
-fn works(s: &Site, g: &mut Gen) -> Vec<Part> {
-    let low = -55.0;
+fn works(s: &Site, g: &mut Gen, scale: f32) -> Vec<Part> {
+    let low = -55.0 * scale;
     match s.kind {
         StationKind::Hub => around(3, 0.0, 0.0, 0.5)
             .flat_map(|(a, _)| {
                 let d = vec3(a.cos(), 0.0, a.sin());
-                [part(beam(d * 50.0 + Vec3::Y * low, d * 150.0 + Vec3::Y * low, 1.6), s.second), part(Shape::cuboid(70.0, 0.8, 24.0).rot_y(-a).at(d * 112.0 + Vec3::Y * low), Solar)]
+                [part(beam(Vec3::Y * low, d * 150.0 + Vec3::Y * low, 2.0), s.second), part(Shape::cuboid(70.0, 0.8, 24.0).rot_y(-a).at(d * 112.0 + Vec3::Y * low), Solar)]
             })
             .collect(),
         StationKind::Refinery => around(4, 105.0, low, 0.4)
@@ -125,7 +126,7 @@ fn works(s: &Site, g: &mut Gen) -> Vec<Part> {
                 let d = vec3(a.cos(), 0.0, a.sin());
                 [
                     part(Shape::sphere(40, 17.0).at(p), s.second).smooth().layer(Layer::paint(Vec3::Y).band(0.46, 0.54)),
-                    part(beam(d * 40.0 + Vec3::Y * low, p - d * 16.0, 2.0), s.metal),
+                    part(beam(Vec3::Y * low, p - d * 14.0, 2.2), s.metal),
                     part(Shape::cylinder(8, 3.0, 26.0).rot_x(FRAC_PI_2).at(p + Vec3::Y * 26.0), Rust),
                     part(Shape::cylinder(8, 3.4, 1.5).rot_x(FRAC_PI_2).at(p + Vec3::Y * 39.0), EngineHot),
                 ]
@@ -133,14 +134,31 @@ fn works(s: &Site, g: &mut Gen) -> Vec<Part> {
             .collect(),
         StationKind::Shipyard => {
             let z0 = -100.0;
+            let z_end = z0 - 4.0 * 18.0;
+            let y_top = low + 55.0;
+            let y_bot = low - 12.0;
             (0..5)
                 .flat_map(|i| {
                     let z = z0 - i as f32 * 18.0;
                     let pillar = |x: f32| part(Shape::cuboid(4.0, 70.0, 4.0).at_xyz(x, low + 20.0, z), Hull).layer(Layer::overlay(Hazard, Vec3::Y).band(0.0, 0.12).facing(Facing::Any));
-                    [pillar(-36.0), pillar(36.0), part(Shape::cuboid(76.0, 3.0, 3.0).at_xyz(0.0, low + 55.0, z), s.second).layer(Layer::strip(s.lamp, Vec3::Y).facing(Facing::Side).band(0.4, 0.6).pitch(4.0))]
+                    [
+                        pillar(-36.0),
+                        pillar(36.0),
+                        part(Shape::cuboid(76.0, 3.0, 3.0).at_xyz(0.0, y_top, z), s.second).layer(Layer::strip(s.lamp, Vec3::Y).facing(Facing::Side).band(0.4, 0.6).pitch(4.0)),
+                        part(Shape::cuboid(76.0, 2.5, 2.5).at_xyz(0.0, y_bot, z), s.second),
+                    ]
                 })
                 .chain([
-                    part(beam(vec3(0.0, low + 40.0, -40.0), vec3(0.0, low + 40.0, z0), 3.0), s.second),
+                    // Main dorsal spine anchoring the entire gantry solidly to the station core.
+                    part(beam(vec3(0.0, y_top, 0.0), vec3(0.0, y_top, z_end), 3.4), s.second),
+                    // Longitudinal top and bottom rails tying all five gantry arches together.
+                    part(beam(vec3(-36.0, y_top, z0), vec3(-36.0, y_top, z_end), 2.0), s.second),
+                    part(beam(vec3(36.0, y_top, z0), vec3(36.0, y_top, z_end), 2.0), s.second),
+                    part(beam(vec3(-36.0, y_bot, z0), vec3(-36.0, y_bot, z_end), 1.8), s.second),
+                    part(beam(vec3(36.0, y_bot, z0), vec3(36.0, y_bot, z_end), 1.8), s.second),
+                    // Cradle struts holding the hull under construction.
+                    part(beam(vec3(0.0, y_bot, z0 - 18.0), vec3(0.0, low + 18.0, z0 - 18.0), 2.2), s.metal),
+                    part(beam(vec3(0.0, y_bot, z0 - 54.0), vec3(0.0, low + 18.0, z0 - 54.0), 2.2), s.metal),
                     part(Shape::chamfered(22.0, 14.0, 60.0, 3.0).taper(0.5).at_xyz(0.0, low + 18.0, z0 - 36.0), Plate),
                 ])
                 .collect()
@@ -148,7 +166,7 @@ fn works(s: &Site, g: &mut Gen) -> Vec<Part> {
         StationKind::Farm => around(6, 120.0, low + 10.0, 0.0)
             .flat_map(|(a, p)| {
                 let d = vec3(a.cos(), 0.0, a.sin());
-                [part(Shape::sphere(40, 18.0).scale(vec3(1.0, 0.6, 1.0)).at(p), Glass).smooth(), part(Shape::cylinder(16, 19.0, 4.0).rot_x(FRAC_PI_2).at(p - Vec3::Y * 2.0), s.second), part(beam(d * 50.0 + Vec3::Y * (low + 8.0), p - d * 18.0, 1.6), s.second)]
+                [part(Shape::sphere(40, 18.0).scale(vec3(1.0, 0.6, 1.0)).at(p), Glass).smooth(), part(Shape::cylinder(16, 19.0, 4.0).rot_x(FRAC_PI_2).at(p - Vec3::Y * 2.0), s.second), part(beam(Vec3::Y * (low + 8.0), p - d * 16.0, 2.0), s.second)]
             })
             .collect(),
         StationKind::Foundry => around(3, 100.0, low, 0.9)
@@ -157,23 +175,31 @@ fn works(s: &Site, g: &mut Gen) -> Vec<Part> {
                 [
                     part(Shape::chamfered(32.0, 30.0, 32.0, 4.0).rot_y(-a).at(p), s.second),
                     part(Shape::cuboid(14.0, 4.0, 33.0).rot_y(-a).at(p + Vec3::Y * 10.0), EngineHot),
-                    part(beam(d * 45.0 + Vec3::Y * low, p - d * 16.0, 3.0), s.second),
+                    part(beam(Vec3::Y * low, p - d * 14.0, 3.0), s.second),
                 ]
             })
             .collect(),
         StationKind::Outpost => {
             let n = 3;
-            around(n, 46.0, -20.0, g.range(0.0, 1.0)).map(|(a, p)| part(Shape::chamfered(16.0, 14.0, 16.0, 2.0).rot_y(-a).at(p), s.paint).layer(Layer::windows(Vec3::Y).facing(Facing::Side).band(0.2, 0.8).rows(3).pitch(1.3).seed(a))).collect()
+            around(n, 46.0, low, g.range(0.0, 1.0))
+                .flat_map(|(a, p)| {
+                    [
+                        part(beam(Vec3::Y * low, p, 2.0), s.second),
+                        part(Shape::chamfered(16.0, 14.0, 16.0, 2.0).rot_y(-a).at(p), s.paint).layer(Layer::windows(Vec3::Y).facing(Facing::Side).band(0.2, 0.8).rows(3).pitch(1.3).seed(a)),
+                    ]
+                })
+                .collect()
         }
         StationKind::Den => vec![],
     }
 }
 
 // DECISION docking-arm [inferred]: Every station except a den has a docking arm with a lit approach strip and a hazard-striped collar.
-/// Docking arm along +Z with a lit approach.
+/// Docking arm along +Z with a lit approach, anchored solidly into the station core.
 fn dock(s: &Site, scale: f32) -> Model {
+    let tip = 80.0 * scale + 45.0;
     Model::new()
-        .with(part(Shape::cuboid(8.0, 8.0, 70.0).at_xyz(0.0, -6.0, 80.0 * scale + 10.0), Hull).layer(Layer::strip(s.lamp, Vec3::Y).facing(Facing::Side).band(0.15, 0.3).pitch(3.0)))
+        .with(part(Shape::cuboid(8.0, 8.0, tip).at_xyz(0.0, -6.0, tip * 0.5), Hull).layer(Layer::strip(s.lamp, Vec3::Y).facing(Facing::Side).band(0.15, 0.3).pitch(3.0)))
         .with(part(Shape::cuboid(16.0, 14.0, 10.0).at_xyz(0.0, -6.0, 80.0 * scale + 48.0), s.second).layer(Layer::overlay(Hazard, Vec3::Z).band(0.55, 1.0).facing(Facing::Any)))
         .glow(glow(Steady, vec3(0.0, -6.0, 80.0 * scale + 55.0), CYAN, 8.0))
 }
@@ -195,10 +221,13 @@ pub fn station(kind: StationKind, f: FactionId) -> Model {
         let r = m.radius();
         let ring = fac.language.genome.get(crate::sim::design::RING) > 0.35 || fac.language.genome.get(crate::sim::design::SYM) < 0.5;
         let hab = if ring { habitat(&s, (r * 0.75).clamp(60.0, 120.0) * k.sqrt(), 0.0) } else { vec![] };
-        Model { parts: m.parts.into_iter().chain(hab).collect(), ..Model::new().bone(0, Vec3::ZERO) }.pipe_glows(m.glows)
+        // Central vertical spine tying the superstructure, habitat ring, docking arm and lower works into one contiguous structure.
+        let spine_h = 84.0 * k;
+        let spine = part(Shape::cylinder(12, 8.0 * k, spine_h).rot_x(FRAC_PI_2).at_xyz(0.0, -24.0 * k, 0.0), s.second);
+        Model { parts: m.parts.into_iter().chain(std::iter::once(spine)).chain(hab).collect(), ..Model::new().bone(0, Vec3::ZERO) }.pipe_glows(m.glows)
     };
     let d = if kind == StationKind::Den { Model::new() } else { dock(&s, k) };
-    let m = Model { parts: core.parts.into_iter().chain(works(&s, &mut g)).chain(d.parts).collect(), glows: core.glows.into_iter().chain(d.glows).collect(), ..core };
+    let m = Model { parts: core.parts.into_iter().chain(works(&s, &mut g, k)).chain(d.parts).collect(), glows: core.glows.into_iter().chain(d.glows).collect(), ..core };
     blinkers(m, 6, 100.0 * k, -50.0 * k, AMBER).liveried(fac.paint, fac.trim)
 }
 
@@ -208,5 +237,55 @@ trait PipeGlows {
 impl PipeGlows for Model {
     fn pipe_glows(self, g: Vec<crate::gfx::model::Glow>) -> Model {
         g.into_iter().fold(self, Model::glow)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stations_are_contiguous() {
+        let kinds = [
+            StationKind::Hub,
+            StationKind::Refinery,
+            StationKind::Shipyard,
+            StationKind::Farm,
+            StationKind::Foundry,
+            StationKind::Outpost,
+            StationKind::Den,
+        ];
+        let factions = [FactionId(0), FactionId(1), FactionId(7), FactionId(13), FactionId(42), FactionId(99)];
+        for &f in &factions {
+            for &k in &kinds {
+                let m = station(k, f);
+                let boxes: Vec<(Vec3, Vec3)> = m
+                    .parts
+                    .iter()
+                    .map(|p| {
+                        p.shape.points.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &q| (lo.min(q), hi.max(q)))
+                    })
+                    .collect();
+                let n = boxes.len();
+                assert!(n > 0, "{k:?} for {f:?} has no parts");
+                let mut seen = vec![false; n];
+                let mut stack = vec![0usize];
+                seen[0] = true;
+                while let Some(i) = stack.pop() {
+                    let (a0, a1) = boxes[i];
+                    for j in 0..n {
+                        if !seen[j] {
+                            let (b0, b1) = boxes[j];
+                            if a0.x <= b1.x + 0.5 && a1.x + 0.5 >= b0.x && a0.y <= b1.y + 0.5 && a1.y + 0.5 >= b0.y && a0.z <= b1.z + 0.5 && a1.z + 0.5 >= b0.z {
+                                seen[j] = true;
+                                stack.push(j);
+                            }
+                        }
+                    }
+                }
+                let isolated = seen.iter().filter(|&&s| !s).count();
+                assert_eq!(isolated, 0, "{k:?} for {f:?} has {isolated}/{n} disconnected parts");
+            }
+        }
     }
 }

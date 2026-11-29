@@ -189,10 +189,14 @@ pub fn facets(points: &[Vec3], module: Vec2) -> Vec<Facet> {
             // Quantised, so mirror twins (whose hulls may triangulate a hair
             // differently) never round to different plate counts.
             let size = ((phi - plo) / module * 64.0).round() / 64.0 * module + module * 0.01;
-            // Seams run between a pair of opposite edges; where the pair
-            // converges hard (a point, a fan), there are none across it.
-            let parallel = |i: usize| edges[i].0.dot(-edges[i + 2].0) > 0.96;
-            let cells = [if parallel(0) { (size.x / module.x).round().max(1.0) } else { 1.0 }, if parallel(1) { (size.y / module.y).round().max(1.0) } else { 1.0 }];
+            // Seams run between a pair of opposite edges; tapered trapezoids
+            // (swept wings, hull sides, noses) keep their fitted grid as long
+            // as the opposite edges don't collapse into a sharp triangle.
+            let parallel = |i: usize| edges[i].0.dot(-edges[i + 2].0) > 0.55;
+            let cells = [
+                if parallel(0) && size.x > module.x * 0.45 { (size.x / module.x).round().max(1.0) } else { 1.0 },
+                if parallel(1) && size.y > module.y * 0.45 { (size.y / module.y).round().max(1.0) } else { 1.0 },
+            ];
             let seed = hash(Vec3::new(centre.x.abs(), centre.y, centre.z) + n.abs() * 0.37);
             Facet { n, d: ds / w, c, a, lo: plo, edges, cells, seed }
         })

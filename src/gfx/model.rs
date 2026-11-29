@@ -61,6 +61,10 @@ pub struct Mesh {
     pub ao: Vec<f32>,
     /// Shade as procedural rock instead of the material's texture.
     pub rock: Option<RockLook>,
+    /// Optional per-triangle material override (for single-manifold multi-material hulls).
+    pub tri_mat: Vec<Mat>,
+    /// Optional per-triangle flag: true when holistic hull windows are allowed on this face.
+    pub tri_win: Vec<bool>,
 }
 
 // DECISION procedural-rock [deliberate]: Asteroids aren't textured at all: the shader works their surface out from 3D noise at each point of the model (grain, pits, bumps and ore veins), with as many octaves as the pixel can show, so there are no seams, no stretched texels and more detail the closer you get.
@@ -158,6 +162,32 @@ pub enum Wrap {
     Around(Vec3),
 }
 
+/// Visual style for procedural window layers (`LayerKind::Windows`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowStyle {
+    /// Classic spaced cabin / deck portholes.
+    Porthole = 0,
+    /// Wide horizontal armoured slit viewports with heavy mullions (Rifter / gunship).
+    Slit = 1,
+    /// Continuous multi-pane command bridge strip.
+    Panoramic = 2,
+    /// Tall narrow observation windows (liners / organic hulls).
+    Tall = 3,
+}
+
+/// Interior illumination palette for procedural windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowTint {
+    /// Warm amber and cool white mix (stations, capitals).
+    Mixed = 0,
+    /// Warm industrial amber/orange (pirate, industrial, Rifter-style).
+    Amber = 1,
+    /// Crisp warm-white / gold (mercantile, civic).
+    WarmWhite = 2,
+    /// Hi-tech cyan / ice-blue (military, collective).
+    Cyan = 3,
+}
+
 /// A placement rule plus a material: "rows of windows on the outer wall,
 /// in the middle 60% of its height, away from the seams".
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -176,11 +206,26 @@ pub struct Layer {
     /// Emission strength (HDR).
     pub glow: f32,
     pub seed: f32,
+    pub win_style: WindowStyle,
+    pub win_tint: WindowTint,
 }
 
 impl Layer {
     fn new(kind: LayerKind, mat: Mat, axis: Vec3) -> Layer {
-        Layer { kind, mat, axis: axis.normalize_or_zero(), band: (0.0, 1.0), rows: 1, pitch: 4.0, facing: Facing::Side, wrap: Wrap::Planar, glow: 3.0, seed: 0.0 }
+        Layer {
+            kind,
+            mat,
+            axis: axis.normalize_or_zero(),
+            band: (0.0, 1.0),
+            rows: 1,
+            pitch: 4.0,
+            facing: Facing::Side,
+            wrap: Wrap::Planar,
+            glow: 3.0,
+            seed: 0.0,
+            win_style: WindowStyle::Porthole,
+            win_tint: WindowTint::Mixed,
+        }
     }
     pub fn windows(axis: Vec3) -> Layer {
         Layer::new(LayerKind::Windows, Mat::Plate, axis)
@@ -215,6 +260,12 @@ impl Layer {
     }
     pub fn seed(self, seed: f32) -> Layer {
         Layer { seed, ..self }
+    }
+    pub fn win_style(self, win_style: WindowStyle) -> Layer {
+        Layer { win_style, ..self }
+    }
+    pub fn win_tint(self, win_tint: WindowTint) -> Layer {
+        Layer { win_tint, ..self }
     }
     pub fn mirror_x(self) -> Layer {
         let m = |v: Vec3| v * Vec3::new(-1.0, 1.0, 1.0);
@@ -303,11 +354,61 @@ pub fn glow(kind: GlowKind, pos: Vec3, color: Vec3, size: f32) -> Glow {
     Glow { pos, color, size, bone: 0, kind }
 }
 
+/// Whole-ship holistic surface design metadata: plating, livery, and
+/// geometry-aware windows co-designed in unified ship space.
+#[derive(Clone, Copy, Debug)]
+pub struct ShipHull {
+    pub seed: u64,
+    pub win_style: WindowStyle,
+    pub win_tint: WindowTint,
+    pub crewed: bool,
+}
+
+/// What a hull socket takes: a high-slot weapon, or a mid-slot module that
+/// works from the surface (mining laser, projector, scanner).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SocketKind {
+    Weapon,
+    Utility,
+}
+
+/// A hardpoint on the hull: where a fitting sits, which way is up off the
+/// hull, which way it faces at rest, and how big a footprint it has.
+#[derive(Clone, Copy, Debug)]
+pub struct Socket {
+    pub kind: SocketKind,
+    pub pos: Vec3,
+    pub up: Vec3,
+    pub fwd: Vec3,
+    /// Footprint radius: a fitting built at unit radius is scaled by this.
+    pub size: f32,
+}
+
+impl Socket {
+    /// Model matrix taking a fitting's own space (+Y up, -Z forward, unit
+    /// footprint) onto this socket.
+    pub fn xform(&self) -> glam::Mat4 {
+        let up = self.up.normalize_or(Vec3::Y);
+        let fwd = (self.fwd - up * self.fwd.dot(up)).normalize_or(up.any_orthonormal_vector());
+        let right = up.cross(-fwd);
+        glam::Mat4::from_cols(
+            (right * self.size).extend(0.0),
+            (up * self.size).extend(0.0),
+            (-fwd * self.size).extend(0.0),
+            self.pos.extend(1.0),
+        )
+    }
+}
+
 #[derive(Clone)]
 pub struct Model {
     pub parts: Vec<Part>,
     pub bones: Vec<Bone>,
     pub glows: Vec<Glow>,
+    /// When set, the model is textured and windowed holistically as one ship hull.
+    pub ship_hull: Option<ShipHull>,
+    /// Hardpoints for fittings drawn as their own models.
+    pub sockets: Vec<Socket>,
 }
 
 impl Default for Model {
@@ -318,7 +419,15 @@ impl Default for Model {
 
 impl Model {
     pub fn new() -> Model {
-        Model { parts: vec![], bones: vec![Bone { parent: None, pivot: Vec3::ZERO }], glows: vec![] }
+        Model { parts: vec![], bones: vec![Bone { parent: None, pivot: Vec3::ZERO }], glows: vec![], ship_hull: None, sockets: vec![] }
+    }
+
+    pub fn holistic_ship(self, hull: ShipHull) -> Model {
+        Model { ship_hull: Some(hull), ..self }
+    }
+
+    pub fn sockets(self, sockets: Vec<Socket>) -> Model {
+        Model { sockets, ..self }
     }
 
     pub fn with(mut self, p: Part) -> Model {
@@ -377,6 +486,9 @@ impl Model {
             .map(|p| match (p.mat, p.paint) {
                 (Mat::Livery(_), None) => Part { paint: Some((paint * p.tone, trim)), ..p },
                 (Mat::Trim(_), None) => Part { paint: Some((trim, paint)), ..p },
+                (_, None) if p.mesh.as_ref().is_some_and(|m| !m.tri_mat.is_empty()) => {
+                    Part { paint: Some((paint * p.tone, trim)), ..p }
+                }
                 _ => p,
             })
             .collect();

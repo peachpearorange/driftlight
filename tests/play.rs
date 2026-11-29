@@ -257,3 +257,90 @@ fn a_destroyed_ship_tumbles_burning_then_blows_apart() {
     assert!(w.fx.iter().any(|f| matches!(f.kind, FxKind::Chunk(_))), "pieces of hull fly");
     assert!(w.fx.iter().any(|f| f.kind == FxKind::Ember), "embers fly");
 }
+
+#[test]
+fn boarding_pods_fly_breach_fight_and_leave_ship_derelict() {
+    let w = update(gen::new_world(15), Msg::Undock);
+    let pid = w.player.ship;
+    let me = w.player_ship().unwrap().clone();
+    let (id, w) = w.fresh_id();
+    let pos = me.body.pos + me.body.forward() * 350.0;
+    let raiders = w.galaxy.pirates_near(me.system);
+    let mark = gen::new_ship(
+        id,
+        "Test Raider",
+        DesignKey { faction: raiders, role: Role::Courier, tier: 0, seed: 1 },
+        me.system,
+        Body::at(pos, Quat::IDENTITY),
+        Brain::Pirate { lurk: pos, until: f64::MAX },
+    );
+    let mark = Ship { shield_up: false, ..mark };
+    let w = World { ships: w.ships.update(id, mark), ..w };
+    let w = w.with_ship(pid, |s| {
+        let cargo = driftlight::sim::economy::add_cargo(s.cargo, Commodity::Munitions, 4);
+        Ship {
+            mounts: mounts([WeaponKind::BoardingPod, WeaponKind::BoardingPod]),
+            cargo,
+            target: Some(id),
+            controls: Controls { fire2: true, ..Default::default() },
+            ..s
+        }
+    });
+    let w = step::step(w, 1.0 / 30.0);
+    assert!(
+        w.projectiles.iter().any(|p| p.owner == pid && p.kind == ProjectileKind::BoardingPod),
+        "boarding pod should launch as a BoardingPod projectile"
+    );
+    let w = w.with_ship(pid, |s| Ship { controls: Controls::default(), ..s });
+    // Let the pods fly in, breach, and resolve the internal fight.
+    let w = tick(w, 2.5);
+    assert!(w.boardings.contains_key(&id), "boarding fight should be active inside the target");
+    assert!(
+        w.view.notes.iter().any(|n| n.text.contains("Test Raider") && n.text.contains("droids")),
+        "breach note should report the assault on the target"
+    );
+    let w = tick(w, 30.0);
+    let mark = &w.ships[&id];
+    assert!(mark.is_derelict(), "two pods of droids should overwhelm a courier and leave it derelict");
+    assert!(mark.subsys.iter().all(|&x| x <= 0.0), "derelict ship should have all subsystems disabled");
+    assert!(!w.pods.is_empty(), "victorious droids should eject the target's hold as salvage");
+    assert!(
+        w.view.notes.iter().any(|n| n.text.contains("BRIDGE TAKEN")),
+        "capture note should announce bridge takeover"
+    );
+}
+
+#[test]
+fn enemy_boarding_player_ship_reports_crew_and_turret_defense() {
+    let w = update(gen::new_world(15), Msg::Undock);
+    let pid = w.player.ship;
+    let me = w.player_ship().unwrap().clone();
+    let (eid, w) = w.fresh_id();
+    let raiders = w.galaxy.pirates_near(me.system);
+    let enemy = gen::new_ship(
+        eid,
+        "Corsair",
+        DesignKey { faction: raiders, role: Role::Fighter, tier: 0, seed: 2 },
+        me.system,
+        Body::at(me.body.pos + Vec3::new(0.0, 0.0, -300.0), Quat::IDENTITY),
+        Brain::Pirate { lurk: me.body.pos, until: f64::MAX },
+    );
+    let w = World { ships: w.ships.update(eid, enemy), ..w }.with_player(|mut p| {
+        p.crew.push(CrewMember { name: "Kael".into(), role: CrewRole::Engineer, skill: 5, wage: 100 });
+        p.crew.push(CrewMember { name: "Vera".into(), role: CrewRole::Gunner, skill: 5, wage: 100 });
+        p
+    });
+    let w = driftlight::sim::boarding::breach(w, pid, eid, me.body.pos);
+    let b = w.boardings.get(&pid).expect("player ship should be under boarding");
+    assert!(b.defenders >= 8 && b.turrets >= 2, "hired crew and engineer should bolster internal defenses");
+    assert!(
+        w.view.notes.iter().any(|n| n.text.contains("HULL BREACH")),
+        "breach alert should warn the player"
+    );
+    let w = tick(w, 20.0);
+    assert!(!w.boardings.contains_key(&pid), "well-crewed ship with turrets should clear a single pod");
+    assert!(
+        w.view.notes.iter().any(|n| n.text.contains("Boarders wiped out")),
+        "player should get a message when internal security clears the decks"
+    );
+}

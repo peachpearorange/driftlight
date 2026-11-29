@@ -33,9 +33,9 @@ pub struct Greebles {
 pub enum Kit {
     /// Industrial hardware: boxes, pipes, vents, tanks, dishes, masts.
     Station,
-    /// Ship-scale detail: armour plates in the hull's paint, sensor
-    /// blisters, vents, conduits, small boxes and the odd antenna.
-    Ship(Mat),
+    /// Ship-scale detail: armour plates in the hull's paint, structural vents/blisters,
+    /// and metallic conduits/antennae from the ship's own palette.
+    Ship(Mat, Mat, Mat),
 }
 
 impl Greebles {
@@ -59,36 +59,39 @@ impl Greebles {
 const MATS: [Mat; 6] = [Mat::DarkPlate, Mat::Plate, Mat::DarkPlate, Mat::Grille, Mat::Hull, Mat::Chrome];
 
 /// A ship-kit greeble, in the same local frame as [`shape`].
-fn ship_shape(g: &mut Gen, s: f32, paint: Mat) -> (Shape, Vec2, Mat) {
+fn ship_shape(g: &mut Gen, s: f32, hull: Mat, second: Mat, metal: Mat) -> (Shape, Vec2, Mat) {
     match g.int(0, 11) {
-        // Armour plates: broad and thin, mostly in the hull's own paint.
-        0..=3 => {
-            let (w, h, l) = (s * g.range(1.5, 4.0), s * g.range(0.1, 0.22), s * g.range(1.5, 5.0));
-            let mat = if g.chance(0.7) { paint } else { Mat::DarkPlate };
-            let plate = Shape::cuboid(w, h, l).at_xyz(0.0, h * 0.5, 0.0).hull_with(Shape::cuboid(w * 0.85, h * 0.4, l * 0.9).at_xyz(0.0, h * 1.2, 0.0));
+        // Low-profile bevelled armour patches in the hull's own paint or structural armour.
+        0..=4 => {
+            let (w, h, l) = (s * g.range(1.4, 3.6), s * g.range(0.08, 0.18), s * g.range(1.6, 4.8));
+            let mat = if g.chance(0.68) { hull } else { second };
+            let plate = Shape::cuboid(w, h, l).at_xyz(0.0, h * 0.5, 0.0).hull_with(Shape::cuboid(w * 0.84, h * 0.45, l * 0.88).at_xyz(0.0, h * 1.15, 0.0));
             (plate, Vec2::new(w, l) * 0.5, mat)
         }
-        4 | 5 => {
-            let (w, h, l) = (s * g.range(0.5, 1.4), s * g.range(0.3, 0.8), s * g.range(0.6, 1.8));
-            (Shape::cuboid(w, h, l).at_xyz(0.0, h * 0.5, 0.0), Vec2::new(w, l) * 0.5, *g.pick(&[Mat::DarkPlate, Mat::Hull, Mat::Plate]))
+        // Compact structural housings.
+        5 | 6 => {
+            let (w, h, l) = (s * g.range(0.55, 1.3), s * g.range(0.18, 0.45), s * g.range(0.8, 2.0));
+            (Shape::chamfered(w, h, l, h * 0.25).at_xyz(0.0, h * 0.5, 0.0), Vec2::new(w, l) * 0.5, second)
         }
-        6 => {
-            let (w, l) = (s * g.range(0.8, 1.6), s * g.range(1.0, 2.5));
-            (Shape::cuboid(w, s * 0.12, l).at_xyz(0.0, s * 0.06, 0.0), Vec2::new(w, l) * 0.5, Mat::Grille)
+        // Flush radiator / cooling grilles.
+        7 => {
+            let (w, l) = (s * g.range(0.8, 1.7), s * g.range(1.2, 2.8));
+            (Shape::cuboid(w, s * 0.1, l).at_xyz(0.0, s * 0.05, 0.0), Vec2::new(w, l) * 0.5, Mat::Grille)
         }
-        // Conduits running along the hull.
-        7 | 8 => {
-            let (r, l) = (s * g.range(0.08, 0.16), s * g.range(3.0, 8.0));
-            (Shape::cylinder(6, r, l).at_xyz(0.0, r, 0.0), Vec2::new(r, l * 0.5), *g.pick(&[Mat::Chrome, Mat::DarkPlate]))
+        // Longitudinal conduits running along the hull.
+        8 | 9 => {
+            let (r, l) = (s * g.range(0.07, 0.13), s * g.range(2.8, 6.8));
+            (Shape::cylinder(6, r, l).at_xyz(0.0, r, 0.0), Vec2::new(r, l * 0.5), if g.chance(0.5) { metal } else { second })
         }
-        // Sensor blisters.
-        9 | 10 => {
-            let r = s * g.range(0.25, 0.5);
-            (Shape::sphere(14, r).scale(glam::vec3(1.0, 0.5, 1.0)).at_xyz(0.0, r * 0.15, 0.0), Vec2::splat(r), *g.pick(&[Mat::DarkPlate, Mat::Chrome, Mat::Glass]))
+        // Low sensor blisters.
+        10 => {
+            let r = s * g.range(0.22, 0.42);
+            (Shape::sphere(12, r).scale(glam::vec3(1.0, 0.42, 1.0)).at_xyz(0.0, r * 0.12, 0.0), Vec2::splat(r), if g.chance(0.6) { second } else { metal })
         }
+        // Short comms blade antenna.
         _ => {
-            let h = s * g.range(0.8, 2.0);
-            (Shape::cylinder(4, s * 0.04, h).rot_x(FRAC_PI_2).at_xyz(0.0, h * 0.5, 0.0), Vec2::splat(s * 0.04), Mat::Chrome)
+            let h = s * g.range(0.6, 1.4);
+            (Shape::cylinder(4, s * 0.035, h).rot_x(FRAC_PI_2).at_xyz(0.0, h * 0.5, 0.0), Vec2::splat(s * 0.035), metal)
         }
     }
 }
@@ -169,7 +172,7 @@ pub fn scatter(host: &Part, spec: Greebles) -> Vec<Part> {
             }
             let (local, half, mat) = match spec.kit {
                 Kit::Station => shape(&mut g, spec.size),
-                Kit::Ship(paint) => ship_shape(&mut g, spec.size, paint),
+                Kit::Ship(hull, second, metal) => ship_shape(&mut g, spec.size, hull, second, metal),
             };
             // DECISION greebles-sit-flat [deliberate]: Greebles line up with the host's band axis, turn only in quarter turns, and are kept only if their whole footprint sits flat on the host face.
             //   why: nothing hangs off an edge, and the detail reads as hardware on a panel grid rather than scatter.

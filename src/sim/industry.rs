@@ -32,7 +32,13 @@ pub fn build(w: World, station: Id, kind: FacilityKind) -> World {
 //   alt: let the player haul facility output to better markets.
 /// Accumulate output continuously; sell to the parent station every minute.
 pub fn run(w: World, dt: f32) -> World {
-    let facilities = map_vals(w.facilities, |_, f| Facility { stock: f.stock + f.kind.spec().1 * dt, ..f });
+    let facilities = map_vals(w.facilities, |_, f| {
+        if f.health > 0.0 {
+            Facility { stock: f.stock + f.kind.spec().1 * dt, ..f }
+        } else {
+            f
+        }
+    });
     let t = w.timers.facility_sale + dt;
     let w = World { facilities, timers: Timers { facility_sale: t, ..w.timers }, ..w };
     if t < 60.0 {

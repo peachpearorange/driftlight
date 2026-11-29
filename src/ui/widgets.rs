@@ -69,6 +69,7 @@ pub enum Icon {
     Laser,
     Cannon,
     Missile,
+    Boarding,
     Mining,
     Ore,
     Ice,
@@ -141,7 +142,7 @@ pub fn module_icon(k: crate::sim::design::ModuleKind) -> Icon {
 
 impl Icon {
     pub const ALL: &'static [Icon] = &[
-        Icon::Credits, Icon::Cargo, Icon::Shield, Icon::Hull, Icon::Flux, Icon::Laser, Icon::Cannon, Icon::Missile, Icon::Mining, Icon::Ore, Icon::Ice,
+        Icon::Credits, Icon::Cargo, Icon::Shield, Icon::Hull, Icon::Flux, Icon::Laser, Icon::Cannon, Icon::Missile, Icon::Boarding, Icon::Mining, Icon::Ore, Icon::Ice,
         Icon::Crystal, Icon::Alloy, Icon::Fuel, Icon::Food, Icon::Electronics, Icon::Munitions, Icon::Biogel, Icon::Station, Icon::Gate, Icon::Ship,
         Icon::Star, Icon::Planet, Icon::Mission, Icon::Crew, Icon::Factory, Icon::Warning, Icon::Skull, Icon::Route, Icon::Rep, Icon::Emblem,
         Icon::ShieldBooster, Icon::FluxCap, Icon::Afterburner, Icon::MiningLaser, Icon::ArmorPlate, Icon::HeatSink, Icon::CargoExpander, Icon::Gyro, Icon::Nanofiber, Icon::PowerRelay, Icon::Scanner, Icon::Analyzer, Icon::Web, Icon::Disruptor, Icon::JumpDrive, Icon::RemoteRep, Icon::HullRep,

@@ -1,6 +1,7 @@
 //! The simulation: pure functions over an immutable `World`.
 
 pub mod ai;
+pub mod boarding;
 pub mod combat;
 pub mod crew;
 pub mod data;
