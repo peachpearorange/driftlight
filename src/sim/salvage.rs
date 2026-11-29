@@ -44,7 +44,7 @@ pub fn wreck(w: World, s: &Ship) -> World {
         let scrap = scrap_from(g, s.stats().radius, if s.legend.is_some() { 3.0 } else { 1.0 });
         let items: Vec<Loot> = match s.legend {
             Some(l) => {
-                let kind = s.mounts.iter().map(|m| m.kind).find(|k| !k.stats().guided).unwrap_or(WeaponKind::Autocannon);
+                let kind = s.mounts.iter().map(|m| m.kind).find(|k| k.stats().legend).unwrap_or(WeaponKind::legendaries()[0]);
                 vec![Loot::Weapon { kind, legend: Some(l.fx), tune: if g.chance(0.5) { Some(*g.pick(&Tune::ALL)) } else { None } }]
             }
             None => Vec::new(),

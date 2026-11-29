@@ -29,17 +29,11 @@ pub fn muzzle(st: &ShipStats, i: usize, n: usize) -> Vec3 {
     Vec3::new(x, -0.2 * st.radius, -st.radius * 0.9)
 }
 
-// DECISION bolt-colours [inferred]: Each weapon kind has a fixed bolt colour, except pulse lasers, which burn in the firing faction's lamp colour. The player's lasers are always cyan (see `volley`), and legendary shots are tinted gold.
-//   why: tells you at a glance what is shooting, and which shots are yours.
+/// What colour a weapon's shots burn when this faction fires it.
 pub fn bolt_color(f: FactionId, k: WeaponKind) -> Vec3 {
-    match k {
-        WeaponKind::Autocannon => Vec3::new(1.0, 0.8, 0.45),
-        WeaponKind::Railgun => Vec3::new(0.75, 0.85, 1.0),
-        WeaponKind::Missiles => Vec3::new(1.0, 0.5, 0.25),
-        // Beams burn gold whoever fires them.
-        WeaponKind::BeamLaser => Vec3::new(1.0, 0.76, 0.32),
-        // Lasers burn in the faction's lamp colour.
-        WeaponKind::PulseLaser => f.get().lamp,
+    match k.stats().color {
+        ShotColor::Fixed(c) => c,
+        ShotColor::Lamp => f.get().lamp,
     }
 }
 
@@ -115,7 +109,7 @@ fn locked(w: &World, s: &Ship, a: Ability, speed: f32, cone: f32) -> Option<(Id,
 fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
     let docked = !matches!(w.view.mode, Mode::Flight | Mode::Map) && s.is_player();
     let in_warp = s.warp.is_some_and(|wp| matches!(wp.stage, WarpStage::Warp { .. }));
-    let gun_speed = s.mounts.iter().map(|m| m.stats()).find(|w| !w.guided).map_or(1200.0, |w| w.speed);
+    let gun_speed = s.mounts.iter().map(|m| m.stats()).find(|w| !w.guided()).map_or(1200.0, |w| w.speed);
     let guns_lock = locked(w, s, Ability::Guns, gun_speed, TRACK);
     // Missiles steer themselves: any bearing will do.
     let missile_lock = locked(w, s, Ability::Missiles, 600.0, std::f32::consts::PI);
@@ -138,15 +132,15 @@ fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
     for (i, m) in s.mounts.iter().enumerate() {
         let ws = m.stats();
         // DECISION guided-on-fire2 [default]: Guided weapons fire on the secondary trigger, everything else on the primary.
-        let trigger = if ws.guided { s.controls.fire2 || auto2 } else { s.controls.fire || auto };
+        let trigger = if ws.guided() { s.controls.fire2 || auto2 } else { s.controls.fire || auto };
         // DECISION shared-flux [inferred]: Firing and shield hits fill the same flux bar. A mount won't fire if its shot would overflow it.
         //   why: one resource makes attack and defence trade off against each other.
         //   alt: separate capacitors for guns and shields.
-        if !trigger || m.cooldown > 0.0 || flux + ws.flux > st.flux_cap || (ws.guided && ammo == 0) {
+        if !trigger || m.cooldown > 0.0 || flux + ws.flux > st.flux_cap || (ws.guided() && ammo == 0) {
             continue;
         }
         flux += ws.flux;
-        if ws.guided {
+        if ws.guided() {
             ammo -= 1;
             v.munitions += 1;
         }
@@ -154,8 +148,8 @@ fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
         // DECISION legendary-weapon-fx [inferred]: A legendary mount carries one effect: Lucky (1 shot in 6 does triple damage), Twin (two bolts per shot), Explosive (an extra 40% as explosive damage on hit), Vampiric (heals the shooter by 25% of damage dealt to ships). The last two apply in `projectiles`.
         //   why: simple effects you can feel and read, without new systems.
         let lucky = m.legend == Some(LegendFx::Lucky) && g.chance(1.0 / 6.0);
-        let base_color = if s.is_player() && m.kind == WeaponKind::PulseLaser { Vec3::new(0.4, 1.0, 0.9) } else { bolt_color(s.faction, m.kind) };
-        if m.kind.hitscan() {
+        let base_color = if s.is_player() && ws.color == ShotColor::Lamp { Vec3::new(0.4, 1.0, 0.9) } else { bolt_color(s.faction, m.kind) };
+        if ws.beam() {
             let swivel = match guns_lock {
                 Some((_, Some(dir))) if !s.controls.fire => Quat::from_rotation_arc(s.body.forward(), dir),
                 _ => swivel,
@@ -188,11 +182,11 @@ fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
             let aim = if b == 0 { aim } else { aim * Quat::from_rotation_y(0.012) };
             // Hotbar guns track their lock; the trigger aims by the gimbal.
             let swivel = match guns_lock {
-                Some((_, Some(dir))) if !ws.guided && !s.controls.fire => Quat::from_rotation_arc(s.body.forward(), dir),
+                Some((_, Some(dir))) if !ws.guided() && !s.controls.fire => Quat::from_rotation_arc(s.body.forward(), dir),
                 _ => swivel,
             };
             let dir = swivel * s.body.rot * aim * Vec3::NEG_Z;
-            let launch = if ws.guided { dir * ws.speed * 0.4 + s.body.up() * 30.0 } else { dir * ws.speed };
+            let launch = if ws.guided() { dir * ws.speed * 0.4 + s.body.up() * 30.0 } else { dir * ws.speed };
             let side = s.body.right() * (b as f32 * 0.8);
             v.shots.push(Projectile {
                 system: s.system,
@@ -203,7 +197,7 @@ fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
                 dtype: ws.dtype,
                 owner: s.id,
                 color: if m.legend.is_some() { base_color.lerp(Vec3::new(1.0, 0.85, 0.3), 0.5) * if lucky { 2.0 } else { 1.2 } } else { base_color },
-                seek: if ws.guided { missile_lock.map(|l| l.0).or(s.target) } else { None },
+                seek: if ws.guided() { missile_lock.map(|l| l.0).or(s.target) } else { None },
                 fx: m.legend,
             });
         }

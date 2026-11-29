@@ -1,6 +1,8 @@
 //! Static game data: commodities, factions, ship classes, station economies.
 //! Plain tables; no behaviour beyond lookups.
 
+use glam::Vec3;
+
 
 // DECISION nine-commodities [inferred]: The economy trades nine goods: raw ore, ice and crystal; refined alloy and fuel; food; and high-value electronics, munitions and biogel.
 //   why: enough for a production chain with a few links, few enough to learn.
@@ -102,6 +104,16 @@ impl DamageType {
     }
 }
 
+// Everything about a weapon lives in its one record below: numbers, colour,
+// icon family, fitting cost, which stock fits carry it and whether it can turn
+// up as a legendary. The machinery (combat, drawing, the HUD) asks about these
+// properties and never about a weapon by name, so adding a weapon is one new
+// record and removing one is deleting it.
+
+// DECISION weapons-in-one-place [deliberate]: Each weapon is one record holding everything about it; no code outside the weapon table matches on a weapon's name (a test enforces this). Code asks about properties instead: how it delivers its damage, its colour, its icon family, its stock-fit tags.
+//   why: the player found a weapon's properties scattered over five files and eleven places, and wanted each weapon readable, changeable and removable in one spot.
+//   alt: per-module `match` on the weapon in combat, fitting, loot and the HUD.
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum WeaponKind {
     PulseLaser,
@@ -111,12 +123,62 @@ pub enum WeaponKind {
     Missiles,
 }
 
+/// How a weapon's damage reaches its target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// A projectile flying at `speed` for `ttl` seconds.
+    Bolt,
+    /// Light-speed: lands the moment it's fired, along a beam out to `speed * ttl`.
+    Beam,
+    /// A self-steering missile on the secondary trigger that eats Munitions.
+    Guided,
+}
+
+/// What colour its shots burn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ShotColor {
+    /// The firing faction's lamp colour; always cyan for the player.
+    Lamp,
+    Fixed(Vec3),
+}
+
+/// Which icon the HUD shows for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    Laser,
+    Cannon,
+    Missile,
+}
+
+/// The stock fits that carry a weapon (see `Design::stock_fit`). Each tag is
+/// a gun slot the yards fill with the first weapon that carries the tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stock {
+    /// The favourite front gun of factions with these ethoses.
+    FavouriteOf(&'static [Ethos]),
+    /// The favourite front gun of every faction not named elsewhere.
+    FavouriteOfOthers,
+    /// Couriers', haulers' and miners' gun, and the even back slots of warships.
+    Light,
+    /// Fighters' back guns, and the odd back slots of warships.
+    Brawler,
+    /// Gunships' and capitals' missile slot.
+    Rack,
+    /// A capital's first gun.
+    CapitalLead,
+    /// A capital's third gun.
+    CapitalThird,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct WeaponStats {
     pub name: &'static str,
     pub blurb: &'static str,
     pub dtype: DamageType,
+    pub delivery: Delivery,
+    /// Damage per shot (per tick, for a beam).
     pub damage: f32,
+    /// Seconds between shots (between ticks, for a beam).
     pub cooldown: f32,
     pub speed: f32,
     pub ttl: f32,
@@ -124,36 +186,85 @@ pub struct WeaponStats {
     pub flux: f32,
     /// Random aim error in radians.
     pub spread: f32,
-    /// Guided and fired with the secondary trigger; eats Munitions.
-    pub guided: bool,
     pub price: i64,
+    pub color: ShotColor,
+    pub family: Family,
+    /// Fitting cost: powergrid, CPU, internal volume.
+    pub fit: (f32, f32, f32),
+    pub stock: &'static [Stock],
+    /// Can turn up as a legendary in caches and wrecks.
+    pub legend: bool,
+    /// What a yard swaps it for when a stock fit is over the hull's grid.
+    pub trim_to: Option<WeaponKind>,
+}
+
+impl WeaponStats {
+    pub fn guided(&self) -> bool {
+        self.delivery == Delivery::Guided
+    }
+    pub fn beam(&self) -> bool {
+        self.delivery == Delivery::Beam
+    }
 }
 
 impl WeaponKind {
     pub const ALL: [WeaponKind; 5] = [WeaponKind::PulseLaser, WeaponKind::BeamLaser, WeaponKind::Autocannon, WeaponKind::Railgun, WeaponKind::Missiles];
 
-    /// Light-speed: the shot lands the moment it's fired, along a beam.
-    pub fn hitscan(self) -> bool {
-        self == WeaponKind::BeamLaser
+    /// The first weapon in the table carrying a stock tag.
+    pub fn stock(want: impl Fn(&Stock) -> bool) -> Option<WeaponKind> {
+        Self::ALL.into_iter().find(|k| k.stats().stock.iter().any(&want))
+    }
+
+    /// Every weapon that can turn up as a legendary.
+    pub fn legendaries() -> Vec<WeaponKind> {
+        Self::ALL.into_iter().filter(|k| k.stats().legend).collect()
     }
 
     // DECISION weapon-roster [inferred]: Five weapons: an accurate all-round pulse laser, a beam laser, a fast inaccurate autocannon, a slow long-range railgun with big flux cost, and a guided missile rack that costs no flux but eats Munitions.
     //   why: each fills a distinct role on the damage-type and range axes.
     // DECISION beam-laser [deliberate]: The beam laser is a steady golden beam that hits the instant it touches (no travel time, no spread, so no leading), out to 1.5 km. It works in ticks of a tenth of a second, 36 damage a second for 26 flux a second, a little less than the pulse laser's 40 for 35. Its "speed" is a million m/s so the shared range sum (speed x life) gives 1.5 km and leads come out as nothing.
     //   why: the player asked for laser guns like EVE's Amarr lasers: beams of light, not bolts.
+    // DECISION bolt-colours [inferred]: Each weapon has a fixed shot colour, except pulse lasers, which burn in the firing faction's lamp colour (the player's always cyan). Legendary shots are tinted gold.
+    //   why: tells you at a glance what is shooting, and which shots are yours.
     pub fn stats(self) -> WeaponStats {
         use DamageType::*;
-        #[rustfmt::skip]
-        let s = |name, blurb, dtype, damage, cooldown, speed, ttl, flux, spread, guided, price| WeaponStats { name, blurb, dtype, damage, cooldown, speed, ttl, flux, spread, guided, price };
-        #[rustfmt::skip]
-        let st = match self {
-            WeaponKind::PulseLaser => s("Pulse Laser", "Reliable all-rounder.", Energy, 8.0, 0.2, 1400.0, 1.0, 7.0, 0.004, false, 4_000),
-            WeaponKind::BeamLaser => s("Beam Laser", "Golden beam. Hits the instant it touches.", Energy, 3.6, 0.1, 1.0e6, 0.0015, 2.6, 0.0, false, 9_500),
-            WeaponKind::Autocannon => s("Autocannon", "Hosepipe of slugs. Strips shields.", Kinetic, 4.0, 0.08, 1150.0, 1.0, 3.0, 0.02, false, 5_500),
-            WeaponKind::Railgun => s("Railgun", "Slow, hard, far. Shield breaker.", Kinetic, 34.0, 1.0, 2600.0, 0.9, 26.0, 0.0, false, 14_000),
-            WeaponKind::Missiles => s("Hornet Rack", "Guided warheads. One Munitions per 4.", Explosive, 48.0, 1.6, 420.0, 6.0, 0.0, 0.05, true, 9_000),
-        };
-        st
+        match self {
+            WeaponKind::PulseLaser => WeaponStats {
+                name: "Pulse Laser", blurb: "Reliable all-rounder.",
+                dtype: Energy, delivery: Delivery::Bolt,
+                damage: 8.0, cooldown: 0.2, speed: 1400.0, ttl: 1.0, flux: 7.0, spread: 0.004,
+                price: 4_000, color: ShotColor::Lamp, family: Family::Laser, fit: (12.0, 20.0, 1.0),
+                stock: &[Stock::FavouriteOfOthers, Stock::Light], legend: true, trim_to: None,
+            },
+            WeaponKind::BeamLaser => WeaponStats {
+                name: "Beam Laser", blurb: "Golden beam. Hits the instant it touches.",
+                dtype: Energy, delivery: Delivery::Beam,
+                damage: 3.6, cooldown: 0.1, speed: 1.0e6, ttl: 0.0015, flux: 2.6, spread: 0.0,
+                price: 9_500, color: ShotColor::Fixed(Vec3::new(1.0, 0.76, 0.32)), family: Family::Laser, fit: (16.0, 24.0, 1.5),
+                stock: &[Stock::FavouriteOf(&[Ethos::Collective]), Stock::CapitalThird], legend: true, trim_to: None,
+            },
+            WeaponKind::Autocannon => WeaponStats {
+                name: "Autocannon", blurb: "Hosepipe of slugs. Strips shields.",
+                dtype: Kinetic, delivery: Delivery::Bolt,
+                damage: 4.0, cooldown: 0.08, speed: 1150.0, ttl: 1.0, flux: 3.0, spread: 0.02,
+                price: 5_500, color: ShotColor::Fixed(Vec3::new(1.0, 0.8, 0.45)), family: Family::Cannon, fit: (8.0, 15.0, 1.5),
+                stock: &[Stock::FavouriteOf(&[Ethos::Pirate, Ethos::Industrial]), Stock::Brawler], legend: true, trim_to: None,
+            },
+            WeaponKind::Railgun => WeaponStats {
+                name: "Railgun", blurb: "Slow, hard, far. Shield breaker.",
+                dtype: Kinetic, delivery: Delivery::Bolt,
+                damage: 34.0, cooldown: 1.0, speed: 2600.0, ttl: 0.9, flux: 26.0, spread: 0.0,
+                price: 14_000, color: ShotColor::Fixed(Vec3::new(0.75, 0.85, 1.0)), family: Family::Cannon, fit: (30.0, 35.0, 2.5),
+                stock: &[Stock::FavouriteOf(&[Ethos::Military]), Stock::CapitalLead], legend: true, trim_to: Some(WeaponKind::Autocannon),
+            },
+            WeaponKind::Missiles => WeaponStats {
+                name: "Hornet Rack", blurb: "Guided warheads. One Munitions per 4.",
+                dtype: Explosive, delivery: Delivery::Guided,
+                damage: 48.0, cooldown: 1.6, speed: 420.0, ttl: 6.0, flux: 0.0, spread: 0.05,
+                price: 9_000, color: ShotColor::Fixed(Vec3::new(1.0, 0.5, 0.25)), family: Family::Missile, fit: (6.0, 30.0, 2.0),
+                stock: &[Stock::Rack], legend: false, trim_to: None,
+            },
+        }
     }
 }
 

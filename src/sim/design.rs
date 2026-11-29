@@ -13,7 +13,7 @@
 //! and the volume comes out of the cargo hold. Repeated modules suffer
 //! stacking penalties.
 
-use super::data::WeaponKind;
+use super::data::{Stock, WeaponKind};
 use super::faction::{Ethos, Faction, FactionId};
 use crate::rng::{mix64, Gen};
 use std::cell::RefCell;
@@ -617,33 +617,33 @@ impl Design {
         format!("{} {}", self.model, self.class)
     }
 
-    // DECISION stock-fits [inferred]: Every new hull comes with a stock fit chosen for its role, with the faction's favourite gun up front (railguns for militaries, autocannons for pirates and industrials, beam lasers for collectives, pulse lasers otherwise; capitals carry a beam laser third), trimmed until it fits the grid.
+    // DECISION stock-fits [inferred]: Every new hull comes with a stock fit chosen for its role, with the faction's favourite gun up front, trimmed until it fits the grid. Which gun fills each slot is set by tags on the weapons themselves (`data::Stock`): today railguns for militaries, autocannons for pirates and industrials, beam lasers for collectives, pulse lasers otherwise, with capitals carrying a railgun first, missiles second and a beam laser third.
     //   why: a bought ship flies straight out of the yard, and NPCs use the same fits.
     /// What it leaves the yard with: weapons in the highs, modules in the
     /// mids and lows, chosen for the role and trimmed to fit the grid.
     pub fn stock_fit(&self) -> (Vec<WeaponKind>, Vec<ModuleKind>) {
         use ModuleKind::*;
-        use WeaponKind::*;
         let ethos = Faction::ethos_of(self.key.faction);
-        let favourite = match ethos {
-            Ethos::Military => Railgun,
-            Ethos::Pirate | Ethos::Industrial => Autocannon,
-            Ethos::Collective => BeamLaser,
-            _ => PulseLaser,
-        };
+        // Each slot takes the first weapon in the table carrying its tag.
+        let pick = |want: fn(&Stock, Ethos) -> bool| WeaponKind::stock(|t| want(t, ethos)).unwrap_or(WeaponKind::ALL[0]);
+        let favourite = WeaponKind::stock(|t| matches!(t, Stock::FavouriteOf(es) if es.contains(&ethos)))
+            .unwrap_or_else(|| pick(|t, _| *t == Stock::FavouriteOfOthers));
+        let light = pick(|t, _| *t == Stock::Light);
+        let brawler = pick(|t, _| *t == Stock::Brawler);
+        let rack = pick(|t, _| *t == Stock::Rack);
         let h = &self.hull;
         let guns: Vec<WeaponKind> = (0..h.high)
             .map(|i| match (self.key.role, i) {
-                (Role::Gunship, 0) if self.key.tier == 0 => Missiles,
-                (Role::Gunship | Role::Capital, 1) => Missiles,
-                (Role::Capital, 0) => Railgun,
-                (Role::Capital, 2) => BeamLaser,
+                (Role::Gunship, 0) if self.key.tier == 0 => rack,
+                (Role::Gunship | Role::Capital, 1) => rack,
+                (Role::Capital, 0) => pick(|t, _| *t == Stock::CapitalLead),
+                (Role::Capital, 2) => pick(|t, _| *t == Stock::CapitalThird),
                 (Role::Fighter, 0) => favourite,
-                (Role::Fighter, _) => Autocannon,
-                (Role::Courier | Role::Hauler | Role::Miner, _) => PulseLaser,
+                (Role::Fighter, _) => brawler,
+                (Role::Courier | Role::Hauler | Role::Miner, _) => light,
                 (_, 0) => favourite,
-                (_, i) if i % 2 == 0 => PulseLaser,
-                _ => Autocannon,
+                (_, i) if i % 2 == 0 => light,
+                _ => brawler,
             })
             .collect();
         let mids: &[ModuleKind] = match self.key.role {
@@ -662,10 +662,10 @@ impl Design {
         };
         let mut mods: Vec<ModuleKind> = mids.iter().cycle().take(h.mid as usize).chain(lows.iter().cycle().take(h.low as usize)).copied().collect();
         let mut guns = guns;
-        // Trim until it fits: drop modules from the end, then downgrade guns.
+        // Trim until it fits: swap guns for their cheaper stand-ins (`trim_to`), then drop modules from the end, then guns.
         while !fit_check(h, &guns, &mods).ok() {
-            if let Some(i) = guns.iter().position(|&w| w == Railgun) {
-                guns[i] = Autocannon;
+            if let Some((i, cheaper)) = guns.iter().enumerate().find_map(|(i, w)| w.stats().trim_to.map(|c| (i, c))) {
+                guns[i] = cheaper;
             } else if !mods.is_empty() {
                 mods.pop();
             } else if !guns.is_empty() {
@@ -816,16 +816,6 @@ impl ModuleKind {
     }
 }
 
-/// Weapons need fitting room too.
-pub fn weapon_fit(k: WeaponKind) -> (f32, f32, f32) {
-    match k {
-        WeaponKind::PulseLaser => (12.0, 20.0, 1.0),
-        WeaponKind::BeamLaser => (16.0, 24.0, 1.5),
-        WeaponKind::Autocannon => (8.0, 15.0, 1.5),
-        WeaponKind::Railgun => (30.0, 35.0, 2.5),
-        WeaponKind::Missiles => (6.0, 30.0, 2.0),
-    }
-}
 
 // DECISION stacking-penalties [deliberate]: Repeated copies of a module are worth 100%, 87%, 57%, 28%, then 10%, as in EVE.
 //   why: stops a fit from stacking one module to absurd values.
@@ -856,7 +846,7 @@ impl FitReport {
 pub fn fit_check(h: &HullStats, guns: &[WeaponKind], mods: &[ModuleKind]) -> FitReport {
     let relays = mods.iter().filter(|&&m| m == ModuleKind::PowerRelay).count();
     let power_max = h.power * (0..relays).map(|i| 1.0 + 0.12 * stacking(i)).product::<f32>();
-    let (mut power, mut cpu, mut volume) = guns.iter().map(|&k| weapon_fit(k)).fold((0.0, 0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
+    let (mut power, mut cpu, mut volume) = guns.iter().map(|&k| k.stats().fit).fold((0.0, 0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
     for m in mods {
         let s = m.stats();
         power += s.power;

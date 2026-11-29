@@ -23,10 +23,10 @@ pub const MISSILE_RANGE: f32 = 4_000.0;
 /// the active modules as fitted.
 pub fn hotbar(s: &Ship) -> Vec<Ability> {
     let mut v = vec![];
-    if s.mounts.iter().any(|m| !m.stats().guided) {
+    if s.mounts.iter().any(|m| !m.stats().guided()) {
         v.push(Ability::Guns);
     }
-    if s.mounts.iter().any(|m| m.stats().guided) {
+    if s.mounts.iter().any(|m| m.stats().guided()) {
         v.push(Ability::Missiles);
     }
     v.push(Ability::Mining);
@@ -36,7 +36,7 @@ pub fn hotbar(s: &Ship) -> Vec<Ability> {
 
 /// Reach of the ship's direct-fire guns.
 pub fn gun_range(s: &Ship) -> f32 {
-    s.mounts.iter().map(|m| m.stats()).filter(|w| !w.guided).map(|w| w.speed * w.ttl * 0.95).fold(0.0, f32::max)
+    s.mounts.iter().map(|m| m.stats()).filter(|w| !w.guided()).map(|w| w.speed * w.ttl * 0.95).fold(0.0, f32::max)
 }
 
 pub fn module_of(s: &Ship, a: Ability) -> Option<ModuleKind> {

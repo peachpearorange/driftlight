@@ -70,7 +70,7 @@ pub fn execute(w: World) -> World {
     }
     let st = effective_stats(&w, &me);
     // DECISION tacs-shots [inferred]: A TACS hit is worth 60% of your guns' combined damage per second: it knocks a chunk off the subsystem and deals 80% of that as energy damage. Disabling shields drops them, and disabling the reactor overloads the ship.
-    let punch = me.mounts.iter().map(|m| m.stats()).filter(|s| !s.guided).map(|s| s.damage / s.cooldown.max(0.1)).sum::<f32>().max(20.0) * 0.6 * st.gunnery;
+    let punch = me.mounts.iter().map(|m| m.stats()).filter(|s| !s.guided()).map(|s| s.damage / s.cooldown.max(0.1)).sum::<f32>().max(20.0) * 0.6 * st.gunnery;
     let n = t.queue.len() as f32;
     let w = w.with_player(|p| Player { ap: p.ap - TACS_COST * n, ..p });
     t.queue.iter().fold(w, |w, &sub| {

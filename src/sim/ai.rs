@@ -88,7 +88,7 @@ pub fn travel(w: &World, s: &Ship, dest_sys: SysId, dest: Vec3, stop: f32, threa
 
 /// Muzzle speed of the main guns, for leading targets.
 fn gun_speed(s: &Ship) -> f32 {
-    s.mounts.iter().map(|m| m.kind.stats()).find(|w| !w.guided).map_or(1200.0, |w| w.speed)
+    s.mounts.iter().map(|m| m.kind.stats()).find(|w| !w.guided()).map_or(1200.0, |w| w.speed)
 }
 
 // DECISION npc-dogfighting [deliberate]: NPCs fight by the player's rules: they lead their target, close to between 150 and 450 m and strafe up close, fire only when lined up and under 85% flux, raise shields within 1.8 km, launch missiles at a damaged target, and back off to vent when the enemy is far or overloaded.

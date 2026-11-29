@@ -456,10 +456,7 @@ fn hotbar(w: &World, me: &Ship, sc: &Screen, bar: &[Ability], at: Vec2, size: Ve
         let k = 2.0;
         let half = crate::render::icons::SIZE * k * s * 0.5;
         let icon = match a {
-            Ability::Guns => match me.mounts.iter().find(|m| m.kind != WeaponKind::Missiles).map(|m| m.kind) {
-                Some(WeaponKind::PulseLaser | WeaponKind::BeamLaser) => Icon::Laser,
-                _ => Icon::Cannon,
-            },
+            Ability::Guns => me.mounts.iter().find(|m| !m.stats().guided()).map_or(Icon::Cannon, |m| weapon_icon(m.kind)),
             Ability::Missiles => Icon::Missile,
             Ability::Mining => Icon::Mining,
             Ability::Module(_) => module_of(me, a).map_or(Icon::Warning, module_icon),
@@ -701,10 +698,10 @@ fn mission_icon(k: &MissionKind) -> Icon {
 }
 
 fn weapon_icon(k: WeaponKind) -> Icon {
-    match k {
-        WeaponKind::PulseLaser | WeaponKind::BeamLaser => Icon::Laser,
-        WeaponKind::Autocannon | WeaponKind::Railgun => Icon::Cannon,
-        WeaponKind::Missiles => Icon::Missile,
+    match k.stats().family {
+        Family::Laser => Icon::Laser,
+        Family::Cannon => Icon::Cannon,
+        Family::Missile => Icon::Missile,
     }
 }
 
@@ -740,7 +737,7 @@ fn status(w: &World, me: &Ship, sc: &Screen) -> Vec<Widget> {
         let tint = if ready { Vec4::ONE } else { Vec4::new(0.5, 0.5, 0.55, 0.8) };
         v.push(Widget::Icon { at: Vec2::new(x + i as f32 * 12.0 * s, y + 3.0 * l - s), icon: weapon_icon(m.kind), tint, scale: 1.0 });
     }
-    if me.mounts.iter().any(|m| m.kind.stats().guided) {
+    if me.mounts.iter().any(|m| m.kind.stats().guided()) {
         v.push(text(x + me.mounts.len() as f32 * 12.0 * s + 2.0 * s, y + 3.0 * l, format!("MSL {}", ammo), if ammo > 0 { GOLD } else { BAD }));
     }
     let warp = match me.warp {
@@ -1158,7 +1155,7 @@ fn outfit_tab(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
         let rx = b.x + 140.0 * s + rack.len() as f32 * 38.0 * s + 4.0 * s;
         for (j, &k) in rack.iter().enumerate() {
             let ws = k.stats();
-            let (pg, cpu, _) = crate::sim::design::weapon_fit(k);
+            let (pg, cpu, _) = ws.fit;
             v.push(text(rx, y0 + l * (1.0 + j as f32), clip(&format!("{} {:.0}{} PG{:.0} CPU{:.0}", ws.name, ws.damage, ws.dtype.name(), pg, cpu), 30).to_uppercase(), DIM));
         }
     }
