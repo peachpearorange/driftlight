@@ -533,7 +533,7 @@ fn the_predicted_path_is_the_flown_path() {
     let w = w.with_ship(pid, |s| Ship { body: Body { pos: p, rot: Quat::IDENTITY, vel: Vec3::NEG_Z * 60.0, spin: Vec3::ZERO }, controls: c, ..s });
     let path = driftlight::sim::flight::predict(&w, me(&w), 2.0, 0.5, &|_| None);
     assert_eq!(path.len(), 4);
-    let flown = (0..60).fold(w, |w, _| step::step(w.with_ship(pid, |s| Ship { controls: c, ..s }), 1.0 / 30.0));
+    let flown = (0..120).fold(w, |w, _| step::step(w.with_ship(pid, |s| Ship { controls: c, ..s }), 1.0 / 60.0));
     let miss = path.last().unwrap().pos.distance(me(&flown).body.pos);
     assert!(miss < 1.0, "predicted end {miss:.2} m off the real one");
 }
