@@ -23,7 +23,8 @@ fn all_models_bake() {
         let m = build(k, &w.galaxy);
         assert!(m.bones.len() <= 16, "{k:?} has {} bones", m.bones.len());
         let mesh = bake_mesh(&m, &atlas.info);
-        let hulls_ok = m.parts.iter().filter(|p| driftlight::geom::convex_hull(&p.shape.points).is_some()).count();
+        // Mesh parts are their own surface; only convex parts need a hull.
+        let hulls_ok = m.parts.iter().filter(|p| p.mesh.is_some() || driftlight::geom::convex_hull(&p.shape.points).is_some()).count();
         assert_eq!(hulls_ok, m.parts.len(), "{k:?}: degenerate hull");
         assert!(!mesh.verts.is_empty(), "{k:?} is empty");
         assert!(mesh.verts.iter().all(|v| v.pos.iter().all(|c| c.is_finite())));

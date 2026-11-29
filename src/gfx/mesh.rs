@@ -156,6 +156,13 @@ impl Occluders {
         let mut grid: HashMap<glam::IVec3, Vec<u32>> = HashMap::new();
         let mut solids = vec![];
         for p in &model.parts {
+            // Mesh parts shade from their own baked occlusion and never
+            // occlude convex ones; an empty solid keeps the indices aligned
+            // without hulling their (many) vertices.
+            if p.mesh.is_some() {
+                solids.push((Vec3::MAX, Vec3::MIN, vec![]));
+                continue;
+            }
             let Some(h) = convex_hull(&p.shape.points) else { continue };
             let planes: Vec<(Vec3, f32)> = (0..h.tris.len()).map(|t| (h.normal(t), h.normal(t).dot(h.verts[h.tris[t][0] as usize]))).collect();
             let (lo, hi) = h.verts.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), &v| (a.min(v), b.max(v)));
