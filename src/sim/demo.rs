@@ -1,5 +1,5 @@
 //! Staged starts for screenshots and quick testing: build with
-//! `DRIFTLIGHT_DEMO=fly|rocks|battle|pocket|tacs|workshop|crew` to begin in the thick
+//! `DRIFTLIGHT_DEMO=fly|rocks|mine|battle|pocket|tacs|workshop|crew` to begin in the thick
 //! of something. Each is a pure `World -> World`.
 
 use crate::fp::MapExt;
@@ -50,7 +50,20 @@ pub fn stage(w: World, name: &str) -> World {
             let pos = a.pos + Vec3::new(a.radius * 2.2, a.radius * 0.4, a.radius * 1.4);
             let rot = Quat::from_rotation_arc(Vec3::NEG_Z, Vec3::new(-0.2, 0.0, -1.0).normalize());
             let w = w.with_ship(pid, |s| Ship { body: Body { pos, rot, vel: rot * Vec3::NEG_Z * 90.0, spin: Vec3::new(0.0, 0.25, 0.0) }, controls: Controls { thrust: Vec3::NEG_Z, ..s.controls }, ..s });
-            w.with_view(|v| View { cam: Camera { look: Quat::from_rotation_y(2.0) * Quat::from_rotation_x(-0.25) * Vec3::NEG_Z, ..v.cam }, target: Some(Target::Asteroid(a.id)), ..v })
+            w.with_view(|v| View { cam: Camera { look: rot.inverse() * Quat::from_rotation_y(2.0) * Quat::from_rotation_x(-0.25) * Vec3::NEG_Z, ..v.cam }, target: Some(Target::Asteroid(a.id)), ..v })
+        }
+        // Mining the biggest rock in the system, among its field's rubble,
+        // seen from off to the side: the mining beam.
+        "mine" => {
+            let w = undock(w);
+            let here = w.here();
+            let Some(a) = w.asteroids.values().filter(|a| a.system == here).max_by(|x, y| x.radius.total_cmp(&y.radius)).cloned() else { return w };
+            let pid = w.player.ship;
+            let pos = a.pos + Vec3::new(0.0, a.radius * 0.3, a.radius + 120.0);
+            let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (a.pos - pos).normalize());
+            let w = w.with_ship(pid, |s| Ship { body: Body { pos, rot, vel: Vec3::ZERO, spin: Vec3::ZERO }, ..s });
+            let w = crate::ui::update::update(w, crate::ui::msg::Msg::Engage(Target::Asteroid(a.id)));
+            w.with_view(|v| View { cam: Camera { look: Quat::from_rotation_y(0.75) * Quat::from_rotation_x(-0.15) * Vec3::NEG_Z, ..v.cam }, zoom: 1.3, ..v })
         }
         // Flying away from home in a gentle turn, seen from behind: the
         // path markers, plumes and trails.
@@ -61,7 +74,7 @@ pub fn stage(w: World, name: &str) -> World {
             let rot = Quat::from_rotation_y(0.4);
             let pos = st + Vec3::new(0.0, 2_500.0, 0.0);
             let w = w.with_ship(pid, |s| Ship { body: Body { pos, rot, vel: rot * Vec3::NEG_Z * 120.0, spin: Vec3::new(0.0, 0.18, 0.0) }, controls: Controls { thrust: Vec3::NEG_Z, turn: Vec3::new(0.0, 0.4, 0.0), ..s.controls }, ..s });
-            w.with_view(|v| View { cam: Camera { look: rot * Quat::from_rotation_x(-0.12) * Vec3::NEG_Z, ..v.cam }, ..v })
+            w.with_view(|v| View { cam: Camera { look: Quat::from_rotation_x(-0.12) * Vec3::NEG_Z, ..v.cam }, ..v })
         }
         "battle" => {
             let w = undock(wing(w));

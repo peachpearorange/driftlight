@@ -127,31 +127,43 @@ pub fn facility(kind: FacilityKind) -> Model {
 //   why: the player found the rocks ugly up close; convex hulls of noisy points had no craters or hollows, only big flat facets.
 //   alt: noise-displaced convex hulls (the previous rocks).
 /// Unit-radius asteroid.
-pub fn asteroid(variant: u8, ore: Commodity) -> Model {
-    let mut g = Gen::seeded(variant as u64 * 7 + 1);
-    let mat = match ore {
-        Commodity::Ice => IceRock,
-        Commodity::Crystal => CrystalRock,
-        _ if variant % 2 == 0 => OreRock,
-        _ => Rock,
-    };
-    let seed = variant as u64;
-    let (verts, tris) = icosphere(4);
-    // Extra lumps fused on, as bulges toward their directions.
-    let lumps: Vec<(Vec3, f32)> = (0..(variant % 3) as usize).map(|_| (g.unit_vec3(), g.range(0.25, 0.45))).collect();
-    let craters: Vec<(Vec3, f32, f32)> = (0..6 + (variant as usize * 5) % 8)
-        .map(|_| {
-            let a = g.range(0.12, 0.5);
-            (g.unit_vec3(), a, a * g.range(0.18, 0.32))
-        })
-        .collect();
-    let stretch = vec3(g.range(0.85, 1.25), g.range(0.6, 0.95), g.range(0.85, 1.25));
-    // A few flat cleavage faces, so it reads as broken rock, not a lump.
-    let cuts: Vec<(Vec3, f32)> = (0..3 + (variant as usize * 3) % 5).map(|_| (g.unit_vec3(), g.range(0.78, 0.97))).collect();
-    // Height at a direction, and how hollow it is there.
-    let height = |n: Vec3| -> (f32, f32) {
+/// An asteroid's shape, as a height over the unit sphere: a few lumps,
+/// craters, ridges and flat cleavage faces on a stretched ball.
+pub struct RockForm {
+    seed: u64,
+    lumps: Vec<(Vec3, f32)>,
+    craters: Vec<(Vec3, f32, f32)>,
+    stretch: Vec3,
+    cuts: Vec<(Vec3, f32)>,
+    /// The farthest point, so the model fits a unit sphere.
+    reach: f32,
+}
+
+impl RockForm {
+    fn new(variant: u8) -> RockForm {
+        let mut g = Gen::seeded(variant as u64 * 7 + 1);
+        let seed = variant as u64;
+        // Extra lumps fused on, as bulges toward their directions.
+        let lumps: Vec<(Vec3, f32)> = (0..(variant % 3) as usize).map(|_| (g.unit_vec3(), g.range(0.25, 0.45))).collect();
+        let craters: Vec<(Vec3, f32, f32)> = (0..6 + (variant as usize * 5) % 8)
+            .map(|_| {
+                let a = g.range(0.12, 0.5);
+                (g.unit_vec3(), a, a * g.range(0.18, 0.32))
+            })
+            .collect();
+        let stretch = vec3(g.range(0.85, 1.25), g.range(0.6, 0.95), g.range(0.85, 1.25));
+        // A few flat cleavage faces, so it reads as broken rock, not a lump.
+        let cuts: Vec<(Vec3, f32)> = (0..3 + (variant as usize * 3) % 5).map(|_| (g.unit_vec3(), g.range(0.78, 0.97))).collect();
+        let f = RockForm { seed, lumps, craters, stretch, cuts, reach: 1.0 };
+        let reach = icosphere(4).0.iter().map(|&n| f.point(n).length()).fold(0.0f32, f32::max);
+        RockForm { reach, ..f }
+    }
+
+    /// Height at a direction, and how hollow it is there.
+    fn height(&self, n: Vec3) -> (f32, f32) {
+        let seed = self.seed;
         let base = (fbm3(n * 1.3, 3, seed) - 0.5) * 0.45;
-        let bulge: f32 = lumps.iter().map(|&(d, w)| w * n.dot(d).max(0.0).powi(4)).sum();
+        let bulge: f32 = self.lumps.iter().map(|&(d, w)| w * n.dot(d).max(0.0).powi(4)).sum();
         let ridged = {
             let r = 1.0 - (fbm3(n * 3.2, 3, seed + 7) * 2.0 - 1.0).abs();
             r * r * 0.12
@@ -159,7 +171,7 @@ pub fn asteroid(variant: u8, ore: Commodity) -> Model {
         let grit = (fbm3(n * 11.0, 2, seed + 13) - 0.5) * 0.035;
         let mut crater = 0.0;
         let mut hollow = 0.0f32;
-        for &(c, a, depth) in &craters {
+        for &(c, a, depth) in &self.craters {
             let t = n.dot(c).clamp(-1.0, 1.0).acos() / a;
             if t < 1.0 {
                 crater += depth * (t * t - 1.0);
@@ -173,7 +185,7 @@ pub fn asteroid(variant: u8, ore: Commodity) -> Model {
         let h = 1.0 + base + bulge + ridged + grit + crater;
         // Cleaved: no further out along each cut's normal than its plane
         // (a soft minimum, so the edges are worn rather than knife-sharp).
-        let h = cuts.iter().fold(h, |h, &(d, c)| {
+        let h = self.cuts.iter().fold(h, |h, &(d, c)| {
             let k = n.dot(d);
             if k <= 0.05 {
                 return h;
@@ -184,13 +196,42 @@ pub fn asteroid(variant: u8, ore: Commodity) -> Model {
             lim + (h - lim) * t - s * t * (1.0 - t)
         });
         (h, hollow)
+    }
+
+    /// The surface point over unit direction `n` (before fitting the unit
+    /// sphere).
+    fn point(&self, n: Vec3) -> Vec3 {
+        n * self.height(n).0 * self.stretch
+    }
+
+    /// How far the surface is from the centre along local direction `d`, in
+    /// units of the rock's radius (at most 1).
+    pub fn surface(&self, d: Vec3) -> f32 {
+        // The stretch is linear, so the sphere direction under `d` is `d`
+        // un-stretched.
+        let n = (d / self.stretch).normalize_or(Vec3::Y);
+        self.point(n).length() / self.reach
+    }
+}
+
+/// The shape of asteroid `variant`, built once.
+pub fn rock_form(variant: u8) -> &'static RockForm {
+    use std::sync::OnceLock;
+    static FORMS: [OnceLock<RockForm>; 16] = [const { OnceLock::new() }; 16];
+    FORMS[variant as usize % 16].get_or_init(|| RockForm::new(variant % 16))
+}
+
+pub fn asteroid(variant: u8, ore: Commodity) -> Model {
+    let mat = match ore {
+        Commodity::Ice => IceRock,
+        Commodity::Crystal => CrystalRock,
+        _ if variant % 2 == 0 => OreRock,
+        _ => Rock,
     };
-    let shaped: Vec<(Vec3, f32)> = verts.iter().map(|&n| {
-        let (h, hollow) = height(n);
-        (n * h * stretch, hollow)
-    }).collect();
-    let r = shaped.iter().map(|(p, _)| p.length()).fold(0.0f32, f32::max);
-    let pos: Vec<Vec3> = shaped.iter().map(|(p, _)| *p / r).collect();
+    let form = rock_form(variant);
+    let (verts, tris) = icosphere(4);
+    let shaped: Vec<(Vec3, f32)> = verts.iter().map(|&n| (form.point(n), form.height(n).1)).collect();
+    let pos: Vec<Vec3> = shaped.iter().map(|(p, _)| *p / form.reach).collect();
     // Smooth normals, area-weighted.
     let mut normals = vec![Vec3::ZERO; pos.len()];
     for t in &tris {
@@ -207,16 +248,21 @@ pub fn asteroid(variant: u8, ore: Commodity) -> Model {
         let low = ((mean - p.length()) / 0.15).clamp(0.0, 1.0);
         (1.0 - 0.35 * hollow - 0.3 * low).clamp(0.35, 1.0)
     }).collect();
-    let hex = |c: u32| vec3(((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0);
-    let seed = variant as f32 * 0.37 + 0.11;
-    let look = match mat {
-        OreRock => crate::gfx::model::RockLook { base: hex(0x5a524b), vein: hex(0xd9b46e), veins: 0.75, metal: 0.9, emit: 0.1, rough: 0.82, seed },
-        IceRock => crate::gfx::model::RockLook { base: hex(0xaecbdb), vein: hex(0x3f7393), veins: 0.6, metal: 0.0, emit: 0.0, rough: 0.32, seed },
-        CrystalRock => crate::gfx::model::RockLook { base: hex(0x423b48), vein: hex(0xb46ae6), veins: 0.9, metal: 0.0, emit: 0.7, rough: 0.78, seed },
-        _ => crate::gfx::model::RockLook { base: hex(0x645a51), vein: hex(0x463e37), veins: 0.35, metal: 0.0, emit: 0.0, rough: 0.88, seed },
-    };
+    let look = rock_look(mat, variant as f32 * 0.37 + 0.11, 1.0);
     let mesh = Mesh { verts: pos, normals, tris, ao, rock: Some(look) };
     Model::new().with(mesh_part(mesh, mat))
+}
+
+/// How each rock material shades, as procedural rock.
+fn rock_look(mat: Mat, seed: f32, noise: f32) -> crate::gfx::model::RockLook {
+    use crate::gfx::model::RockLook;
+    let hex = |c: u32| vec3(((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0);
+    match mat {
+        OreRock => RockLook { base: hex(0x5a524b), vein: hex(0xd9b46e), veins: 0.75, metal: 0.9, emit: 0.1, rough: 0.82, seed, noise },
+        IceRock => RockLook { base: hex(0xaecbdb), vein: hex(0x3f7393), veins: 0.6, metal: 0.0, emit: 0.0, rough: 0.32, seed, noise },
+        CrystalRock => RockLook { base: hex(0x423b48), vein: hex(0xb46ae6), veins: 0.9, metal: 0.0, emit: 0.7, rough: 0.78, seed, noise },
+        _ => RockLook { base: hex(0x645a51), vein: hex(0x463e37), veins: 0.35, metal: 0.0, emit: 0.0, rough: 0.88, seed, noise },
+    }
 }
 
 /// A unit icosphere subdivided `level` times: (vertices, triangles).
@@ -249,20 +295,67 @@ fn icosphere(level: u32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
 /// A drifting cluster of small rocks and gravel, baked as one model so an
 /// asteroid field can be dense without a draw call per pebble. Purely
 /// scenery: the minable asteroids are separate.
+/// One rock of a debris cluster: where it sits, its size and shape.
+#[derive(Clone, Copy, Debug)]
+pub struct Pebble {
+    pub at: Vec3,
+    pub r: f32,
+    stretch: Vec3,
+    turn: f32,
+    big: bool,
+    mat: Mat,
+    seed: u64,
+}
+
+/// The rocks of debris cluster `variant` (in the cluster's own frame), laid
+/// out once.
+pub fn debris_layout(variant: u8) -> &'static [Pebble] {
+    use std::sync::OnceLock;
+    static LAYOUTS: [OnceLock<Vec<Pebble>>; 4] = [const { OnceLock::new() }; 4];
+    LAYOUTS[variant as usize % 4].get_or_init(|| {
+        let mut g = Gen::seeded((variant % 4) as u64 * 31 + 5);
+        let seed = 1000 + (variant % 4) as u64 * 17;
+        (0..44)
+            .map(|i| {
+                let big = g.chance(0.12);
+                let r = g.range(0.8, 4.5) * if big { 2.2 } else { 1.0 };
+                let at = g.unit_vec3() * g.range(10.0, 170.0) * vec3(1.0, 0.35, 1.0);
+                let stretch = vec3(g.range(0.7, 1.3), g.range(0.5, 0.9), g.range(0.7, 1.3));
+                let mat = *g.pick(&[Rock, Rock, Rock, OreRock, IceRock]);
+                Pebble { at, r, stretch, turn: g.range(0.0, 6.0), big, mat, seed: seed + i as u64 }
+            })
+            .collect()
+    })
+}
+
+impl Pebble {
+    /// The radius of a ball that roughly fills it, for bumping into.
+    pub fn solid(&self) -> f32 {
+        self.r * (self.stretch.x + self.stretch.y + self.stretch.z) / 3.0 * 0.9
+    }
+}
+
 pub fn debris(variant: u8) -> Model {
-    let mut g = Gen::seeded(variant as u64 * 31 + 5);
-    let seed = 1000 + variant as u64 * 17;
-    let rocks: Vec<Part> = (0..44)
-        .map(|i| {
-            let big = g.chance(0.12);
-            let r = g.range(0.8, 4.5) * if big { 2.2 } else { 1.0 };
-            let at = g.unit_vec3() * g.range(10.0, 170.0) * vec3(1.0, 0.35, 1.0);
-            let stretch = vec3(g.range(0.7, 1.3), g.range(0.5, 0.9), g.range(0.7, 1.3));
-            let mat = *g.pick(&[Rock, Rock, Rock, OreRock, IceRock]);
-            let s = seed + i as u64;
-            let n = if big { 48 } else { 20 };
-            let shape = Shape::sphere(n, r).displace(move |q| (fbm3(q * 2.0, 3, s) - 0.5) * 0.8).scale(stretch).rot_y(g.range(0.0, 6.0)).at(at);
-            part(shape, mat).uv(14.0 / r.max(1.0)).soft()
+    let rocks: Vec<Part> = debris_layout(variant)
+        .iter()
+        .map(|p| {
+            let (verts, tris) = icosphere(if p.big { 3 } else { 2 });
+            let s = p.seed;
+            let rot = glam::Quat::from_rotation_y(p.turn);
+            let local: Vec<Vec3> = verts.iter().map(|&n| n * (1.0 + (fbm3(n * 2.0 * p.r.sqrt(), 3, s) - 0.5) * 0.8) * p.stretch).collect();
+            let pos: Vec<Vec3> = local.iter().map(|&q| p.at + rot * (q * p.r)).collect();
+            let mut normals = vec![Vec3::ZERO; pos.len()];
+            for t in &tris {
+                let [a, b, c] = t.map(|i| pos[i as usize]);
+                let n = (b - a).cross(c - a);
+                for &i in t {
+                    normals[i as usize] += n;
+                }
+            }
+            let normals: Vec<Vec3> = normals.into_iter().map(|n| n.normalize_or_zero()).collect();
+            let ao = local.iter().map(|q| (0.55 + 0.45 * q.length()).clamp(0.4, 1.0)).collect();
+            let look = rock_look(p.mat, (s % 97) as f32 * 0.37, 1.0 / p.r.max(0.5));
+            mesh_part(Mesh { verts: pos, normals, tris, ao, rock: Some(look) }, p.mat)
         })
         .collect();
     Model::new().with_all(rocks)

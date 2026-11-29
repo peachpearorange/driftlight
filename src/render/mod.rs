@@ -31,8 +31,6 @@ use std::collections::HashMap;
 const MAX_BONES: usize = 16;
 const SHADOW_SIZE: u32 = 2048;
 const BLOOM_LEVELS: usize = 6;
-/// Rubble clusters scattered through each asteroid field.
-const DEBRIS_PER_FIELD: usize = 40;
 
 #[repr(C)]
 struct MeshUniforms {
@@ -454,9 +452,12 @@ impl Renderer {
         self.ensure_frame(tw, th);
         // DECISION map-3d-render [deliberate]: The system map renders the real scene (the star, planets with their baked surfaces, atmospheres and rings, stations, gates and, in your own system, ships) through the map's orbit camera, under the holographic overlay. Far things are drawn no smaller than a few pixels (LOD by exaggeration), so a whole system stays legible and zooming in shows them at true size. The galaxy map stays a widget hologram.
         //   why: the player asked for ships, stations and actual planet textures on the map, with LOD as the camera nears things.
-        let map = w.view.mode == Mode::Map && w.view.map.scope == MapScope::System && w.view.showroom.is_none();
+        // Risen into the galaxy, the system you came from stays drawn
+        // under the galaxy's veil, through the same view.
+        let map = w.view.mode == Mode::Map && w.view.showroom.is_none();
+        let map_view = crate::ui::map::system_view(w);
         let (cam, sys) = if map {
-            (crate::ui::camera::map_camera(&w.view.map.shown, sc.w / sc.h), w.sys(w.view.map.sys).clone())
+            (crate::ui::camera::map_camera(&map_view, sc.w / sc.h), w.sys(w.view.map.sys).clone())
         } else {
             (camera(w, sc.w / sc.h), w.sys(w.here()).clone())
         };
@@ -485,7 +486,7 @@ impl Renderer {
         let (draws, mut sprites, worlds) = self.prepare(w, items);
         let focus = draws.first().map(|d| d.centre).or(worlds.first().map(|d| d.centre));
         let sun = sun_position(w, &cam, focus);
-        let light = if map && w.view.map.shown.dist > 3_000.0 { None } else { shadow_frame(w, &cam, &draws, sun) };
+        let light = if map && map_view.dist > 3_000.0 { None } else { shadow_frame(w, &cam, &draws, sun) };
         if let Some(l) = &light {
             self.draw_shadows(&draws, l);
         }
@@ -687,7 +688,7 @@ impl Renderer {
     }
 
     fn draw_glows(&mut self, cam: &CamMats, sprites: Vec<Sprite>) {
-        let (cones, sprites): (Vec<Sprite>, Vec<Sprite>) = sprites.into_iter().partition(|s| matches!(s, Sprite::Cone { .. }));
+        let (cones, sprites): (Vec<Sprite>, Vec<Sprite>) = sprites.into_iter().partition(|s| matches!(s, Sprite::Cone { .. } | Sprite::Tube { .. }));
         self.draw_plumes(cam, &cones);
         let inv = cam.view.inverse();
         let right = inv.transform_vector3(Vec3::X);
@@ -712,7 +713,7 @@ impl Renderer {
                     let c = [color.x * fade, color.y * fade, color.z * fade, 1.0];
                     [(pos - u - v, [-1.0, -1.0]), (pos + u - v, [1.0, -1.0]), (pos + u + v, [1.0, 1.0]), (pos - u + v, [-1.0, 1.0])].map(|(p, uv)| GlowVertex { pos: p.to_array(), uv, color: c })
                 }
-                Sprite::Cone { .. } => unreachable!("cones are drawn as plumes"),
+                Sprite::Cone { .. } | Sprite::Tube { .. } => unreachable!("cones and tubes are drawn as plumes"),
                 Sprite::Beam { a, b, width, color } | Sprite::Ribbon { a, b, width, color } => {
                     let dir = b - a;
                     let side = dir.cross((a + b) * 0.5).normalize_or_zero() * width;
@@ -741,6 +742,7 @@ impl Renderer {
             .iter()
             .flat_map(|s| match *s {
                 Sprite::Cone { pos, axis, len, radius, color } => cone_quads(pos, axis, len, radius, color),
+                Sprite::Tube { a, b, radius, color, phase } => tube_quads(a, b, radius, color, phase),
                 _ => vec![],
             })
             .take(self.plume_stream.cap * 4)
@@ -828,6 +830,42 @@ enum Sprite {
     Ribbon { a: Vec3, b: Vec3, width: f32, color: Vec3 },
     /// A glowing cone of gas from `pos` along `axis` (an exhaust jet).
     Cone { pos: Vec3, axis: Vec3, len: f32, radius: f32, color: Vec3 },
+    /// A glowing tube of light from `a` to `b` with pulses running along it
+    /// (`phase` 0..1 moves them one spacing).
+    Tube { a: Vec3, b: Vec3, radius: f32, color: Vec3, phase: f32 },
+}
+
+/// A beam's tube as quads, for the plume shader in its tube mode (colour
+/// alpha 2 + phase): `uv.x` counts pulse spacings from `a`, `uv.y` how
+/// squarely the surface faces the eye. Each end fades in over a couple of
+/// radii.
+fn tube_quads(a: Vec3, b: Vec3, radius: f32, color: Vec3, phase: f32) -> Vec<GlowVertex> {
+    const AROUND: usize = 10;
+    const SPACING: f32 = 9.0;
+    let axis = (b - a).normalize_or(Vec3::Z);
+    let len = a.distance(b);
+    let along = ((len / 5.0) as usize).clamp(3, 64);
+    let u = axis.any_orthonormal_vector();
+    let v = axis.cross(u);
+    let vert = |j: usize, k: usize| {
+        let t = j as f32 / along as f32;
+        let d = len * t;
+        let ends = ((d / (radius * 3.0)).min((len - d) / (radius * 1.5))).clamp(0.0, 1.0);
+        let ang = k as f32 / AROUND as f32 * std::f32::consts::TAU;
+        let radial = u * ang.cos() + v * ang.sin();
+        let p = a + axis * d + radial * radius;
+        let facing = radial.dot(-p.normalize_or_zero()).abs();
+        let c = color * (0.35 + 0.65 * ends);
+        GlowVertex { pos: p.to_array(), uv: [d / SPACING, facing], color: [c.x, c.y, c.z, 2.0 + phase.fract()] }
+    };
+    let mut out = Vec::with_capacity(along * AROUND * 4);
+    for j in 0..along {
+        for k in 0..AROUND {
+            let k1 = (k + 1) % AROUND;
+            out.extend([vert(j, k), vert(j + 1, k), vert(j + 1, k1), vert(j, k1)]);
+        }
+    }
+    out
 }
 
 /// A jet's surface as quads: each vertex knows how far along it is and how
@@ -1000,19 +1038,14 @@ fn scene(w: &World, cam: &CamMats, sys: &StarSystem) -> Vec<Item> {
         w.asteroids
             .values()
             .filter(|a| a.system == here && visible(cam, a.pos, a.radius * 1.4, 14_000.0))
-            .map(|a| item(ModelKey::Asteroid(a.variant, a.ore), cam, a.pos, Quat::from_axis_angle(a.axis, t * a.spin + a.id as f32), a.radius)),
+            .map(|a| item(ModelKey::Asteroid(a.variant, a.ore), cam, a.pos, a.rot(w.time), a.radius)),
     );
     // Scenery rubble filling each asteroid field.
     v.extend(sys.fields.iter().flat_map(|&fi| {
         let f = &w.galaxy.fields[fi];
-        (0..DEBRIS_PER_FIELD).filter_map(move |k| {
-            let h = |axis: i64| crate::rng::hash01(0xdeb, fi as i64, k as i64, axis) * 2.0 - 1.0;
-            let off = Vec3::new(h(0), h(1) * 0.3, h(2));
-            let pos = f.center + off.normalize_or_zero() * f.radius * 1.15 * h(3).abs().sqrt();
-            visible(cam, pos, 200.0, 16_000.0).then(|| {
-                let spin = Quat::from_rotation_y(t * 0.004 * h(4) + h(5) * 3.0);
-                item(ModelKey::Debris((k % 4) as u8), cam, pos, spin, 1.0)
-            })
+        (0..crate::sim::world::RUBBLE_PER_FIELD).filter_map(move |k| {
+            let (pos, spin) = crate::sim::world::rubble(f, fi, k, w.time);
+            visible(cam, pos, 200.0, 16_000.0).then(|| item(ModelKey::Debris((k % 4) as u8), cam, pos, spin, 1.0))
         })
     }));
     // Exploration: acceleration gates of found sites, and caches.
@@ -1107,11 +1140,23 @@ fn effects(w: &World, cam: &CamMats, here: SysId) -> Vec<Sprite> {
         let tail = p.pos - p.vel.normalize_or_zero() * 26.0;
         [Sprite::Beam { a: rel(p.pos), b: rel(tail), width: 1.8, color: p.color * 1.4 }, Sprite::Point { pos: rel(p.pos), size: 3.0, color: p.color }]
     }));
-    v.extend(w.ships.values().filter(|s| s.system == here).filter_map(|s| {
-        s.beam.map(|hit| {
-            let muzzle = s.body.pos + s.body.forward() * s.stats().radius;
-            Sprite::Beam { a: rel(muzzle), b: rel(hit), width: 1.6 + (w.time as f32 * 30.0).sin() * 0.4, color: Vec3::new(1.0, 0.7, 0.3) }
-        })
+    // DECISION mining-beam-look [deliberate]: The mining beam is a tube of light in space, not a flat strip: a soft amber sheath round a thin white-hot core, both brightest down their middle as a lit gas would be, with bright pulses running down it from the ship to the rock, a glow where it leaves the emitter and a flickering hot spot where it cuts.
+    //   why: the player saw the old beam was a flat billboard.
+    v.extend(w.ships.values().filter(|s| s.system == here && s.beam.is_some()).flat_map(|s| {
+        let hit = s.beam.unwrap_or_default();
+        let t = w.time as f32 + s.id as f32 * 0.31;
+        let muzzle = s.body.pos + s.body.forward() * s.stats().radius;
+        let flick = 1.0 + 0.12 * (t * 37.0).sin() + 0.08 * (t * 23.0).sin();
+        let amber = Vec3::new(1.0, 0.55, 0.18);
+        let phase = (t * 2.6).fract();
+        let back = (muzzle - hit).normalize_or_zero();
+        vec![
+            Sprite::Tube { a: rel(muzzle), b: rel(hit), radius: 0.9 * flick, color: amber * 1.1, phase },
+            Sprite::Tube { a: rel(muzzle), b: rel(hit), radius: 0.22, color: Vec3::new(1.0, 0.92, 0.75) * 1.8, phase },
+            Sprite::Point { pos: rel(muzzle), size: 2.0 * flick, color: amber * 1.0 },
+            Sprite::Point { pos: rel(hit + back * 0.8), size: 7.0 * flick, color: amber * 1.5 },
+            Sprite::Point { pos: rel(hit + back * 0.5), size: 2.6, color: Vec3::new(1.0, 0.95, 0.8) * 2.5 * flick },
+        ]
     }));
     // DECISION legendary-halo [inferred]: Legendary ships carry a pulsing gold halo above them.
     //   why: you can spot one across a fight.

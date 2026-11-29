@@ -493,3 +493,104 @@ fn taking_direct_control_turns_the_ship_to_the_camera() {
     assert!(fwd.dot(look) > 0.99, "the ship should have turned to where the camera looked: {}", fwd.dot(look));
     assert!(!w.view.catchup);
 }
+
+#[test]
+fn bumping_a_rock_keeps_the_engines_burning() {
+    use driftlight::ui::{frame, input::Input};
+    use miniquad::KeyCode;
+    let w = peace(update(gen::new_world(70), Msg::Undock));
+    let rock = w.asteroids.values().filter(|a| a.system == w.here()).max_by(|a, b| a.radius.total_cmp(&b.radius)).unwrap().clone();
+    // Up to speed with W, then let go, nose on the rock.
+    let w = at_rest(w, rock.pos + Vec3::new(0.0, 0.0, rock.radius + 900.0));
+    let sc = Vec2::new(1600.0, 900.0);
+    let mut held = Input { screen: sc, ..Input::default() };
+    held.held.insert(KeyCode::W);
+    let w = (0..150).fold(w, |w, _| frame(w, &held, vec![], 1, 1.0 / 30.0));
+    let off = Input { screen: sc, ..Input::default() };
+    let w = (0..12).fold(w, |w, _| frame(w, &off, vec![], 1, 1.0 / 30.0));
+    let set = w.view.set_speed.expect("letting go sets a speed");
+    assert!(set > 0.5, "set {set}");
+    let mut w = w;
+    let mut worst = f32::MAX;
+    for _ in 0..600 {
+        w = frame(w, &off, vec![], 1, 1.0 / 30.0);
+        let a = &w.asteroids[&rock.id];
+        let d = me(&w).body.pos - a.pos;
+        let surf = driftlight::content::structures::rock_form(a.variant).surface(a.rot(w.time).inverse() * d.normalize()) * a.radius;
+        worst = worst.min(d.length() - surf);
+    }
+    assert!(worst > me(&w).stats().radius * 0.9, "the ship sank into the rock: clearance {worst:.1}");
+    assert_eq!(w.view.set_speed, Some(set), "the bump changed the set speed");
+    assert!(me(&w).throttle > set * 0.9, "the engines died on contact: {}", me(&w).throttle);
+}
+
+#[test]
+fn the_predicted_path_is_the_flown_path() {
+    let w = peace(update(gen::new_world(71), Msg::Undock));
+    let p = open_space(&w);
+    let pid = w.player.ship;
+    let c = Controls { thrust: Vec3::new(0.0, 0.0, -0.8), turn: Vec3::new(0.3, 0.6, 0.0), ..Controls::default() };
+    let w = w.with_ship(pid, |s| Ship { body: Body { pos: p, rot: Quat::IDENTITY, vel: Vec3::NEG_Z * 60.0, spin: Vec3::ZERO }, controls: c, ..s });
+    let path = driftlight::sim::flight::predict(&w, me(&w), 2.0, 0.5, &|_| None);
+    assert_eq!(path.len(), 4);
+    let flown = (0..60).fold(w, |w, _| step::step(w.with_ship(pid, |s| Ship { controls: c, ..s }), 1.0 / 30.0));
+    let miss = path.last().unwrap().pos.distance(me(&flown).body.pos);
+    assert!(miss < 1.0, "predicted end {miss:.2} m off the real one");
+}
+
+#[test]
+fn taking_over_another_ship() {
+    let w = peace(update(gen::new_world(72), Msg::Undock));
+    let old = w.player.ship;
+    let them = w.ships.values().find(|s| !s.is_player() && s.system == w.here()).unwrap().id;
+    let cargo = w.ships[&them].cargo.clone();
+    let w = update(w, Msg::MindSwap(them));
+    assert_eq!(w.player.ship, them);
+    assert!(me(&w).is_player() && !w.ships[&old].is_player(), "brains not swapped");
+    assert_eq!(me(&w).cargo, cargo, "you get their hold too");
+    // Your old body flies on its own now.
+    let w = tick(w, 3.0);
+    assert!(w.ships.get(&old).is_some_and(|s| !s.is_player()));
+}
+
+#[test]
+fn a_tight_orbit_slows_to_hold_its_range() {
+    let w = peace(update(gen::new_world(73), Msg::Undock));
+    let p = open_space(&w);
+    let rock = Asteroid { id: 999_999, system: w.here(), pos: p, radius: 20.0, ore: driftlight::sim::data::Commodity::Ore, amount: 100.0, variant: 1, axis: Vec3::Y, spin: 0.0, field: 0 };
+    let w = World { asteroids: w.asteroids.update(rock.id, rock.clone()), ..w };
+    let w = at_rest(w, p + Vec3::new(0.0, 0.0, 600.0));
+    let t = Target::Asteroid(rock.id);
+    let w = update(w, Msg::Orbit(t, 500.0));
+    let w = tick(w, 40.0);
+    let (_, lo, hi) = (0..120).fold((w, f32::MAX, 0.0f32), |(w, lo, hi), _| {
+        let w = tick(w, 0.25);
+        let d = me(&w).body.pos.distance(p) - 20.0;
+        (w, lo.min(d), hi.max(d))
+    });
+    assert!(lo > 350.0 && hi < 650.0, "orbit swung between {lo:.0} and {hi:.0} m, wanted 500");
+}
+
+#[test]
+fn zooming_out_of_a_system_rises_into_the_galaxy_seamlessly() {
+    use driftlight::ui::map;
+    let w = update(gen::new_world(74), Msg::Undock);
+    let w = map::open(w);
+    // Out to the system's limit, settled.
+    let settle = |w: World| (0..200).fold(w, |w, _| map::animate(w, 1.0 / 30.0));
+    let mut w = w;
+    while w.view.map.scope == MapScope::System {
+        let before = settle(update(w.clone(), Msg::MapZoom(-1.0)));
+        if before.view.map.scope == MapScope::Galaxy {
+            // The view across the switch: the same eye, the same blend.
+            let g0 = map::galaxy_blend(&w);
+            let e0 = map::system_view(&w).eye();
+            let w1 = update(w.clone(), Msg::MapZoom(-1.0));
+            let e1 = map::system_view(&w1).eye();
+            assert!(e0.distance(e1) < e0.length() * 1e-3, "the camera jumped at the switch");
+            assert!((map::galaxy_blend(&w1) - g0).abs() < 0.02, "the layers popped at the switch");
+        }
+        w = before;
+    }
+    assert!(map::galaxy_blend(&w) > 0.999);
+}

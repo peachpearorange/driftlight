@@ -41,6 +41,7 @@ pub enum Glyph {
     Centre,
     Route,
     System,
+    Swap,
 }
 
 #[derive(Clone, Debug)]
@@ -128,6 +129,9 @@ fn target_items(w: &World, t: Target, on_map: bool) -> Vec<Item> {
         _ => {}
     }
     v.push(Item { on: w.view.target != Some(t), ..item("SET TARGET", Glyph::Target, vec![Msg::SetTarget(t)]) });
+    if let Target::Ship(id) = t {
+        v.push(item("TAKE OVER", Glyph::Swap, vec![Msg::MindSwap(id)]));
+    }
     if on_map {
         v.push(item("CENTRE VIEW", Glyph::Centre, vec![Msg::MapSelect(Some(MapSel::Object(t))), Msg::MapFocus]));
     } else {
@@ -327,7 +331,7 @@ fn glyph(out: &mut Vec<Widget>, g: Glyph, c: Vec2, u: f32, col: Vec4) {
             seg((0.7, -0.5), (0.15, -0.5));
             seg((0.7, -0.5), (0.6, 0.05));
         }
-        Glyph::Orbit | Glyph::Centre | Glyph::Look | Glyph::Attack | Glyph::Map | Glyph::System => {}
+        Glyph::Orbit | Glyph::Centre | Glyph::Look | Glyph::Attack | Glyph::Map | Glyph::System | Glyph::Swap => {}
         Glyph::Range => {
             seg((-0.9, -0.5), (-0.9, 0.5));
             seg((0.9, -0.5), (0.9, 0.5));
@@ -415,6 +419,17 @@ fn glyph(out: &mut Vec<Widget>, g: Glyph, c: Vec2, u: f32, col: Vec4) {
             out.push(line(c - Vec2::new(0.8, 0.0) * u, c + Vec2::new(0.8, 0.0) * u, col, w));
             arc_line(out, c + Vec2::new(-0.9, 0.0) * u, u * 1.2, -0.72, 0.72, col, w);
             arc_line(out, c + Vec2::new(0.9, 0.0) * u, u * 1.2, PI - 0.72, PI + 0.72, col, w);
+        }
+        Glyph::Swap => {
+            // Two arrows chasing each other round.
+            arc_line(out, c, u * 0.75, PI + 0.35, TAU - 0.35, col, w);
+            arc_line(out, c, u * 0.75, 0.35, PI - 0.35, col, w);
+            for a in [-0.35f32, PI - 0.35] {
+                let tip = c + Vec2::from_angle(a) * u * 0.75;
+                let back = Vec2::from_angle(a - 0.5);
+                out.push(line(tip, tip - back.perp() * u * 0.4 + back * u * 0.1, col, w));
+                out.push(line(tip, tip - Vec2::from_angle(a).perp() * u * 0.1 - Vec2::from_angle(a) * u * 0.35, col, w));
+            }
         }
         Glyph::System => {
             out.push(disc(c, u * 0.3, col, col));

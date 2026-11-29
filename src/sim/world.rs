@@ -499,6 +499,25 @@ pub struct Asteroid {
     pub field: usize,
 }
 
+impl Asteroid {
+    /// How it's turned at `time`: it tumbles slowly about its axis.
+    pub fn rot(&self, time: f64) -> Quat {
+        Quat::from_axis_angle(self.axis, time as f32 * self.spin + self.id as f32)
+    }
+}
+
+/// Scenery rubble clusters scattered through each asteroid field.
+pub const RUBBLE_PER_FIELD: usize = 40;
+
+/// Where rubble cluster `k` of field `fi` sits and how it's turned at `time`
+/// (its rocks are `content::structures::debris_layout(k % 4)`).
+pub fn rubble(f: &AsteroidField, fi: usize, k: usize, time: f64) -> (Vec3, Quat) {
+    let h = |axis: i64| crate::rng::hash01(0xdeb, fi as i64, k as i64, axis) * 2.0 - 1.0;
+    let off = Vec3::new(h(0), h(1) * 0.3, h(2));
+    let pos = f.center + off.normalize_or_zero() * f.radius * 1.15 * h(3).abs().sqrt();
+    (pos, Quat::from_rotation_y(time as f32 * 0.004 * h(4) + h(5) * 3.0))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CreatureKind {
     LumenRay,
@@ -1207,14 +1226,14 @@ pub struct Camera {
     pub rot: Quat,
     /// Free-look offset (yaw, pitch) under direct control, from the mouse.
     pub orbit: Vec2,
-    /// Command mode: the world direction the camera looks along (its up
-    /// comes from the ship).
+    /// Command mode: the direction the camera looks along, in the ship's
+    /// own frame (its up is the ship's up).
     pub look: Vec3,
 }
 
-// DECISION ship-up-camera [deliberate]: Looking round in command mode, the camera's look direction stays put in world space (so the view holds still while the ship turns under your clicks) but its up axis is the ship's: dragging sideways turns round the ship's up, dragging up and down tilts toward it, and the horizon rolls with the ship.
-//   why: the player asked for the ship's orientation to define up when looking round.
-//   alt: world up, as in EVE (the previous scheme).
+// DECISION ship-up-camera [deliberate]: Looking round in command mode, the camera is fixed to the ship: its look direction is kept in the ship's own frame and its up is the ship's, so it turns and rolls with the ship. Dragging sideways turns round the ship's up, dragging up and down tilts toward it.
+//   why: the player asked for the ship's orientation to define up, then for the camera to stay put relative to the ship when rolling with Q/E (a world-fixed look with the ship's up swung about strangely as the ship rolled).
+//   alt: a look fixed in world space with the ship's up (the previous scheme); world up, as in EVE.
 /// A camera rotation looking along `look` with its up as near `up` as it
 /// can be (falling back to `prev` when the two line up).
 pub fn look_rot(look: Vec3, up: Vec3, prev: Quat) -> Quat {
@@ -1255,6 +1274,9 @@ pub struct View {
     /// Direct control just began: the ship is turning to where the camera
     /// looks, and the camera holds still until it gets there.
     pub catchup: bool,
+    /// The speed the helm holds with the throttle keys up, as a share of
+    /// top speed; `None` until it's next set (from the speed you have).
+    pub set_speed: Option<f32>,
     pub zoom: f32,
     /// Model viewer: index into `content::gallery`.
     pub showroom: Option<usize>,

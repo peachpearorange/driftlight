@@ -177,7 +177,7 @@ pub fn messages(w: &World, input: &Input) -> Vec<Msg> {
     let keys = input.pressed.iter().filter_map(|&k| key_msg(w.view.mode, k).or_else(|| ui_scale_msg(k)));
     let zoom = (input.wheel != 0.0).then(|| Msg::Zoom(-input.wheel.signum() * 0.12));
     let mut out: Vec<Msg> = keys.chain(zoom).collect();
-    // DECISION direct-control [deliberate]: The cursor is free and clicks give orders (command mode) until you hold the right button down on space: while it's held you fly the ship directly, the cursor steering like a virtual stick and aiming the guns, LMB firing. Let go and it's back to clicking. In command mode a click on a marker flies there, a click on space holds that heading, a left drag looks round a camera hung in world space, and Esc stops.
+    // DECISION direct-control [deliberate]: The cursor is free and clicks give orders (command mode) until you hold the right button down on space: while it's held you fly the ship directly, the cursor steering like a virtual stick and aiming the guns, LMB firing. Let go and it's back to clicking. In command mode a click on a marker flies there, a click on space holds that heading, a left drag looks round a camera fixed to the ship, and Esc stops.
     //   why: the player asked for direct control only while the right button is held, instead of a toggle; the cursor stays the OS's own, so it never lags.
     //   alt: a toggle between pilot and command modes, with pointer lock in pilot mode (the previous scheme).
     let flying = w.view.mode == Mode::Flight && w.view.showroom.is_none();
@@ -247,7 +247,8 @@ pub fn pilot(w: World, input: &Input) -> World {
         // Right behind: just turn (right) until it comes round.
         let yaw = if want.z > 0.0 && want.x.abs() < 0.2 { -1.0 } else { (-want.x * 3.0).clamp(-1.0, 1.0) };
         let pitch = (want.y * 3.0).clamp(-1.0, 1.0);
-        let done = want.z < -0.998;
+        // Done once it's on the line and has stopped turning (spin coasts).
+        let done = want.z < -0.999 && me.body.spin.length() < 0.05;
         let w = if done { w.with_view(|v| View { catchup: false, ..v }) } else { w };
         (if done { turn } else { Vec3::new(pitch, yaw, turn.z) }, w)
     } else {
@@ -266,17 +267,27 @@ pub fn pilot(w: World, input: &Input) -> World {
     let mine = input.down(Space);
     let fire2 = (direct && input.buttons[2] && !input.over_ui) || input.down(R);
     let (shield, vent) = (true, input.down(X));
-    if w.view.autopilot {
+    if w.view.autopilot || w.view.halt {
         let pid = me.id;
+        let w = if w.view.set_speed.is_some() { w.with_view(|v| View { set_speed: None, ..v }) } else { w };
+        if w.view.halt {
+            return w.with_ship(pid, |s| Ship { controls: Controls { fire, fire2, mine, shield, vent, aim, brake: true, thrust: Vec3::ZERO, turn, ..Controls::default() }, ..s });
+        }
         return w.with_ship(pid, |s| Ship { controls: Controls { fire, fire2, mine, shield, vent, aim, ..s.controls }, ..s });
     }
     let top = me.stats().speed;
-    // DECISION hold-speed [deliberate]: With the throttle keys up the player's ship holds the speed it had, in either control mode; only S (or Esc's all stop) slows it.
-    //   why: the player asked why the ship crept to a halt after letting go of W; EVE ships keep their speed.
-    let hold = if thrust.z == 0.0 { -(me.body.vel.dot(me.body.forward()) / top).clamp(0.0, 1.0) } else { thrust.z };
+    // DECISION hold-speed [deliberate]: Letting go of W or S sets the speed the helm then holds, in either control mode, until W or S (or an all stop) changes it. The set speed is a setting, not a reading: bumping into something or carving a turn doesn't lower it, so the engines keep burning to get back up to it.
+    //   why: the player asked why the ship crept to a halt after letting go of W, and then for the thrusters not to die when the ship hit something or slowed in a turn.
+    let (hold, w) = if thrust.z == 0.0 {
+        let set = w.view.set_speed.unwrap_or_else(|| (me.body.vel.dot(me.body.forward()) / top).clamp(0.0, 1.0));
+        let set = if set < 0.02 { 0.0 } else { set };
+        (-set, if w.view.set_speed != Some(set) { w.with_view(|v| View { set_speed: Some(set), ..v }) } else { w })
+    } else {
+        (thrust.z, if w.view.set_speed.is_some() { w.with_view(|v| View { set_speed: None, ..v }) } else { w })
+    };
     let controls = Controls {
         thrust: Vec3::new(0.0, 0.0, hold),
-        brake: w.view.halt,
+        brake: false,
         turn,
         fire,
         fire2,

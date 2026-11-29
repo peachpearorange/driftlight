@@ -67,6 +67,8 @@ pub enum Msg {
     DockAt(Target),
     /// Swing the command camera round to look at it.
     LookAt(Target),
+    /// Leave your body for another ship's pilot's.
+    MindSwap(Id),
     /// Open the map on it.
     ShowOnMap(Target),
     /// Open a radial menu at this screen point.

@@ -79,6 +79,9 @@ pub struct RockLook {
     /// Base roughness of the rock.
     pub rough: f32,
     pub seed: f32,
+    /// Noise coordinates per model unit (1 for a unit-radius rock; a
+    /// cluster of small rocks in metres uses about 1/size).
+    pub noise: f32,
 }
 
 pub fn part(shape: Shape, mat: Mat) -> Part {

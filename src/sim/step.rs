@@ -213,7 +213,12 @@ pub fn keep_station(s: &Ship, tp: Vec3, size: f32, k: Keep, may_cruise: bool) ->
             let along = axis.cross(out).normalize_or_zero();
             let dir = (along + out * ((r - d) / r * 2.5).clamp(-1.5, 1.5)).normalize_or_zero();
             let aligned = s.body.forward().dot(dir);
-            Controls { thrust: Vec3::new(0.0, 0.0, -(0.35 + 0.65 * aligned.max(0.0))), turn: ai::face(&s.body, dir), ..Controls::default() }
+            // DECISION orbit-speed [deliberate]: An orbit is flown no faster than the ship can hold it: at most 75% of the speed at which its turn rate just carries it round the circle, and slow enough that the flight assist's grip (1.5x its acceleration) can bend its path that hard; it backs off further while it's still outside the ring and closing.
+            //   why: the player saw ships orbit at full speed and swing far wider than the range asked for.
+            let st = s.stats();
+            let hold = (st.turn * r * 0.75).min((st.accel * 1.2 * r).sqrt()).min(speed);
+            let want = if d > r * 1.15 { hold.max(speed * ((d - r) / r).min(1.0)) } else { hold };
+            Controls { thrust: Vec3::new(0.0, 0.0, -(want / speed) * (0.35 + 0.65 * aligned.max(0.0))), turn: ai::face(&s.body, dir), ..Controls::default() }
         }
     }
 }
@@ -261,10 +266,10 @@ fn camera(w: World, dt: f32) -> World {
             Camera { pos, rot: Quat::from_rotation_arc(Vec3::NEG_Z, (st.pos - pos).normalize()), ..cam }
         }
         Mode::Dead { .. } => Camera { rot: cam.rot * Quat::from_rotation_y(dt * 0.1), ..cam },
-        // Command mode: the camera hangs in world space round the ship, so
-        // the view holds still while the ship turns under your clicks.
+        // Command mode: the camera is fixed to the ship, looking where you
+        // last dragged it.
         _ if !w.view.mouse_steer => {
-            let want = crate::sim::world::look_rot(cam.look.normalize_or(s.body.forward()), s.body.rot * Vec3::Y, cam.rot);
+            let want = s.body.rot * crate::sim::world::look_rot(cam.look.normalize_or(Vec3::NEG_Z), Vec3::Y, s.body.rot.inverse() * cam.rot);
             let rot = cam.rot.slerp(want, damp(14.0, dt)).normalize();
             let offset = Vec3::new(0.0, r * 0.75 + 1.0, r * 3.0 + 6.0) * w.view.zoom;
             Camera { pos: s.body.pos + rot * offset, rot, ..cam }

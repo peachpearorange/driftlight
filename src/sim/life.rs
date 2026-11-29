@@ -53,7 +53,7 @@ pub fn effects(w: World, dt: f32) -> World {
         .fx
         .iter()
         .filter(|f| f.age + dt < f.ttl)
-        .map(|f| Fx { age: f.age + dt, pos: f.pos + f.vel * dt, vel: f.vel * (1.0 - damp(1.5, dt)), ..*f })
+        .map(|f| Fx { age: f.age + dt, pos: f.pos + f.vel * dt, vel: f.vel * (1.0 - damp(0.4, dt)), ..*f })
         .collect();
     World { fx, ..w }
 }

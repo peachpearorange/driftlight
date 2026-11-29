@@ -90,6 +90,8 @@ void main() {
     v_mask = vec4(in_mask.xyz, pix / sc);
     v_band = in_band;
     if (in_layer.w > 4.5) {
+        // The mask is in noise units: so is the pixel.
+        v_mask.w *= in_band.z;
         // Procedural rock: hand the shader the model's axes in the world,
         // so its noise gradient (in model space) can bump the surface.
         v_t = vec4(m[0].xyz / sc, 1.0);
@@ -747,8 +749,15 @@ precision mediump float;
 varying vec2 v_uv;
 varying vec4 v_color;
 void main() {
-    float t = clamp(v_uv.x, 0.0, 1.0);
     float f = clamp(v_uv.y, 0.0, 1.0);
+    if (v_color.a > 1.5) {
+        // A beam's tube: even along its length, with pulses running down it.
+        float ph = v_color.a - 2.0;
+        float pulse = pow(0.5 + 0.5 * sin((v_uv.x - ph) * 6.2832), 6.0);
+        gl_FragColor = vec4(v_color.rgb * pow(f, 2.2) * (0.55 + 1.3 * pulse), 1.0);
+        return;
+    }
+    float t = clamp(v_uv.x, 0.0, 1.0);
     float a = pow(f, 1.8) * pow(1.0 - t, 1.5) * smoothstep(0.0, 0.06, t + 0.01);
     gl_FragColor = vec4(v_color.rgb * a, 1.0);
 }

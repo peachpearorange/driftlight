@@ -65,7 +65,7 @@ fn undock(w: World) -> World {
     let rot = st.rot * Quat::from_rotation_y(std::f32::consts::PI);
     let pos = st.pos + st.rot * Vec3::new(0.0, -6.0, 150.0);
     w.with_ship(pid, |s| Ship { body: Body { pos, rot, vel: out * 30.0, spin: Vec3::ZERO }, ..s })
-        .with_view(|v| View { mode: Mode::Flight, cam: Camera { rot, look: rot * Vec3::NEG_Z, ..v.cam }, ..v })
+        .with_view(|v| View { mode: Mode::Flight, cam: Camera { rot, look: Vec3::NEG_Z, ..v.cam }, ..v })
 }
 
 /// Everything worth pointing at in the current system, nearest first.
@@ -216,14 +216,62 @@ fn keep_on(w: World, t: Target, k: Keep) -> World {
     .note(format!("Autopilot: {what}."), INFO)
 }
 
-/// Direct control on (right button held on space) or off. The command
-/// camera hangs in world space, so leaving starts it where the chase
-/// camera is looking now.
+// DECISION mind-swap [deliberate]: Any other ship's radial offers TAKE OVER: you become its pilot, ship, hold, fittings and all, and its old pilot wakes up in yours, flying it as a patroller. Your wingmen switch to the new ship; the ship's own escorts now escort you. Your standing, credits, crew and stash go with you (hostility is judged by standing, so whose flag the hull flies doesn't matter). The camera swoops across from the old ship to the new one.
+//   why: the player asked to mind-swap with NPCs they see and become them.
+/// Swap bodies with the pilot of ship `id`.
+fn mind_swap(w: World, id: Id) -> World {
+    let old = w.player.ship;
+    let (Some(me), Some(them)) = (w.ships.get(&old).cloned(), w.ships.get(&id).cloned()) else { return w };
+    if id == old || !matches!(w.view.mode, Mode::Flight | Mode::Map) {
+        return w;
+    }
+    let from = w.view.cam;
+    let dist = from.pos.distance(me.body.pos).max(1.0);
+    let blend = crate::sim::world::MapCam::seeing(&from, dist, 0.0);
+    let ships = w.ships.clone().into_iter().map(|(k, s)| {
+        let s = if k == id {
+            Ship { brain: Brain::Player, fleet: None, wing: false, wanted: None, grudge: None, controls: Controls::default(), ..s }
+        } else if k == old {
+            Ship { brain: Brain::Patrol { waypoint: s.body.pos, until: w.time + 120.0 }, controls: Controls::default(), ..s }
+        } else if s.wing && matches!(s.brain, Brain::Escort { leader, .. } if leader == old) {
+            let Brain::Escort { slot, .. } = s.brain else { unreachable!() };
+            Ship { brain: Brain::Escort { leader: id, slot }, ..s }
+        } else {
+            s
+        };
+        (k, s)
+    }).collect();
+    let view_target = if w.view.target == Some(Target::Ship(id)) { Some(Target::Ship(old)) } else { w.view.target };
+    let name = them.name.clone();
+    let mode = w.view.mode;
+    let w = World { ships, ..w }.with_player(|p| Player { ship: id, ..p });
+    let w = w.with_view(|v| View {
+        target: view_target,
+        autopilot: false,
+        heading: None,
+        engage: false,
+        keep: None,
+        halt: false,
+        dock_on_arrival: false,
+        route: vec![],
+        radial: None,
+        set_speed: None,
+        catchup: false,
+        cam: Camera { look: Vec3::NEG_Z, orbit: glam::Vec2::ZERO, ..v.cam },
+        map: MapView { closing: (mode == Mode::Flight).then_some((blend, 0.0)), ..v.map },
+        ..v
+    });
+    w.note(format!("You open your eyes aboard the {name}."), Vec3::new(0.8, 0.6, 1.0))
+}
+
+/// Direct control on (right button held on space) or off. Leaving starts
+/// the command camera where the chase camera is looking now.
 fn direct(w: World, on: bool) -> World {
     if on == w.view.mouse_steer {
         return w;
     }
-    let f = w.view.cam.rot * Vec3::NEG_Z;
+    let ship = w.player_ship().map_or(Quat::IDENTITY, |s| s.body.rot);
+    let f = ship.inverse() * (w.view.cam.rot * Vec3::NEG_Z);
     let w = w.with_view(|v| View { mouse_steer: on, catchup: on, cam: Camera { orbit: glam::Vec2::ZERO, look: f, ..v.cam }, ..v });
     if on {
         w.with_view(|v| View { autopilot: false, heading: None, engage: false, keep: None, halt: false, route: vec![], ..v })
@@ -392,9 +440,11 @@ pub fn update(w: World, msg: Msg) -> World {
             Target::Station(_) => approach(w, t, false).with_view(|v| View { dock_on_arrival: true, ..v }),
             _ => w,
         },
+        Msg::MindSwap(id) => mind_swap(w, id),
         Msg::LookAt(t) => match (w.target_pos(t), w.view.mode) {
             (Some(p), Mode::Flight) => {
-                let f = (p - w.view.cam.pos).normalize_or(Vec3::NEG_Z);
+                let ship = w.player_ship().map_or(Quat::IDENTITY, |s| s.body.rot);
+                let f = ship.inverse() * (p - w.view.cam.pos).normalize_or(Vec3::NEG_Z);
                 w.with_view(|v| View { cam: Camera { look: f, ..v.cam }, target: Some(t), ..v })
             }
             _ => w,
@@ -410,8 +460,8 @@ pub fn update(w: World, msg: Msg) -> World {
         Msg::RadialExpand(i) => w.with_view(|v| View { radial: v.radial.map(|r| Radial { expanded: i, ..r }), ..v }),
         Msg::RadialClose => w.with_view(|v| View { radial: None, ..v }),
         Msg::CamOrbit(d) => {
-            let up = w.player_ship().map_or(Vec3::Y, |s| s.body.rot * Vec3::Y);
-            w.with_view(|v| View { cam: Camera { look: crate::sim::world::drag_look(v.cam.look, up, v.cam.rot, d), ..v.cam }, ..v })
+            let ship = w.player_ship().map_or(Quat::IDENTITY, |s| s.body.rot);
+            w.with_view(|v| View { cam: Camera { look: crate::sim::world::drag_look(v.cam.look, Vec3::Y, ship.inverse() * v.cam.rot, d), ..v.cam }, ..v })
         }
         Msg::MapScope(_) | Msg::MapSelect(_) | Msg::MapShow(_) | Msg::MapFocus | Msg::MapHome | Msg::MapOrbit(_) | Msg::MapPan(_) | Msg::MapLift(_) | Msg::MapZoom(_) => super::map::update(w, msg),
         Msg::UiScale(d) => w.with_view(|v| View { ui_scale: (v.ui_scale + d).clamp(-3, 4), ..v }),

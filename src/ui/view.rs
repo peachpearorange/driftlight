@@ -31,39 +31,67 @@ pub(crate) fn fmt_dist(d: f32) -> String {
     if d >= 10_000.0 { format!("{:.0}km", d / 1000.0) } else if d >= 1000.0 { format!("{:.1}km", d / 1000.0) } else { format!("{:.0}m", d) }
 }
 
-/// Squares along the ship's path ahead, curving with its turn: real
-/// squares in space, square to the path, so they shrink with distance just
-/// as the ship does.
-fn path_markers(me: &Ship, cam: &CamMats, sc: &Screen) -> Vec<Widget> {
-    let speed = me.body.vel.length();
-    if speed < 2.0 {
+/// The controls the autopilot would give `s` for what it's doing now, as far
+/// as they depend only on the ship (a held heading, an orbit or range, a
+/// straight approach in this system); `None` keeps the ship's own.
+fn autopilot_steer(w: &World, s: &Ship) -> Option<Controls> {
+    use crate::sim::ai;
+    if !w.view.autopilot || w.view.engage {
+        return None;
+    }
+    let speed = s.stats().speed;
+    if let Some(dir) = w.view.heading {
+        let aligned = dir.dot(s.body.forward());
+        return Some(Controls { thrust: glam::Vec3::new(0.0, 0.0, -aligned.max(0.0).powi(2)), turn: ai::face(&s.body, dir), ..Controls::default() });
+    }
+    let t = w.view.target?;
+    if w.target_system(t)? != s.system {
+        return None;
+    }
+    let tp = w.target_pos(t)?;
+    if let Some(k) = w.view.keep {
+        return Some(crate::sim::step::keep_station(s, tp, w.target_radius(t), k, false));
+    }
+    let (sys, pos, stop) = crate::sim::step::autopilot_goal(w)?;
+    (sys == s.system && w.view.route.is_empty()).then(|| ai::arrive(&s.body, speed, pos, stop, false))
+}
+
+/// Squares along the path the ship will really fly: its flight model run
+/// ahead with the controls it has now (or its autopilot's). Real squares in
+/// space, square to the path, so they shrink with distance as the ship does.
+fn path_markers(w: &World, me: &Ship, cam: &CamMats, sc: &Screen) -> Vec<Widget> {
+    if me.body.vel.length() < 2.0 || me.warp.is_some() {
         return vec![];
     }
     let r = me.stats().radius.max(4.0);
     let half = r * 0.18;
-    const N: usize = 6;
-    // Two and a half seconds of flight, in even steps.
-    let step = speed * 2.5 / N as f32;
-    let mut dir = me.body.vel / speed;
-    let omega = me.body.rot * me.body.spin;
-    let up0 = me.body.rot * glam::Vec3::Y;
-    let mut at = me.body.pos + dir * r * 1.2;
+    let steer = |s: &Ship| autopilot_steer(w, s);
+    let path = crate::sim::flight::predict(w, me, PATH_SECS, PATH_EVERY, &steer);
+    let n = path.len();
     let mut out = vec![];
-    for k in 0..N {
-        let turn = glam::Quat::from_scaled_axis(omega * (step / speed).min(1.5));
-        dir = (turn * dir).normalize();
-        at += dir * step;
+    for (k, b) in path.iter().enumerate() {
+        // Skip the ones still inside the hull.
+        if b.pos.distance(me.body.pos) < r * 1.2 {
+            continue;
+        }
+        let dir = b.vel.normalize_or(b.forward());
+        let up0 = b.rot * glam::Vec3::Y;
         let side = dir.cross(up0).normalize_or(glam::Vec3::X) * half;
         let up = side.cross(dir).normalize_or(glam::Vec3::Y) * half;
+        let at = b.pos;
         let corners = [at - side - up, at + side - up, at + side + up, at - side + up];
         let Some(px) = corners.iter().map(|&c| cam.project(c, sc.size())).collect::<Option<Vec<Vec2>>>() else { continue };
-        let a = 0.75 * (1.0 - k as f32 / (N as f32 + 1.0));
+        let a = 0.75 * (1.0 - k as f32 / (n as f32 + 1.0));
         for i in 0..4 {
             out.push(line(px[i], px[(i + 1) % 4], GOOD.with_w(a), sc.s));
         }
     }
     out
 }
+
+/// How far ahead the path squares reach, and how often they fall.
+const PATH_SECS: f32 = 2.5;
+const PATH_EVERY: f32 = 0.2;
 
 /// On-screen discs (centre, radius) for the models you can press on, far
 /// first, so nearer ones win.
@@ -145,9 +173,9 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
     v.push(line(c + Vec2::new(k, 0.0), c + Vec2::new(k * 0.4, 0.0), ACCENT, s));
     v.push(line(c - Vec2::new(0.0, k), c - Vec2::new(0.0, k * 0.4), ACCENT, s));
     v.push(line(c + Vec2::new(0.0, k), c + Vec2::new(0.0, k * 0.4), ACCENT, s));
-    // DECISION path-markers [deliberate]: A lane of six small squares runs out ahead of the moving ship along its path, curving with its turn and spanning the next 2.5 s of flight (so it lengthens with speed). They're real squares in space, a fifth of the ship's size and square to the path, so they shrink into the distance like everything else; nothing shows at rest.
-    //   why: the player asked for several same-size squares, scaled to the ship and oriented in space, showing the direction of travel, reaching further the faster it goes.
-    v.extend(path_markers(me, cam, sc));
+    // DECISION path-markers [deliberate]: A lane of small squares, one every 0.2 s of flight, runs out ahead of the moving ship over the next 2.5 s (so it lengthens with speed). They come from running the flight model itself forward, with the controls the ship has now (or the ones its autopilot would give for a heading, orbit, range or approach), so they follow the path it will really fly. They're real squares in space, a fifth of the ship's size and square to the path, so they shrink into the distance; nothing shows at rest or in warp.
+    //   why: the player asked for the squares to match the ship's real future path, closer together.
+    v.extend(path_markers(w, me, cam, sc));
     let command = !w.view.mouse_steer;
     if !command {
         // The guns swivel toward the cursor (the hardware cursor is the

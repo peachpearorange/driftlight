@@ -362,6 +362,7 @@ pub fn new_world(seed: u64) -> World {
             notes: Vec::new(),
             help: false,
             catchup: false,
+            set_speed: None,
             // Direct control lasts only while the right button is held.
             mouse_steer: false,
             zoom: 1.0,

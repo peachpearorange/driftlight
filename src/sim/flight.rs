@@ -100,11 +100,18 @@ fn fly_ship(st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship {
 
     // Rotation: spin eases toward the requested rate.
     let want_spin = c.turn.clamp(Vec3::splat(-1.0), Vec3::splat(1.0)) * Vec3::new(st.turn, st.turn, st.turn * 1.4) * turn_mult;
+    // DECISION spin-coast [deliberate]: The helm spins a ship up quickly (rate 10 a second for the player, 6 for NPCs), and stops it as quickly when you steer the other way; let go of an axis and the spin dies away slowly instead (rate 1.6, about 0.6 s), as a little rotational friction.
+    //   why: the player asked for less space friction, rotation included, so turns carry on a moment after you let go.
     // The player's helm answers a little quicker than an NPC's.
-    let spin = s.body.spin.lerp(want_spin, damp(if s.is_player() { 10.0 } else { 6.0 }, dt));
+    let helm = if s.is_player() { 10.0 } else { 6.0 };
+    let axis = |have: f32, want: f32| {
+        let k = if want == 0.0 { 1.6 } else { helm };
+        have + (want - have) * damp(k, dt)
+    };
+    let spin = Vec3::new(axis(s.body.spin.x, want_spin.x), axis(s.body.spin.y, want_spin.y), axis(s.body.spin.z, want_spin.z));
     let rot = (s.body.rot * Quat::from_euler(glam::EulerRot::YXZ, spin.y * dt, spin.x * dt, spin.z * dt)).normalize();
 
-    // DECISION flight-assist [deliberate]: Ships thrust only forward along the keel (no strafing, no lift, no reverse: pulling back on the throttle brakes) and their velocity follows the nose: sideslip, and any drift backwards, is bled off by the assist at 1.5x the drive's acceleration. With the throttle open, the assist chases the commanded speed. With the throttle closed the ship coasts, losing only 8% of its speed a second; the brake (or a commanded slower speed) sheds speed at 2.5x acceleration, 4x when over top speed (dropping out of a boost).
+    // DECISION flight-assist [deliberate]: Ships thrust only forward along the keel (no strafing, no lift, no reverse: pulling back on the throttle brakes) and their velocity follows the nose: sideslip, and any drift backwards, is bled off by the assist at 1.5x the drive's acceleration. With the throttle open, the assist chases the commanded speed. With the throttle closed the ship coasts, losing only 1.5% of its speed a second; the brake (or a commanded slower speed) sheds speed at 2.5x acceleration, 4x when over top speed (dropping out of a boost).
     //   why: EVE-like flight that carves turns, with little space friction; the player asked for no sideways, vertical or backwards movement.
     //   alt: reverse thrust at 40% (the previous model).
     // Translation: thrust along the keel only; velocity follows the nose.
@@ -125,7 +132,7 @@ fn fly_ship(st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship {
         // Over the drive's top speed (boost just cut out, or webbed): retros.
         along - (st.accel * 4.0 * dt).min(along - top)
     } else if coasting {
-        along * (-0.08 * dt).exp()
+        along * (-0.015 * dt).exp()
     } else {
         let want = if brake { 0.0 } else { -thrust.z * top };
         let shedding = want < along;
@@ -175,7 +182,7 @@ fn fly_ship(st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship {
     }
 }
 
-// DECISION soft-collisions [deliberate]: Collisions are soft, EVE-style: anything overlapping a station, a big rock, a planet, the star or another ship is pushed apart by a spring that grows with the overlap and eased out of it (and the closing speed is damped away), so ships bump and slide off rather than stop dead. Ships shove each other in proportion to their mass (radius cubed). A ship more than 40% of the way in (or 60 m, for big things) is put back on that line. No collision damage.
+// DECISION soft-collisions [deliberate]: Collisions with big things are soft, EVE-style: anything overlapping a station, a planet, the star or another ship is pushed apart by a spring that grows with the overlap and eased out of it (and the closing speed is damped away), so ships bump and slide off rather than stop dead. Ships shove each other in proportion to their mass (radius cubed). A ship more than 40% of the way in (or 60 m, for big things) is put back on that line. No collision damage.
 //   why: the player asked for EVE-like soft collisions; bumps read as physical without ever trapping or killing you.
 //   alt: hard push-out with a rebound and no ship-to-ship contact (the earlier model).
 /// One soft contact: push `s` out of a sphere at `c` (radius `rad`), with
@@ -202,16 +209,81 @@ fn bump(s: Ship, c: Vec3, rad: f32, share: f32, dt: f32) -> Ship {
     Ship { body: Body { pos, vel, ..s.body }, ..s }
 }
 
-/// Everything solid in a system that ships bump off (centre, radius).
-fn obstacles(w: &World, sys: SysId, here: Vec3) -> Vec<(Vec3, f32)> {
+/// Everything big and solid in a system that ships bump off softly
+/// (centre, radius).
+fn obstacles(w: &World, sys: SysId) -> Vec<(Vec3, f32)> {
     w.stations
         .values()
         .filter(|st| st.system == sys)
         .map(|st| (st.pos, STATION_RADIUS * 0.8))
-        .chain(w.asteroids.values().filter(|a| a.system == sys && a.pos.distance_squared(here) < 160.0 * 160.0).map(|a| (a.pos, a.radius * 0.9)))
         .chain(std::iter::once((Vec3::ZERO, w.sys(sys).star.radius)))
         .chain(w.sys(sys).planets.iter().map(|p| (p.pos(w.time), p.radius)))
         .collect()
+}
+
+// DECISION rock-collisions [deliberate]: Asteroids, and the rubble filling their fields, are hard: a ship touching one is put back on its surface (the rock's real shape, not a bounding ball) and loses the speed it had into it, keeping the rest, so it slides along. Ships, stations, planets and the star stay soft bumps.
+//   why: the player flew straight through rocks; a rock you can see should stop you.
+/// Where `p` (a ball of radius `rs`) touches something hard: the point it
+/// must be put back to, and the surface normal there.
+type Touch = (Vec3, Vec3);
+
+/// Touching asteroid `a`?
+fn touch_rock(a: &Asteroid, time: f64, p: Vec3, rs: f32) -> Option<Touch> {
+    let d = p - a.pos;
+    let dist = d.length();
+    if dist >= a.radius + rs || dist < 1e-3 {
+        return None;
+    }
+    let rot = a.rot(time);
+    let form = crate::content::structures::rock_form(a.variant);
+    let local = rot.inverse() * (d / dist);
+    let at = |n: Vec3| n * form.surface(n) * a.radius;
+    let s = at(local);
+    let reach = s.length() + rs;
+    if dist >= reach {
+        return None;
+    }
+    // The surface's normal there, from two nearby points on it.
+    let t1 = local.any_orthonormal_vector();
+    let t2 = local.cross(t1);
+    let e = 0.06;
+    let n = (at((local + t1 * e).normalize()) - s).cross(at((local + t2 * e).normalize()) - s).normalize_or(local);
+    let n = if n.dot(local) < 0.0 { -n } else { n };
+    Some((a.pos + d / dist * reach, (rot * n).normalize()))
+}
+
+/// Touching any rock of a field's rubble near `p`?
+fn touch_rubble(w: &World, sys: SysId, p: Vec3, rs: f32) -> Vec<Touch> {
+    w.sys(sys)
+        .fields
+        .iter()
+        .filter(|&&fi| w.galaxy.fields[fi].center.distance(p) < w.galaxy.fields[fi].radius * 1.2 + 250.0)
+        .flat_map(|&fi| {
+            let f = &w.galaxy.fields[fi];
+            (0..RUBBLE_PER_FIELD).filter_map(move |k| {
+                let (c, rot) = rubble(f, fi, k, w.time);
+                (c.distance_squared(p) < (190.0 + rs) * (190.0 + rs)).then_some((k, c, rot))
+            })
+        })
+        .flat_map(|(k, c, rot)| {
+            let local = rot.inverse() * (p - c);
+            crate::content::structures::debris_layout((k % 4) as u8).iter().filter_map(move |pb| {
+                let d = local - pb.at;
+                let reach = pb.solid() + rs;
+                let dist = d.length();
+                (dist < reach && dist > 1e-3).then(|| {
+                    let n = rot * (d / dist);
+                    (c + rot * pb.at + n * reach, n)
+                })
+            })
+        })
+        .collect()
+}
+
+/// Put a ship back outside a hard surface, keeping its slide along it.
+fn rebound(s: Ship, (to, n): Touch) -> Ship {
+    let into = s.body.vel.dot(n).min(0.0);
+    Ship { body: Body { pos: to, vel: s.body.vel - n * into * 1.1, ..s.body }, ..s }
 }
 
 /// Ships by system, for ship-to-ship bumps: (id, position, radius).
@@ -225,14 +297,42 @@ fn crowd(w: &World, skip: Option<Id>) -> Crowd {
 }
 
 fn collide(w: &World, crowd: &Crowd, s: Ship, dt: f32) -> Ship {
-    let (sys, here) = (s.system, s.body.pos);
-    let s = obstacles(w, sys, here).into_iter().fold(s, |s, (c, rad)| bump(s, c, rad, 1.0, dt));
-    let (me, r) = (s.id, s.stats().radius);
+    let (sys, here, r) = (s.system, s.body.pos, s.stats().radius);
+    let s = obstacles(w, sys).into_iter().fold(s, |s, (c, rad)| bump(s, c, rad, 1.0, dt));
+    let s = w.asteroids.values().filter(|a| a.system == sys && a.pos.distance_squared(here) < (a.radius + r) * (a.radius + r)).fold(s, |s, a| match touch_rock(a, w.time, s.body.pos, r) {
+        Some(t) => rebound(s, t),
+        None => s,
+    });
+    let s = touch_rubble(w, sys, s.body.pos, r).into_iter().fold(s, rebound);
+    let me = s.id;
     let mass = |x: f32| x * x * x;
     crowd.get(&sys).into_iter().flatten().filter(|(id, p, ro)| *id != me && p.distance_squared(here) < (r + ro) * (r + ro)).fold(s, |s, &(_, p, ro)| {
         let share = mass(ro) / (mass(ro) + mass(r));
         bump(s, p, ro, share, dt)
     })
+}
+
+/// Where `s` will be over the next `secs` seconds, sampled every `every`
+/// seconds, flying the real flight model: `steer` gives the controls at each
+/// moment (an autopilot's), or `None` to hold the ones it has now.
+pub fn predict(w: &World, s: &Ship, secs: f32, every: f32, steer: &dyn Fn(&Ship) -> Option<Controls>) -> Vec<Body> {
+    let st = effective_stats(w, s);
+    let dt = 1.0 / 30.0;
+    let per = (every / dt).round().max(1.0) as usize;
+    let steps = (secs / dt).round() as usize;
+    // Only what flight reads; skip the rest of the ship's state.
+    let mut sh = Ship { mounts: vec![], ..s.clone() };
+    let mut out = Vec::with_capacity(steps / per + 1);
+    for k in 1..=steps {
+        if let Some(c) = steer(&sh) {
+            sh.controls = Controls { fire: false, fire2: false, ..c };
+        }
+        sh = fly_ship(&st, 0.0, sh, dt);
+        if k % per == 0 {
+            out.push(sh.body);
+        }
+    }
+    out
 }
 
 /// Begin aligning `id` for a warp to `to`. Errors say why it can't.

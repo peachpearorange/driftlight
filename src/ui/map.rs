@@ -51,10 +51,6 @@ fn system_cam(sys: &StarSystem, yaw: f32) -> MapCam {
     MapCam { yaw, pitch: 0.62, dist: sys.extent() * 2.3, focus: Vec3::ZERO, roll: 0.0 }
 }
 
-fn galaxy_cam(w: &World, yaw: f32) -> MapCam {
-    MapCam { yaw, pitch: 0.85, dist: 150.0, focus: w.sys(w.here()).map3() * 0.4, roll: 0.0 }
-}
-
 /// Start a camera move from further out and higher up, so the view swoops in.
 fn swoop(c: MapCam) -> MapCam {
     MapCam { dist: c.dist * 1.9, yaw: c.yaw - 0.7, pitch: (c.pitch + 0.35).min(1.5), ..c }
@@ -62,9 +58,59 @@ fn swoop(c: MapCam) -> MapCam {
 
 fn zoom_range(w: &World, mv: &MapView) -> (f32, f32) {
     match mv.scope {
-        MapScope::System => (120.0, w.sys(mv.sys).extent() * 7.0),
-        MapScope::Galaxy => (12.0, 520.0),
+        MapScope::System => (120.0, w.sys(mv.sys).extent() * SYS_OUT),
+        MapScope::Galaxy => (GAL_IN, 520.0),
     }
+}
+
+// DECISION map-one-zoom [deliberate]: The system and galaxy maps are one continuous space: each system sits in the galaxy at a scale where its full zoom-out (7 times its extent) is exactly the galaxy's closest view (12 map units), so crossing between them converts the camera exactly, with no jump. Over the last stretch of zooming out of a system (2 to 7 extents) its overlay fades out as the galaxy's (and its veil) fades in, drawn through the same camera, and the system's real scene stays drawn under the galaxy. Zooming in on the galaxy draws the view toward the nearest system, which you then sink into.
+//   why: the player found the cut between the system and multi-system views jarring and asked for one view with smooth fades.
+//   alt: two zooms joined by a cut at the limit (the previous scheme).
+/// The system map's farthest zoom, in extents of the system.
+const SYS_OUT: f32 = 7.0;
+/// The galaxy map's closest zoom, in map units.
+const GAL_IN: f32 = 12.0;
+
+/// Metres per galaxy-map unit round system `sys`.
+fn gal_scale(w: &World, sys: SysId) -> f32 {
+    w.sys(sys).extent() * SYS_OUT / GAL_IN
+}
+
+/// A system-map camera (metres, round `sys`) as the galaxy camera seeing the same.
+fn to_galaxy(w: &World, sys: SysId, c: MapCam) -> MapCam {
+    MapCam { focus: w.sys(sys).map3() + c.focus / gal_scale(w, sys), dist: c.dist / gal_scale(w, sys), ..c }
+}
+
+/// A galaxy camera as the system-map camera (metres, round `sys`) seeing the same.
+fn to_system(w: &World, sys: SysId, c: MapCam) -> MapCam {
+    MapCam { focus: (c.focus - w.sys(sys).map3()) * gal_scale(w, sys), dist: c.dist * gal_scale(w, sys), ..c }
+}
+
+/// The map's camera as now shown, in the system map's metres (for drawing
+/// the system's real scene in either scope).
+pub fn system_view(w: &World) -> MapCam {
+    let mv = &w.view.map;
+    match mv.scope {
+        MapScope::System => mv.shown,
+        MapScope::Galaxy => to_system(w, mv.sys, mv.shown),
+    }
+}
+
+/// The map's camera as now shown, in galaxy units.
+fn galaxy_view(w: &World) -> MapCam {
+    let mv = &w.view.map;
+    match mv.scope {
+        MapScope::System => to_galaxy(w, mv.sys, mv.shown),
+        MapScope::Galaxy => mv.shown,
+    }
+}
+
+/// How far the view has risen from the system into the galaxy: 0 all
+/// system, 1 all galaxy.
+pub fn galaxy_blend(w: &World) -> f32 {
+    let d = system_view(w).dist / w.sys(w.view.map.sys).extent();
+    let t = ((d.ln() - 2f32.ln()) / (SYS_OUT.ln() - 2f32.ln())).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 // DECISION map-zooms-out [deliberate]: The map is another camera on the same scene, not a separate screen: pressing M starts it exactly where the flight camera is and eases it out to about 12 km, looking down on the spot your ship was at (which stays the map's focus; the ship flies on). Closing it resumes flight at once (the map's overlays go with it) while the camera blends back in to the chase camera over 0.9 s. Both cameras share one field of view.
@@ -117,17 +163,20 @@ pub fn update(w: World, msg: Msg) -> World {
     let mv = w.view.map;
     let c = mv.cam;
     let mv = match msg {
+        // The scope buttons glide there through the one zoom.
         Msg::MapScope(MapScope::Galaxy) if mv.scope != MapScope::Galaxy => {
-            let cam = galaxy_cam(&w, c.yaw);
-            MapView { scope: MapScope::Galaxy, cam, shown: swoop(cam), sel: Some(MapSel::System(mv.sys)), ..mv }
+            let cam = MapCam { focus: w.sys(mv.sys).map3(), dist: 70.0, pitch: c.pitch.max(0.6), roll: 0.0, ..c };
+            MapView { scope: MapScope::Galaxy, cam, shown: to_galaxy(&w, mv.sys, mv.shown), sel: Some(MapSel::System(mv.sys)), follow: false, ..mv }
         }
         Msg::MapScope(MapScope::System) if mv.scope != MapScope::System => {
             let sys = match mv.sel {
                 Some(MapSel::System(s)) => s,
                 _ => mv.sys,
             };
-            show_system(&w, mv, sys)
+            MapView { shown: to_system(&w, sys, mv.shown), ..show_system(&w, mv, sys) }
         }
+        // Already in the system but risen most of the way out: back down.
+        Msg::MapScope(MapScope::System) => MapView { cam: MapCam { yaw: c.yaw, ..system_cam(w.sys(mv.sys), c.yaw) }, follow: false, ..mv },
         Msg::MapShow(sys) => show_system(&w, mv, sys),
         Msg::MapSelect(sel) => MapView { sel, follow: mv.follow && sel == mv.sel, ..mv },
         Msg::MapFocus => match mv.sel.and_then(|s| sel_pos(&w, &mv, s)) {
@@ -170,27 +219,31 @@ pub fn update(w: World, msg: Msg) -> World {
             let k = c.dist * 0.00156;
             MapView { cam: MapCam { focus: c.focus + Vec3::Y * d * k, ..c }, follow: false, ..mv }
         }
-        // DECISION map-zoom-merge [deliberate]: The system and galaxy maps are one zoom: zooming out past a whole system rises into the galaxy (centred on that system), and zooming in on the galaxy past its closest view drops into the system nearest the middle of the screen (the selected one, if any). The scope buttons and Tab still jump straight there.
-        //   why: the player asked for the system and galaxy views to merge by zoom level alone.
         Msg::MapZoom(n) => {
             let (lo, hi) = zoom_range(&w, &mv);
             let want = c.dist * 0.85f32.powf(n);
             match mv.scope {
-                MapScope::System if want > hi * 1.001 && c.dist >= hi * 0.999 => {
-                    let cam = MapCam { dist: 22.0, ..galaxy_cam(&w, c.yaw) };
-                    let cam = MapCam { focus: w.sys(mv.sys).map3(), pitch: c.pitch, ..cam };
-                    MapView { scope: MapScope::Galaxy, cam, shown: MapCam { dist: 9.0, ..cam }, sel: Some(MapSel::System(mv.sys)), follow: false, ..mv }
+                // Out past the whole system: carry on up into the galaxy.
+                MapScope::System if want > hi * 1.001 => MapView {
+                    scope: MapScope::Galaxy,
+                    cam: MapCam { dist: want / gal_scale(&w, mv.sys), ..to_galaxy(&w, mv.sys, c) },
+                    shown: to_galaxy(&w, mv.sys, mv.shown),
+                    sel: Some(MapSel::System(mv.sys)),
+                    follow: false,
+                    ..mv
+                },
+                // In past the galaxy's closest: down into the nearest system.
+                MapScope::Galaxy if want < lo * 0.999 => {
+                    let sys = nearest_system(&w, &mv, c.focus);
+                    let cam = MapCam { dist: want * gal_scale(&w, sys), ..to_system(&w, sys, c) };
+                    let sel = (sys == w.here()).then_some(w.view.target.map(MapSel::Object)).flatten().or(Some(MapSel::Star(sys)));
+                    MapView { scope: MapScope::System, sys, cam, shown: to_system(&w, sys, mv.shown), sel, follow: false, ..mv }
                 }
-                MapScope::Galaxy if want < lo * 0.999 && c.dist <= lo * 1.001 => {
-                    let sys = match mv.sel {
-                        Some(MapSel::System(s)) if w.sys(s).map3().distance(c.focus) < 25.0 => s,
-                        _ => w.galaxy.systems.iter().min_by(|a, b| a.map3().distance(c.focus).total_cmp(&b.map3().distance(c.focus))).map_or(mv.sys, |s| s.id),
-                    };
-                    let mut m = show_system(&w, mv, sys);
-                    let ext = w.sys(sys).extent();
-                    m.cam = MapCam { dist: ext * 6.0, yaw: c.yaw, pitch: c.pitch.min(1.2), ..m.cam };
-                    m.shown = MapCam { dist: ext * 12.0, ..m.cam };
-                    m
+                // Closing in on the galaxy: drift toward the system ahead.
+                MapScope::Galaxy if n > 0.0 && want < lo * 4.0 => {
+                    let sys = nearest_system(&w, &mv, c.focus);
+                    let k = (1.0 - want / (lo * 4.0)).clamp(0.0, 1.0) * 0.5 + 0.15;
+                    MapView { cam: MapCam { dist: want.max(lo), focus: c.focus.lerp(w.sys(sys).map3(), k), ..c }, sys, ..mv }
                 }
                 _ => MapView { cam: MapCam { dist: want.clamp(lo, hi), ..c }, ..mv },
             }
@@ -198,6 +251,15 @@ pub fn update(w: World, msg: Msg) -> World {
         _ => mv,
     };
     w.with_view(|v| View { map: mv, ..v })
+}
+
+/// The system the galaxy view is closing in on: the selected one if it's
+/// near the middle, else the nearest to `focus`.
+fn nearest_system(w: &World, mv: &MapView, focus: Vec3) -> SysId {
+    match mv.sel {
+        Some(MapSel::System(s)) if w.sys(s).map3().distance(focus) < 6.0 => s,
+        _ => w.galaxy.systems.iter().min_by(|a, b| a.map3().distance(focus).total_cmp(&b.map3().distance(focus))).map_or(mv.sys, |s| s.id),
+    }
 }
 
 /// Ease the map camera toward where it's headed (runs every frame).
@@ -298,6 +360,30 @@ fn fade(c: Vec4, a: f32) -> Vec4 {
     c * Vec4::new(1.0, 1.0, 1.0, a)
 }
 
+/// The camera's right, in the world.
+fn sys_right(cam: &CamMats) -> Vec3 {
+    cam.view.inverse().transform_vector3(Vec3::X)
+}
+
+/// Widgets with their colours faded by `a`.
+fn fade_all(ws: Vec<Widget>, a: f32) -> Vec<Widget> {
+    let f = |c: Vec4| c * Vec4::new(1.0, 1.0, 1.0, a);
+    ws.into_iter()
+        .map(|wd| match wd {
+            Widget::Fill { r, c } => Widget::Fill { r, c: f(c) },
+            Widget::Grad { r, top, bottom } => Widget::Grad { r, top: f(top), bottom: f(bottom) },
+            Widget::Frame { r, c } => Widget::Frame { r, c: f(c) },
+            Widget::Text { at, text, c, c2, scale } => Widget::Text { at, text, c: f(c), c2: f(c2), scale },
+            Widget::Icon { at, icon, tint, scale } => Widget::Icon { at, icon, tint: f(tint), scale },
+            Widget::Line { a: p, b, c, width } => Widget::Line { a: p, b, c: f(c), width },
+            Widget::Disc { at, r, inner, outer } => Widget::Disc { at, r, inner: f(inner), outer: f(outer) },
+            Widget::Ball { at, r, c, light } => Widget::Ball { at, r, c: f(c), light },
+            Widget::Arc { at, r0, r1, a0, a1, inner, outer } => Widget::Arc { at, r0, r1, a0, a1, inner: f(inner), outer: f(outer) },
+            other => other,
+        })
+        .collect()
+}
+
 /// A round number near `x` (1, 2 or 5 times a power of ten).
 fn nice(x: f32) -> f32 {
     let p = 10f32.powf(x.log10().floor());
@@ -313,17 +399,33 @@ fn fmt_km(d: f32) -> String {
 
 pub fn view(w: &World, sc: &Screen) -> Vec<Widget> {
     let mv = &w.view.map;
-    let cam = map_camera(&mv.shown, sc.w / sc.h);
-    let mut pen = Pen { cam: &cam, sc, out: vec![] };
+    let g = galaxy_blend(w);
+    let sys_view = system_view(w);
+    let sys_cam = map_camera(&sys_view, sc.w / sc.h);
+    let gal_cam = map_camera(&galaxy_view(w), sc.w / sc.h);
     let full = Rect::new(0.0, 0.0, sc.w, sc.h);
-    if mv.scope == MapScope::Galaxy {
-        // Nearly opaque: the flight scene only glimmers through.
-        pen.out.push(Widget::Grad { r: full, top: Vec4::new(0.012, 0.022, 0.05, 0.955), bottom: Vec4::new(0.0, 0.006, 0.018, 0.975) });
+    let mut out = vec![];
+    // The galaxy's veil thickens as the view rises out of the system:
+    // nearly opaque, so the system below only glimmers through.
+    if g > 0.0 {
+        out.push(Widget::Grad { r: full, top: Vec4::new(0.012, 0.022, 0.05, 0.955 * g), bottom: Vec4::new(0.0, 0.006, 0.018, 0.975 * g) });
     }
-    let picks = match mv.scope {
-        MapScope::System => system(w, &mut pen, mv.sys),
-        MapScope::Galaxy => galaxy(w, &mut pen),
-    };
+    // Both layers through the same view, each faded by its share.
+    let mut sys_picks = vec![];
+    let mut gal_picks = vec![];
+    if g < 1.0 {
+        let mut pen = Pen { cam: &sys_cam, sc, out: vec![] };
+        sys_picks = system(w, &mut pen, mv.sys);
+        focus_marker(&mut pen, sys_view.focus);
+        out.extend(fade_all(pen.out, 1.0 - g));
+    }
+    if g > 0.0 {
+        let mut pen = Pen { cam: &gal_cam, sc, out: vec![] };
+        gal_picks = galaxy(w, &mut pen);
+        out.extend(fade_all(pen.out, g));
+    }
+    let (cam, picks) = if g < 0.5 { (&sys_cam, sys_picks) } else { (&gal_cam, gal_picks) };
+    let mut pen = Pen { cam, sc, out };
     let hover = picks.iter().filter(|p| hot_rect(p).contains(sc.mouse)).min_by(|a, b| a.depth.total_cmp(&b.depth)).map(|p| p.sel);
     let s = sc.s;
     // Selection and hover brackets.
@@ -339,9 +441,6 @@ pub fn view(w: &World, sc: &Screen) -> Vec<Widget> {
     let mut picks = picks;
     picks.sort_by(|a, b| b.depth.total_cmp(&a.depth));
     pen.out.extend(picks.iter().map(|p| Widget::Hot { r: hot_rect(p), msg: Msg::MapSelect(Some(p.sel)) }));
-    if mv.scope == MapScope::System {
-        focus_marker(&mut pen, mv);
-    }
     let mut v = pen.out;
     v.extend(chrome(w, sc));
     v.extend(sel_panel(w, sc));
@@ -353,46 +452,35 @@ pub fn view(w: &World, sc: &Screen) -> Vec<Widget> {
 
 // DECISION map-focus-marker [deliberate]: The system map always marks its focus point: a reticle, range rings at round distances in the focus's own horizontal plane (labelled, each set fading in and out smoothly as the zoom changes, never popping at a threshold), and a stalk down to the system plane with the height.
 //   why: the player asked for scale and distance indicators at the focused point, so the view always centres on something visible and distances read at a glance.
-fn focus_marker(pen: &mut Pen, mv: &MapView) {
+fn focus_marker(pen: &mut Pen, f: Vec3) {
     let s = pen.sc.s;
-    let f = mv.shown.focus;
     let ppu = pen.scale_at(f);
     if ppu <= 0.0 {
         return;
     }
     let c = Vec4::new(0.55, 0.95, 1.0, 1.0);
-    // Rings at round steps (1, 2, 5 x 10^n), each family fading in and out
-    // smoothly with its spacing on screen, so zooming never pops them.
-    let right = mv.shown.rot() * Vec3::X;
+    // Rings at round distances (1, 2, 5 x 10^n), each fading in and out by
+    // its own size on screen: zooming out, the innermost goes first, and
+    // new ones grow in from the edge.
+    let right = sys_right(pen.cam);
     let along = Vec3::new(right.x, 0.0, right.z).normalize_or(Vec3::X);
     let smooth = |a: f32, b: f32, x: f32| {
         let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     };
     let raw = pen.sc.h * 0.11 / ppu;
-    let base = 10f32.powf(raw.log10().floor() - 1.0);
-    let mut rings: Vec<(f32, f32)> = vec![];
-    for d in 0..4 {
-        for m in [1.0, 2.0, 5.0] {
-            let step = base * 10f32.powi(d) * m;
-            let gap = step * ppu / s;
-            let wgt = smooth(22.0, 55.0, gap) * (1.0 - smooth(130.0, 260.0, gap));
-            if wgt <= 0.01 {
-                continue;
-            }
-            for k in 1..=4 {
-                let r = step * k as f32;
-                let a = (0.42 - 0.08 * k as f32) * wgt;
-                match rings.iter_mut().find(|x| (x.0 - r).abs() < r * 1e-3) {
-                    Some(x) => x.1 = x.1.max(a),
-                    None => rings.push((r, a)),
-                }
-            }
-        }
-    }
+    let lo = 10f32.powf((pen.sc.h * 0.02 / ppu).log10().floor());
+    let rings: Vec<(f32, f32)> = (0..6)
+        .flat_map(|d| [1.0, 2.0, 5.0].map(|m| lo * 10f32.powi(d) * m))
+        .filter_map(|r| {
+            let px = r * ppu;
+            let a = 0.34 * smooth(14.0 * s, 40.0 * s, px) * (1.0 - smooth(pen.sc.h * 0.32, pen.sc.h * 0.62, px));
+            (a > 0.005).then_some((r, a))
+        })
+        .collect();
     for &(r, a) in &rings {
         pen.circle(f, r, Quat::IDENTITY, fade(c, a), s * 0.9, 72);
-        if a > 0.06 {
+        if a > 0.04 {
             if let Some(p) = pen.at(f + along * r) {
                 pen.label(p + Vec2::new(2.0 * s, -9.0 * s), fmt_km(r), fade(c, (a * 2.2).min(0.75)));
             }
@@ -422,15 +510,17 @@ fn chrome(w: &World, sc: &Screen) -> Vec<Widget> {
     let s = sc.s;
     let l = sc.line();
     let mv = &w.view.map;
+    // What it reads as: the galaxy once the view is more than half risen into it.
+    let scope = if galaxy_blend(w) >= 0.5 { MapScope::Galaxy } else { MapScope::System };
     let mut v = vec![];
     let r = Rect::new(8.0 * s, 8.0 * s, 190.0 * s, l * 3.0 + 6.0 * s);
     v.extend(panel(r));
-    let title = match mv.scope {
+    let title = match scope {
         MapScope::System => format!("{} SYSTEM", w.sys(mv.sys).name),
         MapScope::Galaxy => "THE GALAXY".to_string(),
     };
-    v.extend(labelled(r.x + 4.0 * s, r.y + 4.0 * s, s, if mv.scope == MapScope::System { Icon::Star } else { Icon::Route }, title, ACCENT));
-    let sub = match mv.scope {
+    v.extend(labelled(r.x + 4.0 * s, r.y + 4.0 * s, s, if scope == MapScope::System { Icon::Star } else { Icon::Route }, title, ACCENT));
+    let sub = match scope {
         MapScope::System if mv.sys == w.here() => "YOU ARE HERE".to_string(),
         MapScope::System => match w.galaxy.route(w.here(), mv.sys) {
             Some(r) => format!("{} JUMP{} AWAY", r.len(), if r.len() == 1 { "" } else { "S" }),
@@ -441,10 +531,10 @@ fn chrome(w: &World, sc: &Screen) -> Vec<Widget> {
     v.push(text(r.x + 15.0 * s, r.y + 4.0 * s + l, sub, DIM));
     let bw = 60.0 * s;
     let by = r.y + 4.0 * s + 2.0 * l - s;
-    v.push(button(Rect::new(r.x + 4.0 * s, by, bw, l), "SYSTEM", Msg::MapScope(MapScope::System), mv.scope != MapScope::System));
-    v.push(button(Rect::new(r.x + 8.0 * s + bw, by, bw, l), "GALAXY", Msg::MapScope(MapScope::Galaxy), mv.scope != MapScope::Galaxy));
+    v.push(button(Rect::new(r.x + 4.0 * s, by, bw, l), "SYSTEM", Msg::MapScope(MapScope::System), scope != MapScope::System));
+    v.push(button(Rect::new(r.x + 8.0 * s + bw, by, bw, l), "GALAXY", Msg::MapScope(MapScope::Galaxy), scope != MapScope::Galaxy));
     v.push(button(Rect::new(r.x + 12.0 * s + 2.0 * bw, by, 50.0 * s, l), "CLOSE", Msg::ToggleMap, true));
-    if mv.scope == MapScope::Galaxy {
+    if scope == MapScope::Galaxy {
         // Faction legend.
         let n = w.galaxy.factions.len() as f32;
         let lr = Rect::new(8.0 * s, sc.h - l * (n + 1.0) - 14.0 * s, 170.0 * s, l * (n + 1.0) + 4.0 * s);
