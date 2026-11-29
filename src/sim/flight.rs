@@ -317,7 +317,8 @@ fn collide(w: &World, crowd: &Crowd, s: Ship, dt: f32) -> Ship {
 /// moment (an autopilot's), or `None` to hold the ones it has now.
 pub fn predict(w: &World, s: &Ship, secs: f32, every: f32, steer: &dyn Fn(&Ship) -> Option<Controls>) -> Vec<Body> {
     let st = effective_stats(w, s);
-    let dt = 1.0 / 30.0;
+    // The sim's own fixed step, so the prediction is the flight it will fly.
+    let dt = 1.0 / 60.0;
     let per = (every / dt).round().max(1.0) as usize;
     let steps = (secs / dt).round() as usize;
     // Only what flight reads; skip the rest of the ship's state.

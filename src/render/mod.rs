@@ -570,7 +570,7 @@ impl Renderer {
                             sprites.push(Sprite::Point { pos: p, size: size * (1.0 + 3.0 * it.charge), color: Vec3::new(0.5, 0.7, 1.0) * it.charge * 0.8 });
                         }
                         if let Some((vel, omega)) = it.trail {
-                            sprites.extend(trail(p, vel, omega, g.size * it.scale * 0.8, g.color.lerp(Vec3::ONE, 0.35) * alpha.max(0.4)));
+                            sprites.extend(trail(p, axis, vel, omega, g.size * it.scale * 0.8, g.color.lerp(Vec3::ONE, 0.35) * alpha.max(0.4)));
                         }
                         continue;
                     }
@@ -900,32 +900,40 @@ fn cone_quads(pos: Vec3, axis: Vec3, len: f32, radius: f32, color: Vec3) -> Vec<
     out
 }
 
-// DECISION engine-trails [deliberate]: Moving ships draw glowing trails from each engine, EVE-style: soft ribbons about as wide as the nozzle, spreading to three times that and fading over 1.8 s of flight. They're worked out from the ship's present velocity and turn rate (traced backwards, curving as the ship has been turning), so they need no history.
-//   why: the player asked for EVE's thruster trails and found thin, laser-like ones looked bad, so they're soft ribbons with no hot core line; deriving them from the state keeps the world free of per-frame visual history.
-/// A trail behind an engine at `p` (camera-relative): segments traced back
-/// along the path the engine took, curving with the turn `omega` (world
-/// angular velocity, rad/s).
-fn trail(p: Vec3, vel: Vec3, omega: Vec3, width: f32, color: Vec3) -> Vec<Sprite> {
+// DECISION engine-trails [deliberate]: Moving ships draw glowing trails from each engine: soft ribbons about as wide as the nozzle, spreading to three times that and fading over 1.8 s. Each point of a trail is exhaust: it left the nozzle with the ship's velocity at that moment plus a kick of 40 m/s out of the back of the engine, and has coasted on that ever since. So a steady ship trails a straight 72 m wake, and a turning one flings its wake outward from the curve. The past is worked out from the ship's present velocity and turn rate (traced backwards), so trails need no history.
+//   why: the player asked for trails thrown backwards with each point carrying its own starting velocity, rather than a line painted where the ship had been.
+//   alt: trails fixed in space along the path the engine took (the previous look, EVE-style).
+/// A trail behind an engine at `p` (camera-relative) whose exhaust leaves
+/// along `aft`: exhaust puffs emitted over the last 1.8 s, each emitted
+/// from where the engine was (traced back along a path curving with the
+/// turn `omega`, world angular velocity in rad/s) and coasting since at the
+/// ship's velocity then plus the exhaust kick.
+fn trail(p: Vec3, aft: Vec3, vel: Vec3, omega: Vec3, width: f32, color: Vec3) -> Vec<Sprite> {
     let speed = vel.length();
     if speed < 4.0 {
         return vec![];
     }
     const N: usize = 24;
+    const KICK: f32 = 40.0;
     let span = 1.8;
     let dt = span / N as f32;
     let fade_in = ((speed - 4.0) / 30.0).clamp(0.0, 1.0);
     let back = Quat::from_scaled_axis(-omega * dt);
-    let mut v = vel;
-    let mut at = p;
+    // Walk back in time: the engine's past place, velocity and nozzle.
+    let (mut v, mut a, mut at) = (vel, aft, p);
+    let mut prev = p;
     let mut out = Vec::with_capacity(N);
     for k in 0..N {
         v = back * v;
-        let next = at - v * dt;
-        let age = (k as f32 + 0.5) / N as f32;
-        let f = 1.0 - age;
+        a = back * a;
+        at -= v * dt;
+        let age = (k + 1) as f32 * dt;
+        // Emitted at `at` with the ship's velocity then plus the kick.
+        let puff = at + (v + a * KICK) * age;
+        let f = 1.0 - (k as f32 + 0.5) / N as f32;
         // Bright and tight at the nozzle, spreading and dimming behind.
-        out.push(Sprite::Ribbon { a: at, b: next, width: width * (0.8 + 2.2 * age), color: color * (f.powf(1.5) * 0.42 * fade_in) });
-        at = next;
+        out.push(Sprite::Ribbon { a: prev, b: puff, width: width * (0.8 + 2.2 * (1.0 - f)), color: color * (f.powf(1.5) * 0.42 * fade_in) });
+        prev = puff;
     }
     out
 }

@@ -200,13 +200,24 @@ pub fn messages(w: &World, input: &Input) -> Vec<Msg> {
     out
 }
 
-// DECISION cursor-aim [deliberate]: Under direct control the guns aim along the ray under the cursor, out to the target's range if the ray passes within about 14 degrees of it, else 900 m; mounts swivel up to `GIMBAL` toward that.
+// DECISION aim-cap [deliberate]: Under direct control the green aim pip follows the cursor exactly out to 11% of the screen height from the centre (about the guns' swivel) and stops there; the guns aim through the pip, while the cursor beyond it only steers harder.
+//   why: the pip used to show the gimbal's true aim, which kept creeping outward past its limit as the chase camera lagged a hard turn; the player wanted a plain cap.
+/// The cursor held within `AIM_CAP` of the screen centre.
+pub fn aim_point(mouse: Vec2, screen: Vec2) -> Vec2 {
+    let c = screen * 0.5;
+    c + (mouse - c).clamp_length_max(screen.y * AIM_CAP)
+}
+
+/// How far the aim pip may stray from the centre, in screen heights.
+pub const AIM_CAP: f32 = 0.11;
+
+// DECISION cursor-aim [deliberate]: Under direct control the guns aim along the ray under the aim pip (the capped cursor), out to the target's range if the ray passes within about 14 degrees of it, else 900 m; mounts swivel up to `GIMBAL` toward that.
 //   why: what's under the cursor is what gets hit, so the aim never waits on the ship (or the camera) to finish turning.
 /// Where the pointer aims the guns under direct control: along the ray under the
 /// cursor, out to the target if the ray passes near it, else a set range.
 fn cursor_aim(w: &World, me: &Ship, input: &Input) -> Vec3 {
     let cam = super::camera::camera(w, input.screen.x / input.screen.y);
-    let ray = cam.ray(input.mouse, input.screen);
+    let ray = cam.ray(aim_point(input.mouse, input.screen), input.screen);
     let range = w
         .view
         .target

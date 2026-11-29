@@ -65,7 +65,21 @@ fn path_markers(w: &World, me: &Ship, cam: &CamMats, sc: &Screen) -> Vec<Widget>
     }
     let r = me.stats().radius.max(4.0);
     let half = r * 0.18;
-    let steer = |s: &Ship| autopilot_steer(w, s);
+    // DECISION path-assumptions [deliberate]: Under manual flight the squares assume you're about to let go of W or S (so the helm holds the speed you have now, or the set speed if you've already let go) and that the ship keeps turning exactly as fast as it is turning now on any axis you're still steering (one you've let go of coasts down, as it will). Under the autopilot they follow what the autopilot would do.
+    //   why: the player wanted the squares to show where letting go of the throttle takes you, and found they whipped about when a fresh steer (the right button) began, as they modelled the spin-up and the controls of that instant held for 2.5 s.
+    //   alt: the controls held as they are this instant (the previous behaviour).
+    let fixed = (!w.view.autopilot || w.view.engage).then(|| {
+        let st = crate::sim::flight::effective_stats(w, me);
+        let top = me.stats().speed;
+        let set = w.view.set_speed.unwrap_or_else(|| (me.body.vel.dot(me.body.forward()) / top).clamp(0.0, 1.0));
+        let set = if set < 0.02 { 0.0 } else { set };
+        let rates = glam::Vec3::new(st.turn, st.turn, st.turn * 1.4).max(glam::Vec3::splat(1e-3));
+        // Held axes keep their present spin; released ones coast down.
+        let held = me.controls.turn.abs().cmpgt(glam::Vec3::ZERO);
+        let turn = glam::Vec3::select(held, (me.body.spin / rates).clamp(glam::Vec3::splat(-1.0), glam::Vec3::splat(1.0)), glam::Vec3::ZERO);
+        Controls { thrust: glam::Vec3::new(0.0, 0.0, -set), turn, ..me.controls }
+    });
+    let steer = |s: &Ship| fixed.or_else(|| autopilot_steer(w, s));
     let path = crate::sim::flight::predict(w, me, PATH_SECS, PATH_EVERY, &steer);
     let n = path.len();
     let mut out = vec![];
@@ -166,24 +180,15 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
     // Ship status.
     v.extend(status(w, me, sc));
 
-    // Crosshair & virtual stick.
+    // Virtual stick (no crosshair: the screen centre marks nothing in particular).
     let c = sc.size() * 0.5;
-    let k = 6.0 * s;
-    v.push(line(c - Vec2::new(k, 0.0), c - Vec2::new(k * 0.4, 0.0), ACCENT, s));
-    v.push(line(c + Vec2::new(k, 0.0), c + Vec2::new(k * 0.4, 0.0), ACCENT, s));
-    v.push(line(c - Vec2::new(0.0, k), c - Vec2::new(0.0, k * 0.4), ACCENT, s));
-    v.push(line(c + Vec2::new(0.0, k), c + Vec2::new(0.0, k * 0.4), ACCENT, s));
-    // DECISION path-markers [deliberate]: A lane of small squares, one every 0.2 s of flight, runs out ahead of the moving ship over the next 2.5 s (so it lengthens with speed). They come from running the flight model itself forward, with the controls the ship has now (or the ones its autopilot would give for a heading, orbit, range or approach), so they follow the path it will really fly. They're real squares in space, a fifth of the ship's size and square to the path, so they shrink into the distance; nothing shows at rest or in warp.
+    // DECISION path-markers [deliberate]: A lane of small squares, one every 0.2 s of flight, runs out ahead of the moving ship over the next 2.5 s (so it lengthens with speed). They come from running the flight model itself forward, on the assumptions in path-assumptions (or with the controls its autopilot would give for a heading, orbit, range or approach), so they follow the path it will really fly. They're real squares in space, a fifth of the ship's size and square to the path, so they shrink into the distance; nothing shows at rest or in warp.
     //   why: the player asked for the squares to match the ship's real future path, closer together.
     v.extend(path_markers(w, me, cam, sc));
     let command = !w.view.mouse_steer;
     if !command {
-        // The guns swivel toward the cursor (the hardware cursor is the
-        // reticle, so it never lags); this pip shows where they really point.
-        let aim = crate::sim::combat::gimbal(me) * me.body.forward();
-        if let Some(p) = cam.project(me.body.pos + aim * 1_000.0, sc.size()) {
-            v.extend(ring_2d(p, 3.5 * s, Vec4::new(0.5, 1.0, 0.6, 0.8), s));
-        }
+        // The aim pip: the cursor, held within the aim cap round the centre.
+        v.extend(ring_2d(crate::ui::input::aim_point(sc.mouse, sc.size()), 3.5 * s, Vec4::new(0.5, 1.0, 0.6, 0.8), s));
         // The steering dead zone.
         v.extend(ring_2d(c, sc.h * 0.32 * 0.06, Vec4::new(0.45, 0.9, 1.0, 0.18), s));
     }
