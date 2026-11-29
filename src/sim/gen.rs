@@ -336,6 +336,8 @@ pub fn new_world(seed: u64) -> World {
         caches: BTreeMap::new(),
         battles: BTreeMap::new(),
         fx: Vec::new(),
+        husks: Vec::new(),
+        lasers: Vec::new(),
         player: Player {
             scrap: BTreeMap::new(),
             stash: Vec::new(),

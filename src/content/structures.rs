@@ -361,6 +361,21 @@ pub fn debris(variant: u8) -> Model {
     Model::new().with_all(rocks)
 }
 
+/// A torn-off piece of hull about a metre across: a jagged bit of plating,
+/// sometimes with a length of frame still attached.
+pub fn scrap(variant: u8) -> Model {
+    let mut g = Gen::seeded(0x5c4a_9 + variant as u64 * 7);
+    let flat = vec3(1.0, g.range(0.15, 0.35), g.range(0.6, 0.9));
+    let plate = Shape::from_points((0..12).map(|_| g.unit_vec3() * flat * g.range(0.5, 1.0)));
+    let mat = *g.pick(&[DarkPlate, Gunmetal, Plate, Carbon]);
+    let mut m = Model::new().with(part(plate, mat));
+    if variant % 2 == 0 {
+        let strut = Shape::cuboid(0.12, 0.12, g.range(1.2, 1.8)).rot_y(g.range(-0.8, 0.8)).rot_x(g.range(-0.4, 0.4)).at_xyz(g.range(-0.3, 0.3), 0.1, 0.0);
+        m = m.with(part(strut, Gunmetal));
+    }
+    m
+}
+
 /// A jettisoned cargo pod: hazard-striped canister with a beacon.
 pub fn pod() -> Model {
     Model::new()

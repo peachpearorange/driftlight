@@ -617,7 +617,7 @@ impl Design {
         format!("{} {}", self.model, self.class)
     }
 
-    // DECISION stock-fits [inferred]: Every new hull comes with a stock fit chosen for its role, with the faction's favourite gun up front (railguns for militaries, autocannons for pirates and industrials, lasers otherwise), trimmed until it fits the grid.
+    // DECISION stock-fits [inferred]: Every new hull comes with a stock fit chosen for its role, with the faction's favourite gun up front (railguns for militaries, autocannons for pirates and industrials, beam lasers for collectives, pulse lasers otherwise; capitals carry a beam laser third), trimmed until it fits the grid.
     //   why: a bought ship flies straight out of the yard, and NPCs use the same fits.
     /// What it leaves the yard with: weapons in the highs, modules in the
     /// mids and lows, chosen for the role and trimmed to fit the grid.
@@ -628,6 +628,7 @@ impl Design {
         let favourite = match ethos {
             Ethos::Military => Railgun,
             Ethos::Pirate | Ethos::Industrial => Autocannon,
+            Ethos::Collective => BeamLaser,
             _ => PulseLaser,
         };
         let h = &self.hull;
@@ -636,6 +637,7 @@ impl Design {
                 (Role::Gunship, 0) if self.key.tier == 0 => Missiles,
                 (Role::Gunship | Role::Capital, 1) => Missiles,
                 (Role::Capital, 0) => Railgun,
+                (Role::Capital, 2) => BeamLaser,
                 (Role::Fighter, 0) => favourite,
                 (Role::Fighter, _) => Autocannon,
                 (Role::Courier | Role::Hauler | Role::Miner, _) => PulseLaser,
@@ -818,6 +820,7 @@ impl ModuleKind {
 pub fn weapon_fit(k: WeaponKind) -> (f32, f32, f32) {
     match k {
         WeaponKind::PulseLaser => (12.0, 20.0, 1.0),
+        WeaponKind::BeamLaser => (16.0, 24.0, 1.5),
         WeaponKind::Autocannon => (8.0, 15.0, 1.5),
         WeaponKind::Railgun => (30.0, 35.0, 2.5),
         WeaponKind::Missiles => (6.0, 30.0, 2.0),

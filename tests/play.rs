@@ -212,3 +212,48 @@ fn wrecks_leave_pods_that_can_be_scooped() {
     let w = tick(w, 0.5);
     assert!(cargo_total(&w.player_ship().unwrap().cargo) > held_before, "nothing scooped");
 }
+
+#[test]
+fn a_beam_laser_lands_the_instant_it_fires_and_draws_a_beam() {
+    let w = update(gen::new_world(15), Msg::Undock);
+    let pid = w.player.ship;
+    let me = w.player_ship().unwrap().clone();
+    let (id, w) = w.fresh_id();
+    // Far enough that a pulse bolt would still be in flight a step later.
+    let target_pos = me.body.pos + me.body.forward() * 1_200.0;
+    let raiders = w.galaxy.pirates_near(me.system);
+    let mark = gen::new_ship(id, "Test Mark", DesignKey { faction: raiders, role: Role::Courier, tier: 0, seed: 1 }, me.system, Body::at(target_pos, Quat::IDENTITY), Brain::Pirate { lurk: target_pos, until: f64::MAX });
+    let mark = Ship { shield_up: false, ..mark };
+    let hull = mark.hull;
+    let w = World { ships: w.ships.update(id, mark), ..w };
+    let w = w.with_ship(pid, |s| Ship { mounts: mounts([WeaponKind::BeamLaser]), controls: Controls { fire: true, ..Default::default() }, ..s });
+    let w = step::step(w, 1.0 / 30.0);
+    assert!(w.projectiles.iter().all(|p| p.owner != pid), "a beam fires no bolts");
+    let beam = w.lasers.iter().find(|l| l.owner == pid).expect("a beam is drawn");
+    assert!(beam.hit && (beam.len - 1_200.0).abs() < 40.0, "the beam should end on the mark, len {}", beam.len);
+    // (It may have raised its shields this step: then the hit is flux.)
+    let m = &w.ships[&id];
+    assert!(m.hull < hull || m.flux > 0.0, "the hit should land at once");
+    // Let go and the beam goes out.
+    let w = w.with_ship(pid, |s| Ship { controls: Controls::default(), ..s });
+    let w = tick(w, 0.5);
+    assert!(w.lasers.iter().all(|l| l.owner != pid));
+}
+
+#[test]
+fn a_destroyed_ship_tumbles_burning_then_blows_apart() {
+    let w = update(gen::new_world(15), Msg::Undock);
+    let me = w.player_ship().unwrap().clone();
+    let (id, w) = w.fresh_id();
+    let pos = me.body.pos + me.body.forward() * 300.0;
+    let raiders = w.galaxy.pirates_near(me.system);
+    let mark = gen::new_ship(id, "Test Mark", DesignKey { faction: raiders, role: Role::Courier, tier: 0, seed: 1 }, me.system, Body::at(pos, Quat::IDENTITY), Brain::Pirate { lurk: pos, until: f64::MAX });
+    let w = World { ships: w.ships.update(id, Ship { hull: 1.0, shield_up: false, ..mark }), ..w };
+    let w = driftlight::sim::combat::damage(w, driftlight::sim::events::Victim::Ship(id), 50.0, DamageType::Kinetic, me.id, pos);
+    assert!(!w.ships.contains_key(&id), "the ship is gone from play");
+    assert_eq!(w.husks.len(), 1, "its hulk lingers");
+    let w = tick(w, 3.0);
+    assert!(w.husks.is_empty(), "the hulk should have blown");
+    assert!(w.fx.iter().any(|f| matches!(f.kind, FxKind::Chunk(_))), "pieces of hull fly");
+    assert!(w.fx.iter().any(|f| f.kind == FxKind::Ember), "embers fly");
+}

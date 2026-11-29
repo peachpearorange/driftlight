@@ -26,6 +26,8 @@ pub enum ModelKey {
     Asteroid(u8, Commodity),
     /// Scenery: a cluster of small rocks inside an asteroid field.
     Debris(u8),
+    /// A torn-off piece of a ship's hull, about a metre across.
+    Scrap(u8),
     Planet(u8, u8),
     Star(u8),
     Creature(CreatureKind),
@@ -42,6 +44,7 @@ pub fn build(key: ModelKey, galaxy: &Galaxy) -> Model {
         ModelKey::Facility(k) => structures::facility(k).rounded(0.8),
         ModelKey::Asteroid(v, ore) => structures::asteroid(v, ore),
         ModelKey::Debris(v) => structures::debris(v),
+        ModelKey::Scrap(v) => structures::scrap(v).rounded(0.04),
         ModelKey::Planet(s, i) => celestial::planet(&galaxy.systems[s as usize].planets[i as usize]),
         ModelKey::Star(s) => celestial::star(&galaxy.systems[s as usize].star),
         ModelKey::Creature(CreatureKind::LumenRay) => creatures::lumen_ray().rounded(1.5),

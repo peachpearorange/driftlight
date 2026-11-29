@@ -29,6 +29,7 @@ pub const SYSTEMS: &[(&str, System)] = &[
     ("tacs", tacs::tick),
     ("fauna", life::creatures),
     ("effects", life::effects),
+    ("husks", combat::husks),
     ("contracts", missions::tick),
     ("wages", crew::wages),
     ("respawn", respawn),

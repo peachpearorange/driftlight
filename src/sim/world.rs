@@ -790,6 +790,12 @@ pub enum FxKind {
     Spark,
     Flash,
     Smoke,
+    /// An expanding ring of light: a blast's shock front.
+    Shock,
+    /// A burning fragment flung out of a blast, cooling as it flies.
+    Ember,
+    /// A tumbling piece of hull (one of the scrap models).
+    Chunk(u8),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -802,6 +808,39 @@ pub struct Fx {
     pub ttl: f32,
     pub size: f32,
     pub color: Vec3,
+    /// Tumble, as a rotation vector per second (hull chunks).
+    pub spin: Vec3,
+}
+
+/// A beam laser that fired in the last moment: drawn from its mount out
+/// along the ship's frame, so it swings with the ship.
+#[derive(Clone, Copy, Debug)]
+pub struct Laser {
+    pub system: SysId,
+    pub owner: Id,
+    pub mount: u8,
+    /// Direction in the ship's own frame.
+    pub dir: Vec3,
+    pub len: f32,
+    /// Whether it ends on something (a hot spot where it cuts).
+    pub hit: bool,
+    pub ttl: f32,
+    pub color: Vec3,
+}
+
+/// A ship's burning hulk in the moment between its death and its blast.
+#[derive(Clone, Copy, Debug)]
+pub struct Husk {
+    pub system: SysId,
+    pub design: DesignKey,
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub rot: Quat,
+    /// World-space tumble, radians per second about each axis.
+    pub spin: Vec3,
+    pub age: f32,
+    pub ttl: f32,
+    pub radius: f32,
 }
 
 // ---- the galaxy (static) --------------------------------------------------------
@@ -1342,6 +1381,8 @@ pub struct World {
     pub caches: BTreeMap<Id, Cache>,
     pub battles: BTreeMap<Id, Battle>,
     pub fx: Vec<Fx>,
+    pub husks: Vec<Husk>,
+    pub lasers: Vec<Laser>,
     pub player: Player,
     pub view: View,
     pub timers: Timers,

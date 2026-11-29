@@ -59,5 +59,5 @@ pub fn react(w: World, decide: impl FnOnce(&World) -> Vec<Event>) -> World {
 }
 
 pub fn fx(system: SysId, kind: FxKind, pos: Vec3, vel: Vec3, ttl: f32, size: f32, color: Vec3) -> Event {
-    Event::Fx(Fx { system, kind, pos, vel, age: 0.0, ttl, size, color })
+    Event::Fx(Fx { system, kind, pos, vel, age: 0.0, ttl, size, color, spin: Vec3::ZERO })
 }

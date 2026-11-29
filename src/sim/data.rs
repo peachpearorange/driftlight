@@ -105,6 +105,7 @@ impl DamageType {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum WeaponKind {
     PulseLaser,
+    BeamLaser,
     Autocannon,
     Railgun,
     Missiles,
@@ -129,10 +130,17 @@ pub struct WeaponStats {
 }
 
 impl WeaponKind {
-    pub const ALL: [WeaponKind; 4] = [WeaponKind::PulseLaser, WeaponKind::Autocannon, WeaponKind::Railgun, WeaponKind::Missiles];
+    pub const ALL: [WeaponKind; 5] = [WeaponKind::PulseLaser, WeaponKind::BeamLaser, WeaponKind::Autocannon, WeaponKind::Railgun, WeaponKind::Missiles];
 
-    // DECISION weapon-roster [inferred]: Four weapons: an accurate all-round pulse laser, a fast inaccurate autocannon, a slow long-range railgun with big flux cost, and a guided missile rack that costs no flux but eats Munitions.
+    /// Light-speed: the shot lands the moment it's fired, along a beam.
+    pub fn hitscan(self) -> bool {
+        self == WeaponKind::BeamLaser
+    }
+
+    // DECISION weapon-roster [inferred]: Five weapons: an accurate all-round pulse laser, a beam laser, a fast inaccurate autocannon, a slow long-range railgun with big flux cost, and a guided missile rack that costs no flux but eats Munitions.
     //   why: each fills a distinct role on the damage-type and range axes.
+    // DECISION beam-laser [deliberate]: The beam laser is a steady golden beam that hits the instant it touches (no travel time, no spread, so no leading), out to 1.5 km. It works in ticks of a tenth of a second, 36 damage a second for 26 flux a second, a little less than the pulse laser's 40 for 35. Its "speed" is a million m/s so the shared range sum (speed x life) gives 1.5 km and leads come out as nothing.
+    //   why: the player asked for laser guns like EVE's Amarr lasers: beams of light, not bolts.
     pub fn stats(self) -> WeaponStats {
         use DamageType::*;
         #[rustfmt::skip]
@@ -140,6 +148,7 @@ impl WeaponKind {
         #[rustfmt::skip]
         let st = match self {
             WeaponKind::PulseLaser => s("Pulse Laser", "Reliable all-rounder.", Energy, 8.0, 0.2, 1400.0, 1.0, 7.0, 0.004, false, 4_000),
+            WeaponKind::BeamLaser => s("Beam Laser", "Golden beam. Hits the instant it touches.", Energy, 3.6, 0.1, 1.0e6, 0.0015, 2.6, 0.0, false, 9_500),
             WeaponKind::Autocannon => s("Autocannon", "Hosepipe of slugs. Strips shields.", Kinetic, 4.0, 0.08, 1150.0, 1.0, 3.0, 0.02, false, 5_500),
             WeaponKind::Railgun => s("Railgun", "Slow, hard, far. Shield breaker.", Kinetic, 34.0, 1.0, 2600.0, 0.9, 26.0, 0.0, false, 14_000),
             WeaponKind::Missiles => s("Hornet Rack", "Guided warheads. One Munitions per 4.", Explosive, 48.0, 1.6, 420.0, 6.0, 0.0, 0.05, true, 9_000),

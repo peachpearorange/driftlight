@@ -157,6 +157,7 @@ pub(crate) fn stance_color(w: &World, me: &Ship, t: Target) -> Vec4 {
 }
 
 const SITE_C: Vec4 = Vec4::new(0.85, 0.6, 1.0, 1.0);
+const THR_C: Vec4 = Vec4::new(1.0, 0.78, 0.35, 1.0);
 const AP_C: Vec4 = Vec4::new(0.4, 1.0, 0.75, 1.0);
 
 // ---- flight HUD ------------------------------------------------------------
@@ -456,7 +457,7 @@ fn hotbar(w: &World, me: &Ship, sc: &Screen, bar: &[Ability], at: Vec2, size: Ve
         let half = crate::render::icons::SIZE * k * s * 0.5;
         let icon = match a {
             Ability::Guns => match me.mounts.iter().find(|m| m.kind != WeaponKind::Missiles).map(|m| m.kind) {
-                Some(WeaponKind::PulseLaser) => Icon::Laser,
+                Some(WeaponKind::PulseLaser | WeaponKind::BeamLaser) => Icon::Laser,
                 _ => Icon::Cannon,
             },
             Ability::Missiles => Icon::Missile,
@@ -701,7 +702,7 @@ fn mission_icon(k: &MissionKind) -> Icon {
 
 fn weapon_icon(k: WeaponKind) -> Icon {
     match k {
-        WeaponKind::PulseLaser => Icon::Laser,
+        WeaponKind::PulseLaser | WeaponKind::BeamLaser => Icon::Laser,
         WeaponKind::Autocannon | WeaponKind::Railgun => Icon::Cannon,
         WeaponKind::Missiles => Icon::Missile,
     }
@@ -711,7 +712,7 @@ fn weapon_icon(k: WeaponKind) -> Icon {
 fn status(w: &World, me: &Ship, sc: &Screen) -> Vec<Widget> {
     let (s, l) = (sc.s, sc.line());
     let st = effective_stats(w, me);
-    let rows = 6.0;
+    let rows = 7.0;
     let r = Rect::new(8.0 * s, sc.h - 8.0 * s - l * rows - 8.0 * s, 170.0 * s, l * rows + 8.0 * s);
     let mut v: Vec<Widget> = panel(r).into();
     let (x, y) = (r.x + 4.0 * s, r.y + 5.0 * s);
@@ -748,12 +749,25 @@ fn status(w: &World, me: &Ship, sc: &Screen) -> Vec<Widget> {
         None => "",
     };
     let flags = [(!warp.is_empty(), warp), (crate::sim::flight::burning(me), "BURNER"), (w.view.autopilot, "AUTO"), (me.webbed < 1.0, "WEBBED"), (me.pinned, "PINNED")].iter().filter(|f| f.0).map(|f| f.1).collect::<Vec<_>>().join(" ");
-    v.push(text(x, y + 4.0 * l, format!("{:>4.0} M/S {}", me.body.vel.length(), flags), TEXT));
-    v.extend(labelled(x + 100.0 * s, y + 4.0 * l, s, Icon::Cargo, format!("{}/{}", cargo_total(&me.cargo), st.cargo), DIM));
+    // DECISION throttle-gauge [deliberate]: The ship panel shows the throttle as its own bar (THR, the share of top speed the helm is asked for) with a white tick at the speed you're actually making, beside the percentage. Under the autopilot it shows the autopilot's throttle.
+    //   why: the player could see their speed but not where the throttle was set.
+    let top = crate::sim::flight::player_top(w, me).max(1.0);
+    let helm = (-me.controls.thrust.z).clamp(0.0, 1.0);
+    let thr = if me.controls.brake { 0.0 } else if w.view.autopilot { helm } else { w.view.set_speed.unwrap_or(helm) };
+    let made = (me.body.vel.dot(me.body.forward()) / top).clamp(0.0, 1.0);
+    let ty = y + 4.0 * l;
+    v.push(text(x, ty, "THR", THR_C));
+    let tb = Rect::new(x + 22.0 * s, ty + s, bw - 10.0 * s, 6.0 * s);
+    v.extend(bar(tb, thr, THR_C));
+    let tick = tb.x + tb.w * made;
+    v.push(line(Vec2::new(tick, tb.y - 1.5 * s), Vec2::new(tick, tb.y + tb.h + 1.5 * s), Vec4::new(1.0, 1.0, 1.0, 0.9), 1.5 * s));
+    v.push(text(x + 16.0 * s + bw, ty, format!("{:.0}%", thr * 100.0), THR_C));
+    v.push(text(x, y + 5.0 * l, format!("{:>4.0} M/S {}", me.body.vel.length(), flags), TEXT));
+    v.extend(labelled(x + 100.0 * s, y + 5.0 * l, s, Icon::Cargo, format!("{}/{}", cargo_total(&me.cargo), st.cargo), DIM));
     let broken: Vec<&str> = Subsystem::ALL.iter().enumerate().filter(|(i, _)| me.subsys[*i] <= 0.0).map(|(_, s)| s.name()).collect();
-    v.push(text(x, y + 5.0 * l, "AP", AP_C));
-    v.extend(bar(Rect::new(x + 14.0 * s, y + 5.0 * l + s, 50.0 * s, 6.0 * s), w.player.ap / 100.0, AP_C));
-    v.push(text(x + 70.0 * s, y + 5.0 * l, if broken.is_empty() { "[V] TACS".to_string() } else { format!("{} OUT", broken.join(" ")) }, if broken.is_empty() { DIM } else { BAD }));
+    v.push(text(x, y + 6.0 * l, "AP", AP_C));
+    v.extend(bar(Rect::new(x + 14.0 * s, y + 6.0 * l + s, 50.0 * s, 6.0 * s), w.player.ap / 100.0, AP_C));
+    v.push(text(x + 70.0 * s, y + 6.0 * l, if broken.is_empty() { "[V] TACS".to_string() } else { format!("{} OUT", broken.join(" ")) }, if broken.is_empty() { DIM } else { BAD }));
     v
 }
 

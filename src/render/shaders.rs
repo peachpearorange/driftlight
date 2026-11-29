@@ -732,6 +732,13 @@ varying vec2 v_uv;
 varying vec4 v_color;
 void main() {
     float r = length(v_uv);
+    if (v_color.a > 2.5) {
+        // A ring: a thin bright band with a faint haze inside.
+        float d = (r - 0.86) / 0.07;
+        float band = exp(-d * d) + 0.12 * smoothstep(0.86, 0.3, r) * step(r, 0.86);
+        gl_FragColor = vec4(v_color.rgb * band, 1.0);
+        return;
+    }
     float a = max(1.0 - r, 0.0);
     a = a * a * (0.6 + 0.4 * a);
     float core = smoothstep(0.22, 0.05, r) * 1.2;

@@ -24,7 +24,7 @@ pub const OVERLOAD: f32 = 4.0;
 pub const SALVO_PER_MUNITION: u32 = 4;
 
 /// Muzzle of mount `i` of `n`, in ship-local space, spread across the hull.
-fn muzzle(st: &ShipStats, i: usize, n: usize) -> Vec3 {
+pub fn muzzle(st: &ShipStats, i: usize, n: usize) -> Vec3 {
     let x = if n == 1 { 0.0 } else { (i as f32 / (n - 1) as f32 - 0.5) * st.radius * 1.3 };
     Vec3::new(x, -0.2 * st.radius, -st.radius * 0.9)
 }
@@ -36,6 +36,8 @@ pub fn bolt_color(f: FactionId, k: WeaponKind) -> Vec3 {
         WeaponKind::Autocannon => Vec3::new(1.0, 0.8, 0.45),
         WeaponKind::Railgun => Vec3::new(0.75, 0.85, 1.0),
         WeaponKind::Missiles => Vec3::new(1.0, 0.5, 0.25),
+        // Beams burn gold whoever fires them.
+        WeaponKind::BeamLaser => Vec3::new(1.0, 0.76, 0.32),
         // Lasers burn in the faction's lamp colour.
         WeaponKind::PulseLaser => f.get().lamp,
     }
@@ -48,6 +50,32 @@ struct Volley {
     fired: Vec<usize>,
     flux: f32,
     munitions: u32,
+    lasers: Vec<Laser>,
+    /// What the beams did, the instant they fired.
+    hits: Vec<Event>,
+}
+
+/// The nearest thing a ray from `from` along `dir` (unit) touches within
+/// `range`, and how far along. The shooter itself is skipped; facilities
+/// only stop NPC fire (see facilities-no-friendly-fire).
+fn ray_hit(w: &World, s: &Ship, from: Vec3, dir: Vec3, range: f32) -> Option<(Victim, f32)> {
+    let cast = |c: Vec3, r: f32| -> Option<f32> {
+        let to = c - from;
+        let along = to.dot(dir);
+        let miss = to.length_squared() - along * along;
+        if miss > r * r || along < -r {
+            return None;
+        }
+        let t = (along - (r * r - miss).sqrt()).max(0.0);
+        (t <= range).then_some(t)
+    };
+    let sys = s.system;
+    let npc = !s.is_player() && !s.wing;
+    let ships = w.ships.values().filter(|o| o.system == sys && o.id != s.id).filter_map(|o| cast(o.body.pos, if o.shielded() { shield_radius(&o.stats()) } else { o.stats().radius }).map(|t| (Victim::Ship(o.id), t)));
+    let beasts = w.creatures.values().filter(|c| c.system == sys).filter_map(|c| cast(c.body.pos, creature_radius(c.kind)).map(|t| (Victim::Creature(c.id), t)));
+    let rocks = w.asteroids.values().filter(|a| a.system == sys).filter_map(|a| cast(a.pos, a.radius).map(|t| (Victim::Asteroid(a.id), t)));
+    let works = w.facilities.values().filter(|f| npc && f.system == sys && f.health > 0.0).filter_map(|f| cast(f.pos, 16.0).map(|t| (Victim::Facility(f.id), t)));
+    ships.chain(beasts).chain(rocks).chain(works).min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
 /// The swivel that turns the nose toward the pilot's aim, at most `GIMBAL`.
@@ -105,7 +133,7 @@ fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
     let n = s.mounts.len();
     let mut flux = s.flux;
     let mut ammo = if s.is_player() { s.cargo.get(&Commodity::Munitions).copied().unwrap_or(0) * SALVO_PER_MUNITION } else { u32::MAX };
-    let mut v = Volley { ship: s.id, shots: vec![], fired: vec![], flux: 0.0, munitions: 0 };
+    let mut v = Volley { ship: s.id, shots: vec![], fired: vec![], flux: 0.0, munitions: 0, lasers: vec![], hits: vec![] };
     let swivel = gimbal(s);
     for (i, m) in s.mounts.iter().enumerate() {
         let ws = m.stats();
@@ -127,6 +155,34 @@ fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
         //   why: simple effects you can feel and read, without new systems.
         let lucky = m.legend == Some(LegendFx::Lucky) && g.chance(1.0 / 6.0);
         let base_color = if s.is_player() && m.kind == WeaponKind::PulseLaser { Vec3::new(0.4, 1.0, 0.9) } else { bolt_color(s.faction, m.kind) };
+        if m.kind.hitscan() {
+            let swivel = match guns_lock {
+                Some((_, Some(dir))) if !s.controls.fire => Quat::from_rotation_arc(s.body.forward(), dir),
+                _ => swivel,
+            };
+            let from = s.body.pos + s.body.rot * muzzle(&st, i, n);
+            let dir = (swivel * s.body.forward()).normalize_or(s.body.forward());
+            let range = ws.speed * ws.ttl;
+            let hit = ray_hit(w, s, from, dir, range);
+            // Twin beams lie side by side and land together.
+            let damage = ws.damage * st.gunnery * if lucky { 3.0 } else { 1.0 } * if m.legend == Some(LegendFx::Twin) { 2.0 } else { 1.0 };
+            if let Some((victim, t)) = hit {
+                let at = from + dir * t;
+                v.hits.push(Event::Damage { victim, amount: damage, dtype: ws.dtype, by: s.id, at });
+                match m.legend {
+                    Some(LegendFx::Explosive) => v.hits.push(Event::Damage { victim, amount: damage * 0.4, dtype: DamageType::Explosive, by: s.id, at }),
+                    Some(LegendFx::Vampiric) if matches!(victim, Victim::Ship(_)) => v.hits.push(Event::Heal { ship: s.id, amount: damage * 0.25 }),
+                    _ => {}
+                }
+                if g.chance(0.5) {
+                    v.hits.push(fx(s.system, FxKind::Spark, at - dir * 0.5, -dir * 30.0 + g.unit_vec3() * 25.0, 0.3, 3.5, base_color));
+                }
+            }
+            let color = if m.legend.is_some() { base_color.lerp(Vec3::new(1.0, 0.85, 0.3), 0.5) * 1.2 } else { base_color };
+            v.lasers.push(Laser { system: s.system, owner: s.id, mount: i as u8, dir: s.body.rot.inverse() * dir, len: hit.map_or(range, |h| h.1), hit: hit.is_some(), ttl: 0.16, color });
+            v.fired.push(i);
+            continue;
+        }
         let bolts = if m.legend == Some(LegendFx::Twin) { 2 } else { 1 };
         for b in 0..bolts {
             let aim = if b == 0 { aim } else { aim * Quat::from_rotation_y(0.012) };
@@ -158,7 +214,9 @@ fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
 }
 
 /// Ships with a trigger held and cool mounts emit shots.
-pub fn fire(w: World, _dt: f32) -> World {
+pub fn fire(w: World, dt: f32) -> World {
+    let lasers = w.lasers.iter().filter(|l| l.ttl > dt).map(|l| Laser { ttl: l.ttl - dt, ..*l }).collect();
+    let w = World { lasers, ..w };
     let shooters: Vec<Id> = w.ships.values().filter(|s| s.controls.fire || s.controls.fire2 || s.active.iter().any(|a| matches!(a.0, Ability::Guns | Ability::Missiles))).map(|s| s.id).collect();
     shooters.into_iter().fold(w, |w, id| {
         let (seed, w) = w.roll(|g| g.u64());
@@ -172,13 +230,17 @@ pub fn fire(w: World, _dt: f32) -> World {
 fn apply_volley(w: World, v: Volley) -> World {
     let mut w = w;
     w.projectiles.extend(v.shots);
+    w.lasers.retain(|l| !(l.owner == v.ship && v.lasers.iter().any(|n| n.mount == l.mount)));
+    w.lasers.extend(v.lasers);
     let fired = v.fired;
-    w.with_ship(v.ship, |s| Ship {
+    let hits = v.hits;
+    let w = w.with_ship(v.ship, |s| Ship {
         flux: s.flux + v.flux,
         mounts: s.mounts.iter().enumerate().map(|(i, m)| if fired.contains(&i) { Mount { cooldown: m.stats().cooldown, ..*m } } else { *m }).collect(),
         cargo: if v.munitions > 0 && s.is_player() { super::economy::add_cargo(s.cargo, Commodity::Munitions, -((v.munitions as f32 / SALVO_PER_MUNITION as f32).ceil() as i64)) } else { s.cargo },
         ..s
-    })
+    });
+    events::apply_all(w, hits)
 }
 
 /// Segment–sphere test for fast bolts.
@@ -418,14 +480,80 @@ pub fn explode(w: World, sys: SysId, pos: Vec3, size: f32, color: Vec3) -> World
     events::apply_all(w, bits)
 }
 
+// DECISION ship-death [deliberate]: A destroyed ship doesn't vanish: its hulk tumbles on along its course for about a second (longer for big ships), small blasts popping across it, then it blows apart: a white flash, a fireball, a shock ring racing outwards, burning embers that cool from white to red as they fly, smoke, and pieces of hull tumbling away. The player's own ship blows apart at once.
+//   why: the player asked for destroyed ships to explode; before, a ship just disappeared behind a puff of glow.
+//   alt: blow apart at once; break the ship's own model into pieces.
+fn husk_time(radius: f32) -> f32 {
+    (0.7 + radius / 50.0).clamp(0.8, 2.4)
+}
+
+/// A ship blowing apart at `pos`, moving at `vel`, `r` across.
+pub fn blast(w: World, sys: SysId, pos: Vec3, vel: Vec3, r: f32) -> World {
+    let r = r.max(4.0);
+    let (bits, w) = w.roll(|g| {
+        let mut v = vec![
+            fx(sys, FxKind::Flash, pos, vel, 0.45, r * 5.0, Vec3::new(1.0, 0.85, 0.6)),
+            fx(sys, FxKind::Flash, pos, vel, 0.22, r * 2.2, Vec3::new(1.0, 0.95, 0.9) * 1.6),
+            fx(sys, FxKind::Shock, pos, vel, 1.1, r * 11.0, Vec3::new(1.0, 0.75, 0.5)),
+        ];
+        v.extend((0..12).map(|_| fx(sys, FxKind::Explosion, pos + g.unit_vec3() * r * 0.3, vel + g.unit_vec3() * g.range(0.3, 1.3) * r * 1.4, g.range(0.8, 1.8), r * g.range(0.6, 1.3), Vec3::new(1.0, 0.55, 0.2))));
+        v.extend((0..26).map(|_| fx(sys, FxKind::Ember, pos + g.unit_vec3() * r * 0.2, vel + g.unit_vec3() * g.range(1.0, 4.5) * r * 2.2, g.range(1.2, 3.2), 0.6 + r * g.range(0.05, 0.1), Vec3::new(1.0, 0.8, 0.5))));
+        v.extend((0..8).map(|_| fx(sys, FxKind::Smoke, pos + g.unit_vec3() * r * 0.4, vel + g.unit_vec3() * g.range(0.1, 0.5) * r, g.range(2.5, 4.5), r * g.range(1.0, 2.0), Vec3::splat(0.5))));
+        let chunks = (5.0 + r / 8.0).min(12.0) as u32;
+        v.extend((0..chunks).map(|i| match fx(sys, FxKind::Chunk((i % 4) as u8), pos + g.unit_vec3() * r * 0.3, vel + g.unit_vec3() * g.range(0.5, 2.0) * r * 1.2, g.range(6.0, 10.0), r * g.range(0.12, 0.3), Vec3::ONE) {
+            Event::Fx(f) => Event::Fx(Fx { spin: g.unit_vec3() * g.range(0.8, 4.0), ..f }),
+            e => e,
+        }));
+        v
+    });
+    events::apply_all(w, bits)
+}
+
+/// Burning hulks drift, tumble and pop, then blow apart.
+pub fn husks(w: World, dt: f32) -> World {
+    if w.husks.is_empty() {
+        return w;
+    }
+    let husks = w.husks.clone();
+    let (pops, w) = w.roll(|g| {
+        husks
+            .iter()
+            .flat_map(|h| {
+                if !g.chance(dt * 9.0) {
+                    return vec![];
+                }
+                let at = h.pos + h.rot * (g.unit_vec3() * h.radius * 0.6);
+                vec![
+                    fx(h.system, FxKind::Explosion, at, h.vel, g.range(0.4, 0.8), h.radius * g.range(0.35, 0.7), Vec3::new(1.0, 0.55, 0.2)),
+                    fx(h.system, FxKind::Ember, at, h.vel + g.unit_vec3() * h.radius * g.range(1.0, 3.0), g.range(0.6, 1.4), 0.5 + h.radius * 0.05, Vec3::new(1.0, 0.8, 0.5)),
+                ]
+            })
+            .collect::<Vec<_>>()
+    });
+    let w = events::apply_all(w, pops);
+    let (done, going): (Vec<Husk>, Vec<Husk>) = w
+        .husks
+        .iter()
+        .map(|h| Husk { pos: h.pos + h.vel * dt, rot: (Quat::from_scaled_axis(h.spin * dt) * h.rot).normalize(), age: h.age + dt, ..*h })
+        .partition(|h| h.age >= h.ttl);
+    let w = World { husks: going, ..w };
+    done.into_iter().fold(w, |w, h| blast(w, h.system, h.pos, h.vel, h.radius))
+}
+
 fn destroy(w: World, id: Id, by: Id, at: Vec3) -> World {
     let Some(s) = w.ships.get(&id).cloned() else { return w };
-    let w = explode(w, s.system, s.body.pos, s.stats().radius * 3.0, Vec3::new(1.0, 0.6, 0.25));
     let _ = at;
+    let r = s.stats().radius;
     if s.is_player() {
+        let w = blast(w, s.system, s.body.pos, s.body.vel, r);
         let t = w.time;
         return w.with_view(|v| View { mode: Mode::Dead { since: t }, autopilot: false, ..v });
     }
+    let (tumble, w) = w.roll(|g| g.unit_vec3() * g.range(0.4, 1.2));
+    let husk = Husk { system: s.system, design: s.design, pos: s.body.pos, vel: s.body.vel, rot: s.body.rot, spin: s.body.rot * s.body.spin + tumble, age: 0.0, ttl: husk_time(r), radius: r };
+    let w = explode(w, s.system, s.body.pos, r * 1.2, Vec3::new(1.0, 0.6, 0.25));
+    let mut w = w;
+    w.husks.push(husk);
     let was_hostile = w.ships.get(&by).is_some_and(|b| hostile(&w, b, &s));
     let w = World { ships: w.ships.without(&id), ..w };
     let w = super::salvage::wreck(w, &s);

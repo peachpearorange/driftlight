@@ -318,7 +318,7 @@ fn loot(w: World, c: &Cache) -> World {
         let mut cargo = Cargo::new();
         let legend = |g: &mut Gen, p: f32| -> Vec<Loot> {
             if g.chance(p) {
-                vec![Loot::Weapon { kind: *g.pick(&[WeaponKind::PulseLaser, WeaponKind::Autocannon, WeaponKind::Railgun]), legend: Some(*g.pick(&LegendFx::ALL)), tune: None }]
+                vec![Loot::Weapon { kind: *g.pick(&[WeaponKind::PulseLaser, WeaponKind::BeamLaser, WeaponKind::Autocannon, WeaponKind::Railgun]), legend: Some(*g.pick(&LegendFx::ALL)), tune: None }]
             } else {
                 Vec::new()
             }

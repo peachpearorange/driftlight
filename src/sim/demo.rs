@@ -1,11 +1,13 @@
 //! Staged starts for screenshots and quick testing: build with
-//! `DRIFTLIGHT_DEMO=fly|rocks|mine|battle|pocket|tacs|workshop|crew` to begin in the thick
+//! `DRIFTLIGHT_DEMO=fly|rocks|mine|boom|battle|pocket|tacs|workshop|crew` to begin in the thick
 //! of something. Each is a pure `World -> World`.
 
 use crate::fp::MapExt;
 use super::world::*;
 use super::{fleets, sites, tacs};
 use glam::{Quat, Vec3};
+use crate::sim::design::{DesignKey, Role};
+use crate::sim::data::WeaponKind;
 
 fn undock(w: World) -> World {
     crate::ui::update::update(w, crate::ui::msg::Msg::Undock)
@@ -75,6 +77,25 @@ pub fn stage(w: World, name: &str) -> World {
             let pos = st + Vec3::new(0.0, 2_500.0, 0.0);
             let w = w.with_ship(pid, |s| Ship { body: Body { pos, rot, vel: rot * Vec3::NEG_Z * 120.0, spin: Vec3::new(0.0, 0.18, 0.0) }, controls: Controls { thrust: Vec3::NEG_Z, turn: Vec3::new(0.0, 0.4, 0.0), ..s.controls }, ..s });
             w.with_view(|v| View { cam: Camera { look: Quat::from_rotation_x(-0.12) * Vec3::NEG_Z, ..v.cam }, ..v })
+        }
+        // Beam lasers on a crippled raider sitting still, until it blows
+        // apart (press 1 to fire).
+        "boom" => {
+            let w = undock(w);
+            let pid = w.player.ship;
+            let st = w.stations[&w.player.home].pos;
+            let pos = st + Vec3::new(0.0, 2_500.0, 0.0);
+            let me = w.player_ship().unwrap().clone();
+            let (id, w) = w.fresh_id();
+            let away = pos.normalize();
+            let tp = pos + away * 260.0 + away.any_orthonormal_vector() * 30.0;
+            let raiders = w.galaxy.pirates_near(me.system);
+            let mark = super::gen::new_ship(id, "Mark", DesignKey { faction: raiders, role: Role::Gunship, tier: 0, seed: 1 }, me.system, Body::at(tp, Quat::from_rotation_y(1.2)), Brain::Patrol { waypoint: tp, until: f64::MAX });
+            let mark = Ship { hull: 110.0, shield_up: false, flux: mark.stats().flux_cap, venting: true, ..mark };
+            let w = World { ships: w.ships.update(id, mark), ..w };
+            let aim = (tp - pos).normalize();
+            let w = w.with_ship(pid, |s| Ship { body: Body { pos, rot: Quat::from_rotation_arc(Vec3::NEG_Z, aim), vel: Vec3::ZERO, spin: Vec3::ZERO }, mounts: super::world::mounts([WeaponKind::BeamLaser, WeaponKind::BeamLaser]), controls: Controls { fire: true, aim, ..s.controls }, ..s });
+            w.with_view(|v| View { cam: Camera { look: Quat::from_rotation_y(0.7) * Quat::from_rotation_x(-0.2) * Vec3::NEG_Z, ..v.cam }, zoom: 1.6, target: Some(Target::Ship(id)), ..v })
         }
         "battle" => {
             let w = undock(wing(w));
