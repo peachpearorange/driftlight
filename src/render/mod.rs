@@ -552,7 +552,7 @@ impl Renderer {
                 for g in &gpu.glows {
                     let bone = bones[(g.bone as usize).min(MAX_BONES - 1)];
                     let p = bone.transform_point3(g.pos);
-                    // DECISION engine-discs [deliberate]: Engine glows are discs facing aft (round from behind, thin side-on, hidden behind the hull from in front), not camera-facing sprites; a small hot core stays a sprite but fades unless you can see into the nozzle.
+                    // DECISION engine-discs [deliberate]: Engine glows are discs facing aft (round from behind, thin side-on, hidden behind the hull from in front), not camera-facing sprites, and they fade out as you come round in front of the engine (seen from ahead they used to peek round the hull); a small hot core stays a sprite but fades unless you can see into the nozzle.
                     //   why: the player could see thruster light through the ship; a flat billboard's halo lands on hull that's behind it in depth.
                     if g.kind == GlowKind::Engine {
                         let axis = bone.transform_vector3(Vec3::Z).normalize_or(Vec3::Z);
@@ -560,7 +560,11 @@ impl Renderer {
                         let alpha = (0.2 + it.throttle * 0.5).min(1.0);
                         let into = (-p).normalize_or_zero().dot(axis);
                         let core = ((into - 0.05) / 0.5).clamp(0.0, 1.0);
-                        sprites.push(Sprite::Disc { pos: p, axis, size, color: g.color * alpha });
+                        // The glow is the nozzle's mouth: lit from behind, dark from ahead.
+                        let behind = ((into + 0.1) / 0.35).clamp(0.0, 1.0);
+                        if behind > 0.0 {
+                            sprites.push(Sprite::Disc { pos: p, axis, size, color: g.color * alpha * behind });
+                        }
                         if core > 0.0 {
                             sprites.push(Sprite::Point { pos: p, size: size * 0.35, color: g.color * alpha * core * 0.8 });
                         }

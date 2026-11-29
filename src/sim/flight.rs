@@ -38,6 +38,15 @@ pub fn burning(s: &Ship) -> bool {
     s.active.iter().any(|(a, _)| matches!(a, Ability::Module(i) if s.modules.get(*i as usize) == Some(&ModuleKind::Afterburner)))
 }
 
+/// The top speed the player's helm answers to right now: the drive's,
+/// raised by a lit afterburner, cut by a shot-out drive or a web. The
+/// throttle is a share of this.
+pub fn player_top(w: &World, s: &Ship) -> f32 {
+    let crippled = s.subsys[0] <= 0.0;
+    let boost = burning(s) && !crippled;
+    effective_stats(w, s).speed * if boost { BOOST_MULT } else { 1.0 } * if crippled { 0.35 } else { 1.0 } * s.webbed
+}
+
 /// Eased warp progress, and its rate, at `u` in 0..1: quick to build, long
 /// to settle.
 fn warp_curve(u: f32) -> (f32, f32) {

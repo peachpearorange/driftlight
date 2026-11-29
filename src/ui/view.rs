@@ -66,11 +66,11 @@ fn path_markers(w: &World, me: &Ship, cam: &CamMats, sc: &Screen) -> Vec<Widget>
     let r = me.stats().radius.max(4.0);
     let half = r * 0.18;
     // DECISION path-assumptions [deliberate]: Under manual flight the squares assume you're about to let go of W or S (so the helm holds the speed you have now, or the set speed if you've already let go) and that the ship keeps turning exactly as fast as it is turning now on any axis you're still steering (one you've let go of coasts down, as it will). Under the autopilot they follow what the autopilot would do.
-    //   why: the player wanted the squares to show where letting go of the throttle takes you, and found they whipped about when a fresh steer (the right button) began, as they modelled the spin-up and the controls of that instant held for 2.5 s.
+    //   why: the player wanted the squares to show where letting go of the throttle takes you, and found they whipped about when a fresh steer (the right button) began, as they modelled the spin-up and the controls of that instant held for the whole lane.
     //   alt: the controls held as they are this instant (the previous behaviour).
     let fixed = (!w.view.autopilot || w.view.engage).then(|| {
         let st = crate::sim::flight::effective_stats(w, me);
-        let top = me.stats().speed;
+        let top = crate::sim::flight::player_top(w, me).max(1.0);
         let set = w.view.set_speed.unwrap_or_else(|| (me.body.vel.dot(me.body.forward()) / top).clamp(0.0, 1.0));
         let set = if set < 0.02 { 0.0 } else { set };
         let rates = glam::Vec3::new(st.turn, st.turn, st.turn * 1.4).max(glam::Vec3::splat(1e-3));
@@ -104,7 +104,7 @@ fn path_markers(w: &World, me: &Ship, cam: &CamMats, sc: &Screen) -> Vec<Widget>
 }
 
 /// How far ahead the path squares reach, and how often they fall.
-const PATH_SECS: f32 = 2.5;
+const PATH_SECS: f32 = 1.5;
 const PATH_EVERY: f32 = 0.2;
 
 /// On-screen discs (centre, radius) for the models you can press on, far
@@ -182,8 +182,8 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
 
     // Virtual stick (no crosshair: the screen centre marks nothing in particular).
     let c = sc.size() * 0.5;
-    // DECISION path-markers [deliberate]: A lane of small squares, one every 0.2 s of flight, runs out ahead of the moving ship over the next 2.5 s (so it lengthens with speed). They come from running the flight model itself forward, on the assumptions in path-assumptions (or with the controls its autopilot would give for a heading, orbit, range or approach), so they follow the path it will really fly. They're real squares in space, a fifth of the ship's size and square to the path, so they shrink into the distance; nothing shows at rest or in warp.
-    //   why: the player asked for the squares to match the ship's real future path, closer together.
+    // DECISION path-markers [deliberate]: A lane of small squares, one every 0.2 s of flight, runs out ahead of the moving ship over the next 1.5 s, 7 squares (so it lengthens with speed). They come from running the flight model itself forward, on the assumptions in path-assumptions (or with the controls its autopilot would give for a heading, orbit, range or approach), so they follow the path it will really fly. They're real squares in space, a fifth of the ship's size and square to the path, so they shrink into the distance; nothing shows at rest or in warp.
+    //   why: the player asked for the squares to match the ship's real future path, closer together, and then for 40% fewer of them (2.5 s cut to 1.5 s, keeping the spacing).
     v.extend(path_markers(w, me, cam, sc));
     let command = !w.view.mouse_steer;
     if !command {

@@ -195,7 +195,7 @@ struct Geo {
 fn geo(sc: &Screen, age: f32) -> Geo {
     let k = 0.55 + 0.45 * unfold(age);
     let s = sc.s * k;
-    Geo { r0: 15.0 * s, r1: 48.0 * s, r2: 51.0 * s, r3: 86.0 * s }
+    Geo { r0: 15.0 * s, r1: 48.0 * s, r2: 48.0 * s, r3: 86.0 * s }
 }
 
 /// 0 → 1 over the first 0.14 s, easing out.
@@ -457,7 +457,10 @@ pub fn view(w: &World, sc: &Screen) -> Vec<Widget> {
     let reach = if r.expanded.is_some() { g.r3 } else { g.r1 };
     v.push(disc(at, reach + 14.0 * s, fade(Vec4::new(0.0, 0.02, 0.04, 0.55)), Vec4::ZERO));
     let half = PI / n as f32;
-    let gap = 0.025;
+    // DECISION radial-seams [deliberate]: The radial menu's wedges meet edge to edge, inner ring against outer ring too, with a hairline seam between neighbours instead of a gap.
+    //   why: the player asked for the gaps to go.
+    let gap = 0.0;
+    let seam = |v: &mut Vec<Widget>, a: f32, r0: f32, r1: f32, c: Vec4| v.push(line(at + Vec2::from_angle(a) * r0, at + Vec2::from_angle(a) * r1, c, s * 0.6));
     for (i, it) in items.iter().enumerate() {
         let a = angle(i, n);
         let hot = matches!(hover, Hit::Inner(h) | Hit::Outer(h, _) if h == i);
@@ -468,6 +471,9 @@ pub fn view(w: &World, sc: &Screen) -> Vec<Widget> {
         };
         v.push(wedge(at, g.r0, g.r1, a - half + gap, a + half - gap, fade(ci), fade(co)));
         arc_line(&mut v, at, g.r1, a - half + gap, a + half - gap, fade(if hot { ACCENT } else { EDGE }), s * 0.8);
+        if n > 1 {
+            seam(&mut v, a - half, g.r0, g.r1, fade(EDGE.with_w(EDGE.w * 0.5)));
+        }
         if !it.kids.is_empty() {
             // A notch on the rim: there's more out here.
             let tip = at + Vec2::from_angle(a) * (g.r1 + 3.5 * s);
@@ -491,6 +497,9 @@ pub fn view(w: &World, sc: &Screen) -> Vec<Widget> {
             let (ci, co) = if hot { (Vec4::new(0.16, 0.42, 0.52, 0.92), Vec4::new(0.3, 0.7, 0.82, 0.95)) } else { (Vec4::new(0.04, 0.1, 0.14, 0.88), Vec4::new(0.08, 0.2, 0.26, 0.92)) };
             v.push(wedge(at, g.r2, g.r3, a - KID * 0.5 + gap, a + KID * 0.5 - gap, ci, co));
             arc_line(&mut v, at, g.r3, a - KID * 0.5 + gap, a + KID * 0.5 - gap, if hot { ACCENT } else { EDGE }, s * 0.8);
+            if j > 0 {
+                seam(&mut v, a - KID * 0.5, g.r2, g.r3, EDGE.with_w(EDGE.w * 0.5));
+            }
             let mid = at + Vec2::from_angle(a) * (g.r2 + g.r3) * 0.5;
             let tw = sc.text_w(&kid.label, 1.0);
             v.push(text(mid.x - tw * 0.5, mid.y - 4.5 * s, kid.label.clone(), if hot { Vec4::ONE } else { TEXT }));

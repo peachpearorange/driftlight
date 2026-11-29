@@ -268,9 +268,13 @@ fn camera(w: World, dt: f32) -> World {
         Mode::Dead { .. } => Camera { rot: cam.rot * Quat::from_rotation_y(dt * 0.1), ..cam },
         // Command mode: the camera is fixed to the ship, looking where you
         // last dragged it.
+        // DECISION rigid-camera [deliberate]: The camera turns with the ship with no lag at all, in both control modes: only changes to where you're looking (a drag, a new look target) are eased, in the ship's own frame.
+        //   why: the player saw the camera trail the ship when turning with A/D and wanted no latency.
+        //   alt: the camera chasing the ship's rotation with a short ease (14 a second in command mode, 11 under direct control).
         _ if !w.view.mouse_steer => {
-            let want = s.body.rot * crate::sim::world::look_rot(cam.look.normalize_or(Vec3::NEG_Z), Vec3::Y, s.body.rot.inverse() * cam.rot);
-            let rot = cam.rot.slerp(want, damp(14.0, dt)).normalize();
+            let local = s.body.rot.inverse() * cam.rot;
+            let want = crate::sim::world::look_rot(cam.look.normalize_or(Vec3::NEG_Z), Vec3::Y, local);
+            let rot = (s.body.rot * local.slerp(want, damp(14.0, dt))).normalize();
             let offset = Vec3::new(0.0, r * 0.75 + 1.0, r * 3.0 + 6.0) * w.view.zoom;
             Camera { pos: s.body.pos + rot * offset, rot, ..cam }
         }
@@ -282,7 +286,8 @@ fn camera(w: World, dt: f32) -> World {
         }
         _ => {
             let orbit = Quat::from_rotation_y(cam.orbit.x) * Quat::from_rotation_x(cam.orbit.y);
-            let rot = cam.rot.slerp(s.body.rot * orbit, damp(11.0, dt)).normalize();
+            let local = s.body.rot.inverse() * cam.rot;
+            let rot = (s.body.rot * local.slerp(orbit, damp(11.0, dt))).normalize();
             let offset = Vec3::new(0.0, r * 0.75 + 1.0, r * 3.0 + 6.0) * w.view.zoom;
             Camera { pos: s.body.pos + rot * offset, rot, ..cam }
         }

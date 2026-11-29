@@ -492,6 +492,56 @@ fn taking_direct_control_turns_the_ship_to_the_camera() {
     let fwd = me(&w).body.forward();
     assert!(fwd.dot(look) > 0.99, "the ship should have turned to where the camera looked: {}", fwd.dot(look));
     assert!(!w.view.catchup);
+    // And rolled to the camera's up, so the view doesn't snap.
+    let up = me(&w).body.rot * Vec3::Y;
+    assert!(up.dot(w.view.cam.rot * Vec3::Y) > 0.99, "the ship should be upright to the camera: {}", up.dot(w.view.cam.rot * Vec3::Y));
+}
+
+#[test]
+fn w_reaches_full_throttle_against_an_obstacle() {
+    use driftlight::ui::{frame, input::Input};
+    use miniquad::KeyCode;
+    let w = peace(update(gen::new_world(74), Msg::Undock));
+    let rock = w.asteroids.values().filter(|a| a.system == w.here()).max_by(|a, b| a.radius.total_cmp(&b.radius)).unwrap().clone();
+    // Parked nose-first against the rock.
+    let w = at_rest(w, rock.pos + Vec3::new(0.0, 0.0, rock.radius * 1.6));
+    let sc = Vec2::new(1600.0, 900.0);
+    let off = Input { screen: sc, ..Input::default() };
+    let w = (0..120).fold(w, |w, _| frame(w, &off, vec![], 1, 1.0 / 30.0));
+    let mut held = Input { screen: sc, ..Input::default() };
+    held.held.insert(KeyCode::W);
+    let w = (0..60).fold(w, |w, _| frame(w, &held, vec![], 1, 1.0 / 30.0));
+    // The rock holds the ship well under the speed full throttle means.
+    let along = me(&w).body.vel.dot(me(&w).body.forward()) / me(&w).stats().speed;
+    assert!(along < 0.6, "the rock should be in the way: {along:.2}");
+    let w = (0..30).fold(w, |w, _| frame(w, &off, vec![], 1, 1.0 / 30.0));
+    assert_eq!(w.view.set_speed, Some(1.0), "2 s of W should set full throttle");
+    assert!(me(&w).throttle > 0.95, "the engines should burn at full: {}", me(&w).throttle);
+}
+
+#[test]
+fn the_throttle_stays_down_with_the_afterburner_lit() {
+    use driftlight::ui::{frame, input::Input};
+    use miniquad::KeyCode;
+    let w = peace(update(gen::new_world(75), Msg::Undock));
+    let p = open_space(&w);
+    let w = at_rest(w, p);
+    let burner = me(&w).modules.iter().position(|m| *m == driftlight::sim::design::ModuleKind::Afterburner).expect("the starter has a burner");
+    let pid = w.player.ship;
+    let w = w.with_ship(pid, |s| Ship { active: vec![(driftlight::sim::world::Ability::Module(burner as u8), None)], flux: 0.0, ..s });
+    let sc = Vec2::new(1600.0, 900.0);
+    let mut held = Input { screen: sc, ..Input::default() };
+    held.held.insert(KeyCode::W);
+    let w = (0..90).fold(w, |w, _| frame(w, &held, vec![], 1, 1.0 / 30.0));
+    let mut brake = Input { screen: sc, ..Input::default() };
+    brake.held.insert(KeyCode::S);
+    let w = (0..6).fold(w, |w, _| frame(w, &brake, vec![], 1, 1.0 / 30.0));
+    let off = Input { screen: sc, ..Input::default() };
+    let w = (0..90).fold(w, |w, _| frame(w, &off, vec![], 1, 1.0 / 30.0));
+    let set = w.view.set_speed.unwrap();
+    assert!(driftlight::sim::flight::burning(me(&w)), "the burner went out");
+    assert!(set < 0.9, "pulling back should lower the throttle: {set}");
+    assert!(me(&w).throttle < 2.2 * 0.95, "the engines shouldn't be at full burn: {}", me(&w).throttle);
 }
 
 #[test]

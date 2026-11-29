@@ -228,7 +228,7 @@ fn cursor_aim(w: &World, me: &Ship, input: &Input) -> Vec3 {
 }
 
 /// Translate held keys and the mouse into the player ship's controls.
-pub fn pilot(w: World, input: &Input) -> World {
+pub fn pilot(w: World, input: &Input, dt: f32) -> World {
     use KeyCode::*;
     let scanning = w.view.mode == Mode::Flight && input.down(B);
     let w = if w.view.scanning != scanning { w.with_view(|v| View { scanning, ..v }) } else { w };
@@ -251,17 +251,22 @@ pub fn pilot(w: World, input: &Input) -> World {
         turn.y -= curve(off.x);
         turn.x -= curve(off.y);
     }
-    // DECISION direct-catchup [deliberate]: Taking direct control (holding the right button) doesn't swing the camera round behind the ship: the camera holds where it's looking and the ship turns to face that way first (keys still work), then the camera follows the ship as usual.
-    //   why: the player wanted the ship to catch up to the camera, not the view to jump to the ship.
+    // DECISION direct-catchup [deliberate]: Taking direct control (holding the right button) doesn't swing the camera round behind the ship: the camera holds where it's looking and the ship turns to face that way first, rolling to the camera's up as it goes (keys still work), then the camera follows the ship as usual.
+    //   why: the player wanted the ship to catch up to the camera, not the view to jump to the ship, and then for the ship to roll to the camera's up rather than the camera snapping to the ship's.
     let (turn, w) = if direct && w.view.catchup {
         let want = me.body.rot.inverse() * (w.view.cam.rot * Vec3::NEG_Z);
         // Right behind: just turn (right) until it comes round.
         let yaw = if want.z > 0.0 && want.x.abs() < 0.2 { -1.0 } else { (-want.x * 3.0).clamp(-1.0, 1.0) };
         let pitch = (want.y * 3.0).clamp(-1.0, 1.0);
-        // Done once it's on the line and has stopped turning (spin coasts).
-        let done = want.z < -0.999 && me.body.spin.length() < 0.05;
+        // Roll the ship's up onto the camera's, so nothing snaps at the end.
+        let up = me.body.rot.inverse() * (w.view.cam.rot * Vec3::Y);
+        let tilt = (-up.x).atan2(up.y);
+        let roll = (tilt * 3.0).clamp(-1.0, 1.0);
+        // Done once it's on the line, upright to the camera, and has stopped
+        // turning (spin coasts).
+        let done = want.z < -0.999 && tilt.abs() < 0.03 && me.body.spin.length() < 0.05;
         let w = if done { w.with_view(|v| View { catchup: false, ..v }) } else { w };
-        (if done { turn } else { Vec3::new(pitch, yaw, turn.z) }, w)
+        (if done { turn } else { Vec3::new(pitch, yaw, roll) }, w)
     } else {
         (turn, w)
     };
@@ -286,16 +291,24 @@ pub fn pilot(w: World, input: &Input) -> World {
         }
         return w.with_ship(pid, |s| Ship { controls: Controls { fire, fire2, mine, shield, vent, aim, ..s.controls }, ..s });
     }
-    let top = me.stats().speed;
-    // DECISION hold-speed [deliberate]: Letting go of W or S sets the speed the helm then holds, in either control mode, until W or S (or an all stop) changes it. The set speed is a setting, not a reading: bumping into something or carving a turn doesn't lower it, so the engines keep burning to get back up to it.
-    //   why: the player asked why the ship crept to a halt after letting go of W, and then for the thrusters not to die when the ship hit something or slowed in a turn.
-    let (hold, w) = if thrust.z == 0.0 {
-        let set = w.view.set_speed.unwrap_or_else(|| (me.body.vel.dot(me.body.forward()) / top).clamp(0.0, 1.0));
-        let set = if set < 0.02 { 0.0 } else { set };
-        (-set, if w.view.set_speed != Some(set) { w.with_view(|v| View { set_speed: Some(set), ..v }) } else { w })
+    // DECISION hold-speed [deliberate]: The throttle is a setting, a share of the top speed you have right now (a lit afterburner raises it). Holding W burns at full and raises the setting as fast as the drive could gain speed in clear space; holding S brakes and lowers it as fast as the brakes shed speed; let go and the helm holds the setting, in either control mode, until W or S (or an all stop) changes it. Bumping into something or carving a turn doesn't change it, so the engines keep burning to get back up to it.
+    //   why: the player asked why the ship crept to a halt after letting go of W, then for the thrusters not to die when the ship hit something, then for W to reach full throttle against an obstacle and for the throttle to stay where they put it with the afterburner lit.
+    //   alt: the setting read off the speed when W or S is let go (the previous version: against an obstacle that read near zero, and with the afterburner lit anything over normal top speed read as full).
+    let top = crate::sim::flight::player_top(&w, &me).max(1.0);
+    let st = crate::sim::flight::effective_stats(&w, &me);
+    let set = w.view.set_speed.unwrap_or_else(|| (me.body.vel.dot(me.body.forward()) / top).clamp(0.0, 1.0));
+    // The drive's push grows with the root of its speed boost, as in flight.
+    let gain = st.accel * (top / st.speed.max(1.0)).sqrt() / top;
+    let set = if thrust.z < 0.0 {
+        (set + dt * gain).min(1.0)
+    } else if thrust.z > 0.0 {
+        (set - dt * st.accel * 2.5 / top).max(0.0)
     } else {
-        (thrust.z, if w.view.set_speed.is_some() { w.with_view(|v| View { set_speed: None, ..v }) } else { w })
+        set
     };
+    let set = if thrust.z == 0.0 && set < 0.02 { 0.0 } else { set };
+    let w = if w.view.set_speed != Some(set) { w.with_view(|v| View { set_speed: Some(set), ..v }) } else { w };
+    let hold = if thrust.z == 0.0 { -set } else { thrust.z };
     let controls = Controls {
         thrust: Vec3::new(0.0, 0.0, hold),
         brake: false,
