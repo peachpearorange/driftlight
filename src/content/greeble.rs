@@ -12,6 +12,10 @@ use crate::rng::Gen;
 use glam::{Vec2, Vec3};
 use std::f32::consts::FRAC_PI_2;
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Greebles {
     /// Expected greebles per 100 square units of matching surface.

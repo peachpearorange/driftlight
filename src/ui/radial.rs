@@ -13,6 +13,10 @@ use crate::sim::world::*;
 use glam::{Vec2, Vec4};
 use std::f32::consts::{PI, TAU};
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 // DECISION radial-menus [deliberate]: Pressing the left button on a contact, an overview row or a map object opens an EVE-style radial menu round the pointer at once (it fades in over a tenth of a second, so a quick click barely shows it). Drag onto an item and let go to pick it; items with choices (orbit, keep-range and warp distances) unfold an outer ring over their own sector when hovered, and letting go on the item itself takes its default. Letting go where you pressed is a click: select it (twice quickly: fly to it, or centre the map on it). Letting go outside closes it. Empty space in flight needs a half-second hold, so dragging to look round still works.
 //   why: the player asked for menus with no hold delay that act on release, not release-then-click.
 //   alt: a quarter-second hold, with the menu staying open for a click (the previous scheme).

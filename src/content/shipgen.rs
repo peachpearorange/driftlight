@@ -53,6 +53,10 @@ use crate::sim::faction::{Ethos, Faction};
 use glam::{vec2, vec3, Quat, Vec2, Vec3};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 // ---- palette -------------------------------------------------------------------------
 
 // DECISION palette-60-30-10 [deliberate]: A hull uses faction paint on the big masses, one structural material on struts and machinery, and trim only on small accents (nose bands, stripes, blade tips), plus metal fittings.

@@ -185,6 +185,8 @@ pub enum Widget {
     Hot { r: Rect, msg: Msg },
     /// A round invisible click target (a model on screen).
     HotRound { at: Vec2, r: f32, msg: Msg },
+    /// An invisible drag target for tweak knob `index`.
+    Knob { r: Rect, index: u32 },
     /// An invisible patch of interface: clicks on it don't reach the world.
     Blocker { r: Rect },
     /// A filled annular sector (angles in radians, clockwise from +x on
@@ -306,6 +308,14 @@ pub fn disc(at: Vec2, r: f32, inner: Vec4, outer: Vec4) -> Widget {
 /// A soft glow: bright centre fading to nothing.
 pub fn glow(at: Vec2, r: f32, c: Vec4) -> Widget {
     Widget::Disc { at, r, inner: c, outer: c.with_w(0.0) }
+}
+
+/// The tweak knob under the pointer.
+pub fn knob(widgets: &[Widget], p: Vec2) -> Option<u32> {
+    widgets.iter().rev().find_map(|w| match w {
+        Widget::Knob { r, index } if r.contains(p) => Some(*index),
+        _ => None,
+    })
 }
 
 pub fn over_any(widgets: &[Widget], p: Vec2) -> bool {

@@ -13,6 +13,10 @@ use glam::{Quat, Vec2, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 pub type Id = u32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -1341,6 +1345,8 @@ pub struct View {
     pub radial: Option<Radial>,
     /// The overview's filter tab.
     pub overview: u8,
+    /// The tweak panel, when open.
+    pub tweaks: Option<crate::ui::tweaks::TweakPanel>,
 }
 
 /// TACS: Targeting Assist and Combat System. Queue shots at a target's

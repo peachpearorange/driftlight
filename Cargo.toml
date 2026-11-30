@@ -15,6 +15,8 @@ path = "src/main.rs"
 miniquad = "0.4.11"
 glam = "0.34"
 enum-assoc = "1.4.2"
+serde = { version = "1", features = ["derive"] }
+ron = "0.12"
 
 [profile.dev]
 opt-level = 1

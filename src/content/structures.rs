@@ -10,6 +10,10 @@ use crate::sim::world::CacheKind;
 use glam::{vec3, Vec3};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 // DECISION lamp-palette [default]: A faction's running-light colour is snapped to one of four lamp materials (white, amber, red, cyan) for station lights.
 /// The lamp material closest to a faction's running-light colour.
 pub fn lamp(f: FactionId) -> Mat {

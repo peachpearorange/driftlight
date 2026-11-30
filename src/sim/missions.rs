@@ -13,6 +13,10 @@ use crate::fp::Pipe;
 use crate::rng::{Gen, Rng};
 use glam::{Quat, Vec3};
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 #[derive(Clone, Debug)]
 pub struct Offer {
     pub slot: u8,

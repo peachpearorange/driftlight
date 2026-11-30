@@ -13,6 +13,10 @@ use crate::fp::{max_by_f32, min_by_f32};
 use crate::rng::hash01;
 use glam::Vec3;
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 pub struct Decision {
     pub controls: Controls,
     pub brain: Brain,

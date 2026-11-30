@@ -16,6 +16,10 @@ use crate::sim::design::{catalog, Design, DesignKey, Role};
 use crate::sim::world::{CacheKind, CreatureKind, Galaxy, SysId};
 use glam::Quat;
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 // DECISION models-are-keyed-values [deliberate]: Every drawable thing is named by a small key value (a ship's design key, a station's kind and faction, an asteroid variant), and its model is a pure function of that key.
 //   why: models are built once per key and cached, and nothing about them is stored in the world.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

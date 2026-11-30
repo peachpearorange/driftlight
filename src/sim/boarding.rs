@@ -8,6 +8,10 @@ use super::world::*;
 use crate::fp::{MapExt, Pipe};
 use glam::Vec3;
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 const GOOD: Vec3 = Vec3::new(0.45, 0.95, 0.65);
 const INFO: Vec3 = Vec3::new(0.7, 0.9, 1.0);
 const WARN: Vec3 = Vec3::new(1.0, 0.72, 0.35);

@@ -20,6 +20,10 @@ use glam::{vec3, Mat3, Vec3};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::f32::consts::{PI, TAU};
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 // ---- semantic face tags -------------------------------------------------------------
 
 /// What architectural role a face plays. Sets its material, whether its

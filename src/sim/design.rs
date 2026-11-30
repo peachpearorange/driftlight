@@ -17,8 +17,11 @@ use super::data::{Stock, WeaponKind};
 use super::faction::{Ethos, Faction, FactionId};
 use crate::rng::{mix64, Gen};
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
+
+crate::tweaks! {
+    pub struct Tweaks {}
+}
 
 // DECISION roles-and-tiers [inferred]: Six hull roles (courier, fighter, gunship, hauler, miner, capital), each in three tiers (light, standard, heavy) with their own class names.
 //   why: covers the jobs the game has (travel, fight, trade, mine) with a size ladder to climb.
@@ -380,7 +383,7 @@ pub struct Design {
 }
 
 thread_local! {
-    static CACHE: RefCell<HashMap<DesignKey, Rc<Design>>> = RefCell::new(HashMap::new());
+    static CACHE: RefCell<crate::tweak::Fresh<DesignKey, Rc<Design>>> = RefCell::new(crate::tweak::Fresh::new());
 }
 
 const WORDS: [&[&str]; 6] = [
@@ -510,12 +513,10 @@ fn motif_mods(m: Motif) -> Mods {
 impl Design {
     /// The design behind `key`. Pure; memoized per thread.
     pub fn of(key: DesignKey) -> Rc<Design> {
-        if let Some(d) = CACHE.with(|c| c.borrow().get(&key).cloned()) {
-            return d;
-        }
-        let d = Rc::new(Design::generate(key));
-        CACHE.with(|c| c.borrow_mut().insert(key, d.clone()));
-        d
+        CACHE.with(|c| c.borrow_mut().get(&key)).unwrap_or_else(|| {
+            let d = Rc::new(Design::generate(key));
+            CACHE.with(|c| c.borrow_mut().put(key, d))
+        })
     }
 
     fn generate(key: DesignKey) -> Design {

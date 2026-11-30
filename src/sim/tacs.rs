@@ -14,6 +14,10 @@ use super::flight::effective_stats;
 use super::world::*;
 use glam::Vec3;
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 /// TACS works out to this range.
 // DECISION tacs-range-and-ap [inferred]: TACS works on a ship within 3 km, and action points regain 6 a second in sim time, so they barely refill while TACS slows time.
 //   why: you can't chain TACS turns back to back.

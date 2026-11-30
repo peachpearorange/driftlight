@@ -7,6 +7,10 @@ use super::shipyard::report;
 use super::world::*;
 use glam::Vec3;
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 const BAD: Vec3 = Vec3::new(1.0, 0.5, 0.4);
 const GOOD: Vec3 = Vec3::new(0.5, 1.0, 0.6);
 

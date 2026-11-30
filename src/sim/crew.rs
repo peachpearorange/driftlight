@@ -6,6 +6,10 @@ use super::world::*;
 use crate::rng::Gen;
 use glam::Vec3;
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 // DECISION bar-candidates [deliberate]: Each station's bar offers three crew candidates a day, a pure function of the station and the day, so nothing is stored until you hire.
 /// Who's drinking in the station bar today. Pure in (station, day).
 pub fn candidates(w: &World, station: Id) -> Vec<CrewMember> {

@@ -7,7 +7,7 @@
 //! right-drag to pan, wheel to zoom; click anything to select it, hold the
 //! button on it for a radial menu.
 
-use super::camera::{map_camera, CamMats, FOV_Y};
+use super::camera::{fov_y, map_camera, CamMats};
 use super::msg::Msg;
 use super::view::{bracket, clip, fmt_dist, stance_color};
 use super::widgets::*;
@@ -17,6 +17,10 @@ use crate::sim::combat::{hostile, hostile_to_player};
 use crate::sim::world::*;
 use glam::{Quat, Vec2, Vec3, Vec4};
 use std::f32::consts::{PI, TAU};
+
+crate::tweaks! {
+    pub struct Tweaks {}
+}
 
 // DECISION holographic-maps [deliberate]: The galaxy map is a 3D hologram drawn with UI widgets through its own orbit camera, over a near-opaque veil: glows for stars, stalks down to the reference plane for height, and a procedural spiral of dust round a distant core. The system map draws the same kind of hologram (orbits, range rings, stalks, labels, courses) over the real scene.
 //   why: legible at any zoom, and the stalks make 3D positions readable.
@@ -37,7 +41,7 @@ pub const LOD_SHIP: f32 = 3.0;
 
 /// Screen pixels per world unit at `p`, through the map camera.
 pub fn px_per_unit(cam: &CamMats, screen_h: f32, p: Vec3) -> f32 {
-    screen_h / (2.0 * cam.depth(p).max(1e-3) * (FOV_Y * 0.5).tan())
+    screen_h / (2.0 * cam.depth(p).max(1e-3) * (fov_y() * 0.5).tan())
 }
 
 /// Drawn radius of something of radius `r`: at least `min` UI units on screen.
@@ -301,7 +305,7 @@ impl Pen<'_> {
 
     /// Pixels per world unit at `p`.
     fn scale_at(&self, p: Vec3) -> f32 {
-        self.sc.h / (2.0 * self.cam.depth(p).max(1e-3) * (FOV_Y * 0.5).tan())
+        self.sc.h / (2.0 * self.cam.depth(p).max(1e-3) * (fov_y() * 0.5).tan())
     }
 
     fn seg(&mut self, a: Vec3, b: Vec3, c: Vec4, width: f32) {

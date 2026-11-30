@@ -8,6 +8,10 @@ use glam::{Quat, Vec2, Vec3};
 use std::collections::{BTreeMap};
 use std::rc::Rc;
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 // DECISION eight-systems [default]: A galaxy has 8 star systems.
 //   alt: more systems, now that factions and ships are unlimited.
 const SYSTEM_COUNT: usize = 8;
@@ -381,6 +385,7 @@ pub fn new_world(seed: u64) -> World {
             dock_on_arrival: false,
             radial: None,
             overview: 0,
+            tweaks: None,
         },
         timers: Timers::default(),
     };

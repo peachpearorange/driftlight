@@ -18,4 +18,5 @@ pub mod gfx;
 pub mod rng;
 pub mod render;
 pub mod sim;
+pub mod tweak;
 pub mod ui;

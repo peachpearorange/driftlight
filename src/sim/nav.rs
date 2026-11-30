@@ -5,6 +5,10 @@ use super::world::*;
 use crate::fp::Pipe;
 use glam::{Quat, Vec3};
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 // DECISION gate-arrival [inferred]: Jumping puts you 380 m inside the destination's return gate, facing in toward the star and moving slowly. Wingmen and escorts follow; the target is cleared and the route advances.
 /// Arrival point: just inside the destination's return gate, facing in.
 pub fn arrival(w: &World, from: SysId, to: SysId) -> (Vec3, Quat) {

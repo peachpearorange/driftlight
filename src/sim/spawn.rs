@@ -11,6 +11,10 @@ use crate::fp::Pipe;
 use crate::rng::Gen;
 use glam::{Quat, Vec3};
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Job {
     Trader,

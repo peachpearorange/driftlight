@@ -6,6 +6,10 @@ use super::*;
 use crate::fp::{damp, Pipe};
 use glam::{Quat, Vec3};
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 pub type System = fn(World, f32) -> World;
 
 /// Order matters and is explicit: think, move, shoot, resolve, then the

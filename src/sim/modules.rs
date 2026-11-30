@@ -8,6 +8,10 @@ use super::design::Activation;
 use super::world::*;
 use glam::Vec3;
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 const WARN: Vec3 = Vec3::new(1.0, 0.55, 0.4);
 const INFO: Vec3 = Vec3::new(0.7, 0.9, 1.0);
 

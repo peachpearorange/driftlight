@@ -6,6 +6,10 @@ use super::data::*;
 use super::world::*;
 use crate::fp::{map_vals, Pipe};
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 const TARGET_STOCK: f32 = 150.0;
 const MAX_STOCK: f32 = 900.0;
 

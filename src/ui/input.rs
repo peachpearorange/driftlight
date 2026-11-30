@@ -7,6 +7,10 @@ use glam::{Vec2, Vec3};
 use miniquad::KeyCode;
 use std::collections::HashSet;
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Input {
     pub held: HashSet<KeyCode>,
@@ -150,7 +154,20 @@ fn radial_messages(w: &World, input: &Input) -> Vec<Msg> {
     super::radial::hover(w, &sc, input.mouse).into_iter().chain(keys).collect()
 }
 
+/// [`] opens the tweak panel anywhere, and the wheel scrolls it while the
+/// pointer is over it; everything else goes on to the screen underneath.
 pub fn messages(w: &World, input: &Input) -> Vec<Msg> {
+    let sc = super::widgets::Screen::scaled(input.screen.x, input.screen.y, w.view.ui_scale);
+    let toggle = input.pressed.contains(&KeyCode::GraveAccent).then_some(Msg::ToggleTweaks);
+    let scroll = (input.wheel != 0.0 && super::tweaks::over(w.view.tweaks.as_ref(), &sc, input.mouse)).then(|| Msg::TweakScroll(-input.wheel.signum() as i32 * 3));
+    let rest = match scroll {
+        Some(_) => screen_messages(w, &Input { wheel: 0.0, ..input.clone() }),
+        None => screen_messages(w, input),
+    };
+    toggle.into_iter().chain(scroll).chain(rest).collect()
+}
+
+fn screen_messages(w: &World, input: &Input) -> Vec<Msg> {
     if w.view.radial.is_some() {
         return radial_messages(w, input);
     }

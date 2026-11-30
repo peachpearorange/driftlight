@@ -26,6 +26,10 @@ use crate::rng::Gen;
 use glam::{Quat, Vec3};
 use std::rc::Rc;
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 // DECISION battle-cadence [default]: A fleet battle can start every 170 s if none is running, and lasts up to 7 minutes. A raid on the player's facilities can come every 260 s.
 const BATTLE_EVERY: f32 = 170.0;
 const BATTLE_LENGTH: f64 = 420.0;

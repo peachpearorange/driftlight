@@ -7,6 +7,10 @@ use crate::gfx::materials::Mat::*;
 use crate::gfx::model::{glow, part, GlowKind, Model, Part};
 use glam::{vec2, vec3, Quat, Vec3};
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 const GLOW: Vec3 = Vec3::new(0.5, 1.0, 1.0);
 
 /// Mirror a part onto the other side's bone.

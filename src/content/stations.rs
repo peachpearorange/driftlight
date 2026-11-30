@@ -16,6 +16,10 @@ use crate::sim::data::{FactionId, StationKind};
 use glam::{vec3, Vec3};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 const AMBER: Vec3 = Vec3::new(1.0, 0.75, 0.35);
 const RED: Vec3 = Vec3::new(1.0, 0.25, 0.2);
 const CYAN: Vec3 = Vec3::new(0.4, 0.9, 1.0);

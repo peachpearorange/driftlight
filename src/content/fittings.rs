@@ -12,6 +12,10 @@ use crate::sim::design::ModuleKind;
 use glam::{vec3, Quat, Vec3};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Fitting {
     Weapon(WeaponKind),

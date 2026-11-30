@@ -7,6 +7,10 @@ use super::world::*;
 use crate::fp::map_vals;
 use glam::Vec3;
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 // DECISION facilities-orbit-stations [inferred]: Facilities are built at a station and spiral out around it, each further out than the last.
 pub fn build(w: World, station: Id, kind: FacilityKind) -> World {
     let Some(st) = w.stations.get(&station).cloned() else { return w };

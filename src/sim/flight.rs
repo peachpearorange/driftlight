@@ -7,6 +7,10 @@ use crate::fp::{damp, map_vals};
 use glam::{Quat, Vec3};
 use std::collections::BTreeMap;
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 // DECISION speed-modes [deliberate]: NPCs have three speeds: normal, boost at 2.2x, and cruise at 9x with turning cut to 45%. The player has no cruise (long trips are warps) and boosts only with a lit afterburner module, at the same 2.2x.
 //   why: the player asked to drop cruise for EVE-style warp, with speed boosts as hotbar modules; NPC traffic keeps its old travel speeds.
 pub const CRUISE_MULT: f32 = 9.0;

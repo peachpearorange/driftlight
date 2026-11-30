@@ -7,6 +7,10 @@ use super::world::*;
 use crate::fp::filter_vals;
 use glam::Vec3;
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 // DECISION scoop-pods [inferred]: Pods are scooped automatically when you fly within 70 m (plus your radius), taking what fits in the hold. Pods last 4 minutes, or 16 if they hold loot.
 pub const SCOOP_RANGE: f32 = 70.0;
 pub const POD_LIFETIME: f32 = 240.0;

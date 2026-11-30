@@ -7,7 +7,18 @@ use glam::{Mat4, Vec2, Vec3, Vec4Swizzles};
 
 // DECISION camera-relative [deliberate]: Rendering is camera-relative, with the eye at the origin, a 66-degree vertical field of view and a 400 km far plane (the near plane moves; see dynamic-near-plane).
 //   why: coordinates far from the origin keep their precision near the viewer.
-pub const FOV_Y: f32 = 1.15;
+crate::tweaks! {
+    pub struct Tweaks {
+        /// Vertical field of view, radians.
+        fov_y: f32 = 1.15,
+    }
+}
+
+/// Vertical field of view, radians.
+pub fn fov_y() -> f32 {
+    crate::tweak::tweaks().camera.fov_y
+}
+
 pub const NEAR: f32 = 0.5;
 pub const FAR: f32 = 400_000.0;
 
@@ -23,7 +34,7 @@ pub struct CamMats {
 pub fn camera(w: &World, aspect: f32) -> CamMats {
     let c = w.view.cam;
     let view = Mat4::from_quat(c.rot.inverse());
-    let proj = perspective_gl(FOV_Y, aspect, near_plane(w, c.pos), FAR);
+    let proj = perspective_gl(fov_y(), aspect, near_plane(w, c.pos), FAR);
     CamMats { eye: c.pos, view, proj, view_proj: proj * view }
 }
 
@@ -63,7 +74,7 @@ pub fn perspective_gl(fov_y: f32, aspect: f32, n: f32, f: f32) -> Mat4 {
 /// the far plane out past any system.
 pub fn map_camera(c: &MapCam, aspect: f32) -> CamMats {
     let view = Mat4::from_quat(c.rot().inverse());
-    let proj = perspective_gl(FOV_Y, aspect, (c.dist * 0.01).max(0.3), (c.dist * 40.0).max(400_000.0) + c.dist * 2.0);
+    let proj = perspective_gl(fov_y(), aspect, (c.dist * 0.01).max(0.3), (c.dist * 40.0).max(400_000.0) + c.dist * 2.0);
     CamMats { eye: c.eye(), view, proj, view_proj: proj * view }
 }
 
@@ -94,6 +105,6 @@ impl CamMats {
 
     /// Screen pixels per world unit at distance `d` (for marker sizing).
     pub fn pixels_per_unit(&self, d: f32, screen_h: f32) -> f32 {
-        screen_h / (2.0 * d.max(1e-3) * (FOV_Y * 0.5).tan())
+        screen_h / (2.0 * d.max(1e-3) * (fov_y() * 0.5).tan())
     }
 }

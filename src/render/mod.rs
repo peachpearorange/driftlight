@@ -27,6 +27,7 @@ use crate::ui::widgets::{Rect, Screen, Widget};
 use glyphs::{GlyphAtlas, Key};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use miniquad::*;
+use crate::tweak::tweaks;
 use std::collections::HashMap;
 
 // DECISION render-passes [deliberate]: The scene renders in linear HDR into an offscreen target at the window's full resolution, then is bloomed and graded onto the window, with the UI drawn on top.
@@ -203,6 +204,8 @@ pub struct Renderer {
     worlds: planets::Worlds,
     /// Exhaust already thrown out of each engine, by ship and engine.
     trails: HashMap<(Id, usize), Trail>,
+    /// The tweak epoch the cached models, planet maps and sky were built in.
+    epoch: u32,
 }
 
 /// Mask GL depth writes without disabling `GL_DEPTH_TEST` (miniquad 0.4 disables
@@ -252,17 +255,20 @@ fn mesh_attributes() -> Vec<VertexAttribute> {
 
 // DECISION grading [deliberate]: The look is graded by a handful of numbers kept together: sky light strength, sun strength 6, exposure 1.1, bloom threshold 1.6 and strength 0.28, saturation 1.08, vignette 0.55.
 //   why: the player found the bloom too strong (it was threshold 1.1, strength 0.55).
-/// Tunables for the look. Kept together so grading is one place.
-mod look {
-    /// Diffuse and specular strength of the baked-sky environment light.
-    pub const ENV_DIFFUSE: f32 = 1.4;
-    pub const ENV_SPECULAR: f32 = 1.6;
-    pub const SUN: f32 = 6.0;
-    pub const EXPOSURE: f32 = 1.1;
-    pub const BLOOM_THRESHOLD: f32 = 1.6;
-    pub const BLOOM: f32 = 0.28;
-    pub const SATURATION: f32 = 1.08;
-    pub const VIGNETTE: f32 = 0.55;
+crate::tweaks! {
+    /// The look. Kept together so grading is one place.
+    pub struct Tweaks {
+        /// Diffuse strength of the baked-sky environment light.
+        env_diffuse: f32 = 1.4,
+        /// Specular strength of the baked-sky environment light.
+        env_specular: f32 = 1.6,
+        sun: f32 = 6.0,
+        exposure: f32 = 1.1,
+        bloom_threshold: f32 = 1.6,
+        bloom: f32 = 0.28,
+        saturation: f32 = 1.08,
+        vignette: f32 = 0.55,
+    }
 }
 
 impl Renderer {
@@ -411,6 +417,18 @@ impl Renderer {
             shadow_map,
             worlds,
             trails: HashMap::new(),
+            epoch: crate::tweak::epoch(),
+        }
+    }
+
+    /// Drop everything built from tweaks that have since changed.
+    fn forget(&mut self) {
+        self.epoch = crate::tweak::epoch();
+        let ctx = self.ctx.as_mut();
+        self.models.drain().for_each(|(_, g)| [g.vb, g.ib].into_iter().for_each(|b| ctx.delete_buffer(b)));
+        self.worlds.ensure(ctx, self.quad, &[]);
+        if let Some(m) = self.sky_maps.take() {
+            [m.hi, m.mid, m.lo].into_iter().for_each(|t| t.delete(ctx));
         }
     }
 
@@ -470,6 +488,9 @@ impl Renderer {
     }
 
     pub fn draw(&mut self, w: &World, widgets: &[Widget], sc: &Screen, mouse: Vec2) {
+        if crate::tweak::epoch() != self.epoch {
+            self.forget();
+        }
         let (tw, th) = ((sc.w.ceil() as u32).max(1), (sc.h.ceil() as u32).max(1));
         self.ensure_frame(tw, th);
         // DECISION map-3d-render [deliberate]: The system map renders the real scene (the star, planets with their baked surfaces, atmospheres and rings, stations, gates and, in your own system, ships) through the map's orbit camera, under the holographic overlay. Far things are drawn no smaller than a few pixels (LOD by exaggeration), so a whole system stays legible and zooming in shows them at true size. The galaxy map stays a widget hologram.
@@ -516,9 +537,9 @@ impl Renderer {
         let scene = self.frame.as_ref().unwrap().scene.pass;
         self.ctx.begin_pass(Some(scene), PassAction::clear_color(0.0, 0.0, 0.0, 1.0));
         self.draw_sky(&cam, &sys);
-        let fov = crate::ui::camera::FOV_Y;
+        let fov = crate::ui::camera::fov_y();
         let pix = 2.0 * (fov * 0.5).tan() / th as f32;
-        let sun_color = sys.star.color * look::SUN;
+        let sun_color = sys.star.color * tweaks().look.sun;
         let env_lo = self.sky_maps.as_ref().unwrap().lo.color;
         self.worlds.draw_bodies(self.ctx.as_mut(), cam.view_proj, &worlds, sun, sun_color, env_lo, (w.time % 100_000.0) as f32, pix);
         self.draw_meshes(w, &cam, &sys, &draws, light.as_ref(), sun, th as f32);
@@ -671,7 +692,7 @@ impl Renderer {
             sun_color: v4(sys.star.color, 1.0),
             // DECISION point-stars [deliberate]: Background stars are drawn each frame as soft round points of a fixed angular size (one pixel on a 900-line screen), not baked into the sky texture.
             //   why: they stay sharp at any resolution, and keep the same apparent size on high-DPI screens instead of shrinking to specks.
-            sky_params: [2.0 * (crate::ui::camera::FOV_Y * 0.5).tan() / 900.0, 0.0, 0.0, 0.0],
+            sky_params: [2.0 * (crate::ui::camera::fov_y() * 0.5).tan() / 900.0, 0.0, 0.0, 0.0],
         };
         let hi = self.sky_maps.as_ref().unwrap().hi.color;
         self.ctx.apply_pipeline(&self.sky);
@@ -690,10 +711,10 @@ impl Renderer {
             bones: [Mat4::IDENTITY; MAX_BONES],
             shadow_mat,
             light_pos: v4(sun, 1.0),
-            light_color: v4(sys.star.color * look::SUN, 1.0),
-            params: [self.atlas_px.0, self.atlas_px.1, 1.0, 2.0 * (crate::ui::camera::FOV_Y * 0.5).tan() / target_h],
+            light_color: v4(sys.star.color * tweaks().look.sun, 1.0),
+            params: [self.atlas_px.0, self.atlas_px.1, 1.0, 2.0 * (crate::ui::camera::fov_y() * 0.5).tan() / target_h],
             params2: [(w.time % 100_000.0) as f32, on, 1.0 / SHADOW_SIZE as f32, texel_world * 1.5],
-            params3: [look::ENV_DIFFUSE, look::ENV_SPECULAR, 0.0, 0.0],
+            params3: [tweaks().look.env_diffuse, tweaks().look.env_specular, 0.0, 0.0],
         };
         self.ctx.apply_pipeline(&self.mesh);
         for d in draws {
@@ -711,7 +732,7 @@ impl Renderer {
         let (scene, scene_texel) = (f.scene.color, f.scene.texel());
         // Down the chain, thresholding on the first step.
         for i in 0..levels.len() {
-            let (src, texel, thr) = if i == 0 { (scene, scene_texel, look::BLOOM_THRESHOLD) } else { (levels[i - 1].1, levels[i - 1].2, 0.0) };
+            let (src, texel, thr) = if i == 0 { (scene, scene_texel, tweaks().look.bloom_threshold) } else { (levels[i - 1].1, levels[i - 1].2, 0.0) };
             self.ctx.begin_pass(Some(levels[i].0), PassAction::Nothing);
             self.ctx.apply_pipeline(&self.bloom_down);
             self.quad_draw(vec![src]);
@@ -735,8 +756,8 @@ impl Renderer {
         let f = self.frame.as_ref().unwrap();
         let (scene, bloom, size) = (f.scene.color, f.bloom[0].color, f.scene.size);
         let u = CompositeUniforms {
-            params: [size.0 as f32, size.1 as f32, 0.0, look::EXPOSURE],
-            grade: [look::BLOOM, look::SATURATION, look::VIGNETTE, warp],
+            params: [size.0 as f32, size.1 as f32, 0.0, tweaks().look.exposure],
+            grade: [tweaks().look.bloom, tweaks().look.saturation, tweaks().look.vignette, warp],
         };
         self.ctx.apply_pipeline(&self.composite);
         self.quad_draw(vec![scene, bloom]);
@@ -1576,7 +1597,7 @@ impl UiQuads<'_> {
                 let (c, c2) = crate::ui::widgets::shade(c);
                 self.text(Vec2::new(r.x + 3.0 * self.s, ty), label, c, c2, 1.0);
             }
-            Widget::Hot { .. } | Widget::HotRound { .. } | Widget::Blocker { .. } => {}
+            Widget::Hot { .. } | Widget::HotRound { .. } | Widget::Blocker { .. } | Widget::Knob { .. } => {}
             Widget::Arc { at, r0, r1, a0, a1, inner, outer } => {
                 let n = (((a1 - a0).abs() * r1 / 5.0) as usize).clamp(2, 64);
                 let uv = self.solid_uv();

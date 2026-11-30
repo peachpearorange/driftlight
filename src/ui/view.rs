@@ -12,18 +12,23 @@ use crate::sim::world::*;
 use crate::sim::{crew, fleets, missions, shipyard, sites, tacs, workshop};
 use glam::{Vec2, Vec4};
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 pub fn view(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
-    if let Some(i) = w.view.showroom {
-        return showroom(w, sc, i);
-    }
-    let mut out = match w.view.mode {
-        Mode::Flight => flight(w, sc, cam),
-        Mode::Map => super::map::view(w, sc),
-        Mode::Docked { station, tab } => docked(w, sc, station, tab),
-        Mode::Dead { .. } => dead(w, sc),
+    let mut out = match (w.view.showroom, w.view.mode) {
+        (Some(i), _) => showroom(w, sc, i),
+        (None, Mode::Flight) => flight(w, sc, cam),
+        (None, Mode::Map) => super::map::view(w, sc),
+        (None, Mode::Docked { station, tab }) => docked(w, sc, station, tab),
+        (None, Mode::Dead { .. }) => dead(w, sc),
     };
-    out.extend(notes(w, sc));
-    out.extend(super::radial::view(w, sc));
+    if w.view.showroom.is_none() {
+        out.extend(notes(w, sc));
+        out.extend(super::radial::view(w, sc));
+    }
+    out.extend(w.view.tweaks.iter().flat_map(|p| super::tweaks::view(p, sc)));
     out
 }
 

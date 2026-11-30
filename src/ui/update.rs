@@ -463,6 +463,18 @@ pub fn update(w: World, msg: Msg) -> World {
             w.with_view(|v| View { cam: Camera { look: crate::sim::world::drag_look(v.cam.look, Vec3::Y, v.cam.rel, d), ..v.cam }, ..v })
         }
         Msg::MapScope(_) | Msg::MapSelect(_) | Msg::MapShow(_) | Msg::MapFocus | Msg::MapHome | Msg::MapOrbit(_) | Msg::MapPan(_) | Msg::MapLift(_) | Msg::MapZoom(_) => super::map::update(w, msg),
+        Msg::ToggleTweaks => w.with_view(|v| View { tweaks: if v.tweaks.is_some() { None } else { Some(Default::default()) }, ..v }),
+        Msg::TweakFold(path) => w.with_view(|v| View {
+            tweaks: v.tweaks.map(|mut p| {
+                if !p.open.remove(&path) {
+                    p.open.insert(path);
+                }
+                p
+            }),
+            ..v
+        }),
+        Msg::TweakScroll(d) => w.with_view(|v| View { tweaks: v.tweaks.map(|p| super::tweaks::TweakPanel { scroll: p.scroll.saturating_add_signed(d as isize).min(super::tweaks::lines(&p).len().saturating_sub(1)), ..p }), ..v }),
+        Msg::TweakSet(..) | Msg::TweakReset(_) | Msg::TweakCommit | Msg::Regenerate => w,
         Msg::UiScale(d) => w.with_view(|v| View { ui_scale: (v.ui_scale + d).clamp(-3, 4), ..v }),
     }
 }

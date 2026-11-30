@@ -25,6 +25,10 @@ use crate::fp::Pipe;
 use crate::rng::Gen;
 use glam::{Quat, Vec3};
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 const SITE_TICK: f32 = 20.0;
 // DECISION site-lifetime [inferred]: Sites last about three game days (give or take 30%), but never vanish while you're in or near them; a cleared site fades within half a day.
 //   why: the map refreshes, and sites don't disappear mid-run.

@@ -9,6 +9,10 @@ use crate::fp::{update, Pipe};
 use glam::{Quat, Vec3};
 use crate::fp::MapExt;
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 // DECISION mining-beam [inferred]: The mining beam locks onto the nearest asteroid within 320 m of its surface and within about 25 degrees of the nose. Ore arrives in whole units at 2.5x the ship's mining stat per second and stops when the hold is full.
 //   why: you have to point at a rock and get close, so mining is a bit of flying, not a menu action.
 pub const MINE_RANGE: f32 = 320.0;

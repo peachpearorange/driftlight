@@ -8,6 +8,10 @@ use crate::gfx::model::{part, Model};
 use crate::sim::world::{Planet, PlanetKind, Star};
 use glam::Vec3;
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 /// Unit-radius stand-in sphere.
 pub fn planet(p: &Planet) -> Model {
     let mat = match p.kind {

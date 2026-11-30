@@ -6,6 +6,7 @@ pub mod input;
 pub mod map;
 pub mod msg;
 pub mod radial;
+pub mod tweaks;
 pub mod update;
 pub mod view;
 pub mod widgets;

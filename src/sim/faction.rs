@@ -10,8 +10,11 @@ use super::design::{Genome, Role};
 use crate::rng::{mix64, Gen};
 use glam::Vec3;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
+
+crate::tweaks! {
+    pub struct Tweaks {}
+}
 
 // DECISION factions-from-ids [deliberate]: Factions are generated, not authored: any 16-bit id grows a complete faction (name, colours, temperament, design language) from the id alone. A galaxy just picks which ones live in it.
 //   why: 65,535 possible factions, and nothing about any of them has to be stored.
@@ -83,7 +86,7 @@ pub struct Faction {
 }
 
 thread_local! {
-    static CACHE: RefCell<HashMap<FactionId, Rc<Faction>>> = RefCell::new(HashMap::new());
+    static CACHE: RefCell<crate::tweak::Fresh<FactionId, Rc<Faction>>> = RefCell::new(crate::tweak::Fresh::new());
 }
 
 const ROOT_A: &[&str] = &["Aur", "Ves", "Kor", "Tal", "Sol", "Mir", "Dra", "Eld", "Nyx", "Qua", "Ise", "Rho", "Ath", "Bel", "Cyr", "Zan", "Hel", "Ul", "Pra", "Ost", "Var", "Ix", "Lum", "Sab", "Tor", "Ome", "Hal", "Cas", "Fen", "Gar"];
@@ -171,12 +174,10 @@ impl Faction {
     /// The faction behind `id`. Pure: the same id always yields the same
     /// faction. Memoized per thread.
     pub fn of(id: FactionId) -> Rc<Faction> {
-        if let Some(f) = CACHE.with(|c| c.borrow().get(&id).cloned()) {
-            return f;
-        }
-        let f = Rc::new(Faction::generate(id));
-        CACHE.with(|c| c.borrow_mut().insert(id, f.clone()));
-        f
+        CACHE.with(|c| c.borrow_mut().get(&id)).unwrap_or_else(|| {
+            let f = Rc::new(Faction::generate(id));
+            CACHE.with(|c| c.borrow_mut().put(id, f))
+        })
     }
 
     fn generate(id: FactionId) -> Faction {

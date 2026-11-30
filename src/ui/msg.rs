@@ -97,4 +97,19 @@ pub enum Msg {
     MapLift(f32),
     MapZoom(f32),
     UiScale(i8),
+    /// Open or close the tweak panel.
+    ToggleTweaks,
+    /// Fold or unfold a group of tweaks.
+    TweakFold(Rc<str>),
+    /// Scroll the tweak panel by this many lines.
+    TweakScroll(i32),
+    // The rest are carried out by the platform shell, which owns the tweak table.
+    /// Set knob `i` to a value.
+    TweakSet(u32, f32),
+    /// Put knob `i` back to its default.
+    TweakReset(u32),
+    /// Done adjusting: rebuild what's stale and save.
+    TweakCommit,
+    /// A new galaxy from the same seed, with the current tweaks.
+    Regenerate,
 }

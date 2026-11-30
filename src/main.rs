@@ -39,6 +39,11 @@ struct App {
     /// double-click.
     last_tap: Option<(Subject, f64)>,
     widgets: Vec<widgets::Widget>,
+    /// The tweak knob being dragged: its index, its value and the pointer's
+    /// x when the drag began.
+    grab: Option<(u32, f32, f32)>,
+    /// The galaxy's seed, for regenerating it with new tweaks.
+    seed: u64,
     cursor: CursorIcon,
     last: f64,
     acc: f64,
@@ -68,6 +73,8 @@ impl App {
             pending: vec![],
             last_tap: None,
             widgets: vec![],
+            grab: None,
+            seed,
             cursor: CursorIcon::Default,
             last: date::now(),
             acc: 0.0,
@@ -132,6 +139,33 @@ impl App {
     }
 }
 
+impl App {
+    /// The shell owns the tweak table: it carries out the panel's edits.
+    fn tweak(&mut self, world: World, msgs: &[Msg]) -> World {
+        use driftlight::tweak;
+        msgs.iter().fold(world, |world, m| match m {
+            &Msg::TweakSet(i, v) => {
+                tweak::set(i as usize, v);
+                world
+            }
+            &Msg::TweakReset(i) => {
+                tweak::reset(i as usize);
+                world
+            }
+            Msg::TweakCommit => {
+                tweak::commit();
+                world
+            }
+            Msg::Regenerate => {
+                tweak::regenerated();
+                let fresh = gen::new_world(self.seed);
+                World { view: View { tweaks: world.view.tweaks, ui_scale: world.view.ui_scale, ..fresh.view }, ..fresh }
+            }
+            _ => world,
+        })
+    }
+}
+
 impl EventHandler for App {
     fn update(&mut self) {
         let now = date::now();
@@ -172,6 +206,7 @@ impl EventHandler for App {
         msgs.extend(ui::input::messages(&world, &self.input));
         msgs.extend(self.clicks.drain(..).filter_map(|p| widgets::hit(&self.widgets, p).cloned()));
         msgs.extend(hot_msgs);
+        let world = self.tweak(world, &msgs);
         self.world = Some(ui::frame(world, &self.input, msgs, steps.min(6), DT));
         self.input.pressed.clear();
         self.input.wheel = 0.0;
@@ -190,6 +225,10 @@ impl EventHandler for App {
 
     fn mouse_motion_event(&mut self, x: f32, y: f32) {
         let p = Vec2::new(x, y);
+        if let Some((i, start, x0)) = self.grab {
+            let fine = if self.input.down(KeyCode::LeftShift) || self.input.down(KeyCode::RightShift) { 0.1 } else { 1.0 };
+            self.pending.push(Msg::TweakSet(i, start + (x - x0) * ui::tweaks::step(i as usize) * fine));
+        }
         self.input.motion += p - self.input.mouse;
         if let Some((_, moved)) = &mut self.press {
             *moved += p.distance(self.input.mouse);
@@ -213,9 +252,15 @@ impl EventHandler for App {
             self.input.dragging = false;
         }
         let over_ui = widgets::over_any(&self.widgets, p);
+        let knob = widgets::knob(&self.widgets, p);
         match b {
             // An open radial menu has the left button to itself.
             MouseButton::Left if menu => self.radial_press = true,
+            MouseButton::Left if knob.is_some() => {
+                let i = knob.expect("knob");
+                self.grab = Some((i, driftlight::tweak::values()[i as usize], x));
+            }
+            MouseButton::Right if knob.is_some() => self.pending.extend([Msg::TweakReset(knob.expect("knob")), Msg::TweakCommit]),
             // Pressing on a thing opens its menu straight away.
             MouseButton::Left if !self.input.buttons[1] && self.press_subject(p).is_some() => {
                 let subject = self.press_subject(p).expect("subject");
@@ -241,6 +286,9 @@ impl EventHandler for App {
 
     fn mouse_button_up_event(&mut self, b: MouseButton, x: f32, y: f32) {
         let p = Vec2::new(x, y);
+        if b == MouseButton::Left && self.grab.take().is_some() {
+            self.pending.push(Msg::TweakCommit);
+        }
         match b {
             MouseButton::Left => self.input.buttons[0] = false,
             MouseButton::Right => {

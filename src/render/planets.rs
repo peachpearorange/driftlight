@@ -11,6 +11,10 @@ use glam::{Mat4, Quat, Vec3};
 use miniquad::*;
 use std::collections::HashMap;
 
+crate::tweaks! {
+    pub struct Tweaks {}
+}
+
 pub const MAP_W: u32 = 2048;
 pub const MAP_H: u32 = 1024;
 const RING_W: u32 = 1024;
