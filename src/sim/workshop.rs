@@ -8,7 +8,48 @@ use super::world::*;
 use glam::Vec3;
 
 crate::tweaks! {
-    pub struct Tweaks {}
+    /// What breaking down a weapon yields.
+    pub struct BreakdownTweaks {
+        /// Steel from any weapon.
+        steel: u32 = 4,
+        /// Circuits from any weapon.
+        circuits: u32 = 2,
+        /// Extra exotics from a legendary.
+        legend_exotics: u32 = 2,
+        /// Extra plasma from a legendary.
+        legend_plasma: u32 = 2,
+        /// Extra optics from a tuned weapon.
+        tune_optics: u32 = 1,
+    }
+}
+
+crate::tweaks! {
+    /// Facility repairs and turret batteries.
+    pub struct FacilityTweaks {
+        /// Credits to repair a wrecked facility (less when partly damaged).
+        repair_cost: f32 = 3_000.0,
+        /// Steel per repair.
+        repair_steel: u32 = 6,
+        /// Polymer per repair.
+        repair_polymer: u32 = 2,
+        /// Credits per turret battery.
+        turret_cost: i32 = 2_000,
+        /// Steel per turret battery.
+        turret_steel: u32 = 8,
+        /// Circuits per turret battery.
+        turret_circuits: u32 = 4,
+        /// Optics per turret battery.
+        turret_optics: u32 = 2,
+        /// Most turret batteries on one facility.
+        max_turrets: u8 = 3,
+    }
+}
+
+crate::tweaks! {
+    pub struct Tweaks {
+        breakdown: BreakdownTweaks,
+        facility: FacilityTweaks,
+    }
 }
 
 const BAD: Vec3 = Vec3::new(1.0, 0.5, 0.4);
@@ -68,18 +109,19 @@ pub fn equip(w: World, i: usize, slot: usize) -> World {
     w.with_player(|p| Player { stash, ..p }).with_ship(me.id, |_| next.refit()).note(format!("Bolted the {} onto mount {}.", name, slot + 1), GOOD)
 }
 
-// DECISION breakdown-yield [default]: Breaking down a weapon yields 4 steel and 2 circuits, plus exotics and plasma for a legendary and optics for a tuned one.
+// DECISION breakdown-yield [default]: Breaking down a weapon yields 4 steel and 2 circuits, plus exotics and plasma for a legendary and optics for a tuned one. (tweaks: workshop.breakdown)
 /// What an item breaks down into.
 pub fn breakdown(l: &Loot) -> Vec<(Scrap, u32)> {
     match l {
         Loot::Weapon { legend, tune, .. } => {
-            let mut v = vec![(Scrap::Steel, 4), (Scrap::Circuits, 2)];
+            let BreakdownTweaks { steel, circuits, legend_exotics, legend_plasma, tune_optics } = crate::tweak::tweaks().workshop.breakdown;
+            let mut v = vec![(Scrap::Steel, steel), (Scrap::Circuits, circuits)];
             if legend.is_some() {
-                v.push((Scrap::Exotics, 2));
-                v.push((Scrap::Plasma, 2));
+                v.push((Scrap::Exotics, legend_exotics));
+                v.push((Scrap::Plasma, legend_plasma));
             }
             if tune.is_some() {
-                v.push((Scrap::Optics, 1));
+                v.push((Scrap::Optics, tune_optics));
             }
             v
         }
@@ -112,29 +154,36 @@ pub fn unmount(w: World, slot: usize) -> World {
 }
 
 /// Facility repairs and fortifications, paid in components and credits.
-// DECISION facility-upkeep-costs [default]: Repairing a facility costs up to 3,000 cr by damage plus 6 steel and 2 polymer; each turret battery costs 2,000 cr, 8 steel, 4 circuits and 2 optics.
-pub const REPAIR: &[(Scrap, u32)] = &[(Scrap::Steel, 6), (Scrap::Polymer, 2)];
-pub const FORTIFY: &[(Scrap, u32)] = &[(Scrap::Steel, 8), (Scrap::Circuits, 4), (Scrap::Optics, 2)];
+// DECISION facility-upkeep-costs [default]: Repairing a facility costs up to 3,000 cr by damage plus 6 steel and 2 polymer; each turret battery costs 2,000 cr, 8 steel, 4 circuits and 2 optics. (tweaks: workshop.facility)
+/// Components for a turret battery.
+pub fn fortify_recipe() -> Vec<(Scrap, u32)> {
+    let FacilityTweaks { turret_steel, turret_circuits, turret_optics, .. } = crate::tweak::tweaks().workshop.facility;
+    vec![(Scrap::Steel, turret_steel), (Scrap::Circuits, turret_circuits), (Scrap::Optics, turret_optics)]
+}
 
 pub fn repair_facility(w: World, id: Id) -> World {
     let Some(f) = w.facilities.get(&id).cloned() else { return w };
     if f.health >= 1.0 {
         return w;
     }
-    let cost = ((1.0 - f.health) * 3_000.0) as i64;
-    if !can_afford(&w.player, REPAIR) || w.player.credits < cost {
-        return w.note(format!("Repairs need {} cr, 6 steel and 2 polymer.", cost), BAD);
+    let FacilityTweaks { repair_cost, repair_steel, repair_polymer, .. } = crate::tweak::tweaks().workshop.facility;
+    let recipe = [(Scrap::Steel, repair_steel), (Scrap::Polymer, repair_polymer)];
+    let cost = ((1.0 - f.health) * repair_cost) as i64;
+    if !can_afford(&w.player, &recipe) || w.player.credits < cost {
+        return w.note(format!("Repairs need {} cr, {} steel and {} polymer.", cost, repair_steel, repair_polymer), BAD);
     }
-    World { facilities: w.facilities.update(id, Facility { health: 1.0, ..f.clone() }), ..w }.credit(-cost).with_player(|p| spend(p, REPAIR)).note(format!("Your {} is back in working order.", f.kind.name()), GOOD)
+    World { facilities: w.facilities.update(id, Facility { health: 1.0, ..f.clone() }), ..w }.credit(-cost).with_player(|p| spend(p, &recipe)).note(format!("Your {} is back in working order.", f.kind.name()), GOOD)
 }
 
 pub fn fortify(w: World, id: Id) -> World {
     let Some(f) = w.facilities.get(&id).cloned() else { return w };
-    if f.defense >= 3 {
+    let FacilityTweaks { turret_cost, turret_steel, turret_circuits, turret_optics, max_turrets, .. } = crate::tweak::tweaks().workshop.facility;
+    let recipe = fortify_recipe();
+    if f.defense >= max_turrets {
         return w.note("Fully fortified.", BAD);
     }
-    if !can_afford(&w.player, FORTIFY) || w.player.credits < 2_000 {
-        return w.note("Turrets need 2000 cr, 8 steel, 4 circuits, 2 optics.", BAD);
+    if !can_afford(&w.player, &recipe) || w.player.credits < turret_cost as i64 {
+        return w.note(format!("Turrets need {} cr, {} steel, {} circuits, {} optics.", turret_cost, turret_steel, turret_circuits, turret_optics), BAD);
     }
-    World { facilities: w.facilities.update(id, Facility { defense: f.defense + 1, ..f.clone() }), ..w }.credit(-2_000).with_player(|p| spend(p, FORTIFY)).note(format!("Turret battery {} installed on your {}.", f.defense + 1, f.kind.name()), GOOD)
+    World { facilities: w.facilities.update(id, Facility { defense: f.defense + 1, ..f.clone() }), ..w }.credit(-(turret_cost as i64)).with_player(|p| spend(p, &recipe)).note(format!("Turret battery {} installed on your {}.", f.defense + 1, f.kind.name()), GOOD)
 }

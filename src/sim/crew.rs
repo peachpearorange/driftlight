@@ -7,25 +7,43 @@ use crate::rng::Gen;
 use glam::Vec3;
 
 crate::tweaks! {
-    pub struct Tweaks {}
+    pub struct Tweaks {
+        /// Crew candidates in each station's bar a day.
+        candidates: usize = 3,
+        /// Lowest candidate skill.
+        skill_min: i32 = 1,
+        /// Highest candidate skill.
+        skill_max: i32 = 5,
+        /// Daily wage before skill, cr.
+        wage_base: i32 = 40,
+        /// Daily wage per skill point, cr.
+        wage_per_skill: i32 = 45,
+        /// Signing fee before skill, cr.
+        fee_base: i32 = 200,
+        /// Signing fee per skill point squared, cr.
+        fee_per_skill_sq: i32 = 120,
+    }
 }
 
-// DECISION bar-candidates [deliberate]: Each station's bar offers three crew candidates a day, a pure function of the station and the day, so nothing is stored until you hire.
+// DECISION bar-candidates [deliberate]: Each station's bar offers three crew candidates a day, a pure function of the station and the day, so nothing is stored until you hire. (tweak: crew.candidates)
 /// Who's drinking in the station bar today. Pure in (station, day).
 pub fn candidates(w: &World, station: Id) -> Vec<CrewMember> {
     let mut g = Gen::seeded(station as u64 * 31 + w.day() as u64 * 1_000_003 + 17);
-    (0..3)
+    let t = crate::tweak::tweaks();
+    let Tweaks { candidates, skill_min, skill_max, wage_base, wage_per_skill, .. } = t.crew;
+    (0..candidates)
         .map(|_| {
-            let skill = g.int(1, 5) as u8;
-            CrewMember { name: names::person(&mut g).into(), role: *g.pick(&CrewRole::ALL), skill, wage: 40 + skill as i64 * 45 }
+            let skill = g.int(skill_min, skill_max) as u8;
+            CrewMember { name: names::person(&mut g).into(), role: *g.pick(&CrewRole::ALL), skill, wage: wage_base as i64 + skill as i64 * wage_per_skill as i64 }
         })
         .filter(|c| !w.player.crew.iter().any(|h| h.name == c.name))
         .collect()
 }
 
-// DECISION crew-costs [default]: Crew charge a signing fee that grows with the square of their skill (1 to 5), plus a daily wage of 40 cr plus 45 per skill point. Your ship's crew capacity limits how many you can hire.
+// DECISION crew-costs [default]: Crew charge a signing fee that grows with the square of their skill (1 to 5), plus a daily wage of 40 cr plus 45 per skill point. Your ship's crew capacity limits how many you can hire. (tweaks: crew)
 pub fn signing_fee(c: &CrewMember) -> i64 {
-    c.skill as i64 * c.skill as i64 * 120 + 200
+    let t = crate::tweak::tweaks();
+    c.skill as i64 * c.skill as i64 * t.crew.fee_per_skill_sq as i64 + t.crew.fee_base as i64
 }
 
 pub fn hire(w: World, station: Id, name: &str) -> World {

@@ -434,9 +434,9 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *Hiring hands, paying wages.* ([src/sim/crew.rs](src/sim/crew.rs))
 
-- **bar-candidates** *(deliberate)*: Each station's bar offers three crew candidates a day, a pure function of the station and the day, so nothing is stored until you hire. [L13](src/sim/crew.rs#L13)
-- **crew-costs** *(default)*: Crew charge a signing fee that grows with the square of their skill (1 to 5), plus a daily wage of 40 cr plus 45 per skill point. Your ship's crew capacity limits how many you can hire. [L26](src/sim/crew.rs#L26)
-- **unpaid-walk** *(inferred)*: Crew and wingmen are paid at the turn of each game day; anyone you can't pay leaves. [L55](src/sim/crew.rs#L55)
+- **bar-candidates** *(deliberate)*: Each station's bar offers three crew candidates a day, a pure function of the station and the day, so nothing is stored until you hire. (tweak: crew.candidates) [L28](src/sim/crew.rs#L28)
+- **crew-costs** *(default)*: Crew charge a signing fee that grows with the square of their skill (1 to 5), plus a daily wage of 40 cr plus 45 per skill point. Your ship's crew capacity limits how many you can hire. (tweaks: crew) [L43](src/sim/crew.rs#L43)
+- **unpaid-walk** *(inferred)*: Crew and wingmen are paid at the turn of each game day; anyone you can't pay leaves. [L73](src/sim/crew.rs#L73)
   - *why:* crew is an ongoing cost, not a one-off purchase.
 
 ### `sim::data`
@@ -506,14 +506,14 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *Markets and production. Prices are a pure function of stock; production is a pure `Station -> Station`; trades are `World -> Result<World>`.* ([src/sim/economy.rs](src/sim/economy.rs))
 
-- **stock-driven-prices** *(deliberate)*: A station's price for a good depends only on how much it holds: dear when scarce, cheap in a glut, between 0.4x and 3x the base price around a target of 150 units. Stock is capped at 900. [L20](src/sim/economy.rs#L20)
+- **stock-driven-prices** *(deliberate)*: A station's price for a good depends only on how much it holds: dear when scarce, cheap in a glut, between 0.4x and 3x the base price around a target of 150 units. Stock is capped at 900. (tweaks: economy) [L34](src/sim/economy.rs#L34)
   - *why:* simple, readable price gradients that traders (NPC and player) can exploit and that recover on their own.
   - *alt:* prices that also respond to recent trade or to events.
-- **trade-spread** *(inferred)*: Stations sell at 8% above mid-price and buy at 8% below. [L29](src/sim/economy.rs#L29)
+- **trade-spread** *(inferred)*: Stations sell at 8% above mid-price and buy at 8% below. (tweaks: economy.ask_markup, economy.bid_markdown) [L45](src/sim/economy.rs#L45)
   - *why:* you can't profit by buying and selling at the same place.
-- **all-or-nothing-recipes** *(inferred)*: A recipe only runs when all its inputs are in stock and no output is full. [L46](src/sim/economy.rs#L46)
+- **all-or-nothing-recipes** *(inferred)*: A recipe only runs when all its inputs are in stock and no output is full. [L62](src/sim/economy.rs#L62)
   - *why:* shortages ripple down the chain instead of production quietly running at partial rates.
-- **npcs-pay-their-way** *(inferred)*: NPC traders spend and earn real credits from their own wallets, and every trade moves the station's stock, so NPC trade shapes the prices the player sees. [L88](src/sim/economy.rs#L88)
+- **npcs-pay-their-way** *(inferred)*: NPC traders spend and earn real credits from their own wallets, and every trade moves the station's stock, so NPC trade shapes the prices the player sees. [L105](src/sim/economy.rs#L105)
 
 ### `sim::events`
 
@@ -527,21 +527,21 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *Factions are generated, not authored. Any `FactionId` names a faction: `Faction::of(id)` grows its name, colours, temperament and *design language* from the id alone, so there are as many factions as there are ids. A galaxy simply picks which of them live in it.* ([src/sim/faction.rs](src/sim/faction.rs))
 
-- **factions-from-ids** *(deliberate)*: Factions are generated, not authored: any 16-bit id grows a complete faction (name, colours, temperament, design language) from the id alone. A galaxy just picks which ones live in it. [L19](src/sim/faction.rs#L19)
+- **factions-from-ids** *(deliberate)*: Factions are generated, not authored: any 16-bit id grows a complete faction (name, colours, temperament, design language) from the id alone. A galaxy just picks which ones live in it. [L192](src/sim/faction.rs#L192)
   - *why:* 65,535 possible factions, and nothing about any of them has to be stored.
-- **independents** *(inferred)*: Faction 0 is the independents, who include the player: neutral to everyone, with fixed colours. [L24](src/sim/faction.rs#L24)
-- **five-ethoses** *(deliberate)*: Every faction has one of five temperaments (mercantile, industrial, military, pirate, collective), which decides where it settles, what it builds and flies, how belligerent it is, and whom it likes. [L27](src/sim/faction.rs#L27)
+- **independents** *(inferred)*: Faction 0 is the independents, who include the player: neutral to everyone, with fixed colours. [L197](src/sim/faction.rs#L197)
+- **five-ethoses** *(deliberate)*: Every faction has one of five temperaments (mercantile, industrial, military, pirate, collective), which decides where it settles, what it builds and flies, how belligerent it is, and whom it likes. [L200](src/sim/faction.rs#L200)
   - *why:* one value drives behaviour, looks and politics, so they stay consistent.
-- **faction-names** *(inferred)*: Faction names combine a made-up root with a noun that fits the ethos ("Mercantile Guild of Iseen", "Vesar Admiralty"); pirates sometimes get a colour instead ("Ashen Knives"). [L101](src/sim/faction.rs#L101)
-- **temperament-leans-genome** *(deliberate)*: A faction's genome is random, pulled 30-60% toward its ethos's taste: navies toward sharp flat hulls, traders toward smooth long ones, miners toward boxy sprawl, raiders toward lopsided junk, collectives toward round radial growths. [L139](src/sim/faction.rs#L139)
+- **faction-names** *(inferred)*: Faction names combine a made-up root with a noun that fits the ethos ("Mercantile Guild of Iseen", "Vesar Admiralty"); pirates sometimes get a colour instead ("Ashen Knives"). [L274](src/sim/faction.rs#L274)
+- **temperament-leans-genome** *(deliberate)*: A faction's genome is random, pulled 30-60% toward its ethos's taste: navies toward sharp flat hulls, traders toward smooth long ones, miners toward boxy sprawl, raiders toward lopsided junk, collectives toward round radial growths. (tweaks: faction.language) [L312](src/sim/faction.rs#L312)
   - *why:* you can often guess a faction's temperament from its ships, but not always.
-- **muted-paint-bright-trim** *(deliberate)*: Hull paint is muted and mid-to-dark, like painted armour; saturation is spent on the trim, which covers only small areas. Light hulls get deep trim, dark hulls bright trim. Pirates are most often dark, then navies. [L154](src/sim/faction.rs#L154)
+- **muted-paint-bright-trim** *(deliberate)*: Hull paint is muted and mid-to-dark, like painted armour; saturation is spent on the trim, which covers only small areas. Light hulls get deep trim, dark hulls bright trim. Pirates are most often dark, then navies. (tweaks: faction.livery) [L328](src/sim/faction.rs#L328)
   - *why:* big areas of saturated colour look toy-like.
-- **ethos-hues** *(inferred)*: Pirates lean toward red hues and navies toward blue; everyone else picks freely. [L234](src/sim/faction.rs#L234)
-- **ethos-liveries** *(inferred)*: Each ethos picks its livery from a few that fit: battered plate for raiders, workhorse grime for miners, navy plate for militaries, clean finishes for traders and collectives. [L243](src/sim/faction.rs#L243)
-- **aggression** *(default)*: Pirates are the most belligerent (0.8 to 1), militaries next (0.4 to 0.8), everyone else 0 to 0.5. [L262](src/sim/faction.rs#L262)
-- **who-builds-what** *(inferred)*: Pirates build no haulers or capitals, and industrial factions no capitals; everyone else builds every role. [L286](src/sim/faction.rs#L286)
-- **faction-relations** *(deliberate)*: Relations between factions are fixed, symmetric and computed from the pair: everyone hates pirates (pirates mildly dislike each other), navies distrust navies, navies and traders get along, then a seeded rivalry or friendship of up to 0.3 either way. [L316](src/sim/faction.rs#L316)
+- **ethos-hues** *(inferred)*: Pirates lean toward red hues and navies toward blue; everyone else picks freely. (tweaks: faction.livery) [L391](src/sim/faction.rs#L391)
+- **ethos-liveries** *(inferred)*: Each ethos picks its livery from a few that fit: battered plate for raiders, workhorse grime for miners, navy plate for militaries, clean finishes for traders and collectives. [L401](src/sim/faction.rs#L401)
+- **aggression** *(default)*: Pirates are the most belligerent (0.8 to 1), militaries next (0.4 to 0.8), everyone else 0 to 0.5. (tweaks: faction.*_aggression_*) [L420](src/sim/faction.rs#L420)
+- **who-builds-what** *(inferred)*: Pirates build no haulers or capitals, and industrial factions no capitals; everyone else builds every role. [L444](src/sim/faction.rs#L444)
+- **faction-relations** *(deliberate)*: Relations between factions are fixed, symmetric and computed from the pair: everyone hates pirates (pirates mildly dislike each other), navies distrust navies, navies and traders get along, then a seeded rivalry or friendship of up to 0.3 either way. (tweaks: faction.relation) [L474](src/sim/faction.rs#L474)
   - *why:* politics that are consistent and need no storage, with some surprises.
   - *alt:* relations that drift over time with wars and events.
 
@@ -549,22 +549,22 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *Fleets: squads in formation, set-piece battles between hostile factions, the player's wingmen, and raids on the player's holdings.* ([src/sim/fleets.rs](src/sim/fleets.rs))
 
-- **battle-cadence** *(default)*: A fleet battle can start every 170 s if none is running, and lasts up to 7 minutes. A raid on the player's facilities can come every 260 s. [L33](src/sim/fleets.rs#L33)
-- **wedge-formation** *(inferred)*: Squads fly a wedge: escorts alternate left and right behind the leader, each row further back, spaced by the leader's size. [L41](src/sim/fleets.rs#L41)
-- **battle-causes** *(inferred)*: Battles come from quarrels: pirates raiding any lawful system, or two neighbouring owners whose relation is below -0.4 meeting on the border. [L77](src/sim/fleets.rs#L77)
-- **fleet-composition** *(inferred)*: Each side brings two squads: a capital flagship (a gunship for factions without capitals) with 3 to 5 fighters and gunships, and a second gunship with 2 to 4 more. They meet 9 to 16 km from the star. [L93](src/sim/fleets.rs#L93)
-- **choosing-sides** *(deliberate)*: You pick a side in a battle just by killing the other side's ships; each kill pays a combat bounty from your side. If your side wins, you get 1,500 cr plus 900 per kill and +10 standing (rippled). [L159](src/sim/fleets.rs#L159)
+- **battle-cadence** *(default)*: A fleet battle can start every 170 s if none is running, and lasts up to 7 minutes. A raid on the player's facilities can come every 260 s. (tweaks: fleets.battle.every, fleets.battle.length, fleets.raid.every) [L29](src/sim/fleets.rs#L29)
+- **wedge-formation** *(inferred)*: Squads fly a wedge: escorts alternate left and right behind the leader, each row further back, spaced by the leader's size. [L188](src/sim/fleets.rs#L188)
+- **battle-causes** *(inferred)*: Battles come from quarrels: pirates raiding any lawful system, or two neighbouring owners whose relation is below -0.4 meeting on the border. (tweak: fleets.battle.quarrel_relation) [L231](src/sim/fleets.rs#L231)
+- **fleet-composition** *(inferred)*: Each side brings two squads: a capital flagship (a gunship for factions without capitals) with 3 to 5 fighters and gunships, and a second gunship with 2 to 4 more. They meet 9 to 16 km from the star. (tweaks: fleets.battle) [L248](src/sim/fleets.rs#L248)
+- **choosing-sides** *(deliberate)*: You pick a side in a battle just by killing the other side's ships; each kill pays a combat bounty from your side. If your side wins, you get 1,500 cr plus 900 per kill and +10 standing (rippled). (tweaks: fleets.battle.victory_*) [L318](src/sim/fleets.rs#L318)
   - *why:* joining a battle needs no menu or commitment.
-- **battle-wreckage** *(inferred)*: A battle with at least four losses leaves a wreckage site behind to salvage. [L179](src/sim/fleets.rs#L179)
-- **wingmen-eject** *(deliberate)*: Wingmen never die: when their ship is destroyed they eject, and they relaunch beside you 0.4 game days later. [L231](src/sim/fleets.rs#L231)
+- **battle-wreckage** *(inferred)*: A battle with at least four losses leaves a wreckage site behind to salvage. (tweak: fleets.battle.wreck_site_losses) [L340](src/sim/fleets.rs#L340)
+- **wingmen-eject** *(deliberate)*: Wingmen never die: when their ship is destroyed they eject, and they relaunch beside you 0.4 game days later. (tweak: fleets.wing.relaunch_days) [L394](src/sim/fleets.rs#L394)
   - *why:* companions you've built affinity with shouldn't be lost to one bad fight.
-- **wingman-hiring** *(inferred)*: Each station offers two pilots a day (pure in station and day), flying fighters or gunships built by the station's faction (independent ships at pirate stations). They start with 0 to 30 affinity. [L239](src/sim/fleets.rs#L239)
-- **two-wingmen** *(default)*: At most two wingmen. Hiring costs a sixth of their ship's price plus 1,000 cr, and they draw 120 to 280 cr a day. [L258](src/sim/fleets.rs#L258)
-- **wingmen-keep-up** *(inferred)*: Wingmen launch around you when you undock, and any left behind (in another system, or more than 30 km away) are teleported back into formation. [L306](src/sim/fleets.rs#L306)
+- **wingman-hiring** *(inferred)*: Each station offers two pilots a day (pure in station and day), flying fighters or gunships built by the station's faction (independent ships at pirate stations). They start with 0 to 30 affinity. (tweaks: fleets.wing) [L402](src/sim/fleets.rs#L402)
+- **two-wingmen** *(default)*: At most two wingmen. Hiring costs a sixth of their ship's price plus 1,000 cr, and they draw 120 to 280 cr a day. (tweaks: fleets.wing) [L423](src/sim/fleets.rs#L423)
+- **wingmen-keep-up** *(inferred)*: Wingmen launch around you when you undock, and any left behind (in another system, or more than 30 km away) are teleported back into formation. (tweak: fleets.wing.straggle) [L471](src/sim/fleets.rs#L471)
   - *why:* no babysitting companions across the map.
-- **persona-reactions** *(inferred)*: Mercenaries like kills on pirates and enemies, cracked caches and winning with allies. Idealists like killing pirates and defending allies, and hate killing innocents (-15). Scavengers like salvage and cracked caches (+6), and dislike killing innocents. At -100 affinity a wingman quits. [L339](src/sim/fleets.rs#L339)
-- **facility-raids** *(inferred)*: Raids send a squad of 2 or 3 pirate fighters and gunships at one of your working facilities from 3.5 km out, one raid at a time. [L392](src/sim/fleets.rs#L392)
-- **turret-defence** *(inferred)*: Facility turrets fire twice a second at raiders and anything hostile to the player within 1.6 km, doing 9 energy damage per turret level. [L418](src/sim/fleets.rs#L418)
+- **persona-reactions** *(inferred)*: Mercenaries like kills on pirates and enemies, cracked caches and winning with allies. Idealists like killing pirates and defending allies, and hate killing innocents (-15). Scavengers like salvage and cracked caches (+6), and dislike killing innocents. At -100 affinity a wingman quits. (tweaks: fleets.wing.reaction) [L506](src/sim/fleets.rs#L506)
+- **facility-raids** *(inferred)*: Raids send a squad of 2 or 3 pirate fighters and gunships at one of your working facilities from 3.5 km out, one raid at a time. (tweaks: fleets.raid) [L561](src/sim/fleets.rs#L561)
+- **turret-defence** *(inferred)*: Facility turrets fire twice a second at raiders and anything hostile to the player within 1.6 km, doing 9 energy damage per turret level. (tweaks: fleets.raid.turret_*) [L589](src/sim/fleets.rs#L589)
 
 ### `sim::flight`
 
@@ -633,8 +633,8 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *Player-owned production: build a facility, it fills, it sells.* ([src/sim/industry.rs](src/sim/industry.rs))
 
-- **facilities-orbit-stations** *(inferred)*: Facilities are built at a station and spiral out around it, each further out than the last. [L14](src/sim/industry.rs#L14)
-- **facility-income** *(inferred)*: Facilities produce continuously and sell everything to their station once a minute at its buying price, with the income credited automatically. [L34](src/sim/industry.rs#L34)
+- **facilities-orbit-stations** *(inferred)*: Facilities are built at a station and spiral out around it, each further out than the last. (tweaks: industry.spiral_*) [L10](src/sim/industry.rs#L10)
+- **facility-income** *(inferred)*: Facilities produce continuously and sell everything to their station once a minute at its buying price, with the income credited automatically. (tweak: industry.sale_every) [L48](src/sim/industry.rs#L48)
   - *why:* passive income without managing logistics; selling into the station's stock also lowers its price.
   - *alt:* let the player haul facility output to better markets.
 
@@ -642,22 +642,22 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *Fauna and transient effects.* ([src/sim/life.rs](src/sim/life.rs))
 
-- **creature-behaviour** *(inferred)*: Creatures drift slowly between points near their home and ignore you until hurt; then they flee from the player at 3.5x speed, beating faster, for 12 s. [L12](src/sim/life.rs#L12)
+- **creature-behaviour** *(inferred)*: Creatures drift slowly between points near their home and ignore you until hurt; then they flee from the player at 3.5x speed, beating faster, for 12 s. (tweaks: life) [L8](src/sim/life.rs#L8)
   - *why:* harmless scenery that reacts, not monsters.
 
 ### `sim::missions`
 
 *Faction work: job boards, contracts, bounties.* ([src/sim/missions.rs](src/sim/missions.rs))
 
-- **job-boards** *(deliberate)*: Each station's job board is a pure function of the station and the day: 2 to 4 offers, nothing stored until you accept, and taken slots remembered so they don't come back. [L33](src/sim/missions.rs#L33)
+- **job-boards** *(deliberate)*: Each station's job board is a pure function of the station and the day: 2 to 4 offers, nothing stored until you accept, and taken slots remembered so they don't come back. (tweaks: missions.offers_*) [L115](src/sim/missions.rs#L115)
   - *why:* endless contracts at no storage cost, and the board is stable within a day.
-- **mission-mix** *(inferred)*: About a third of offers are bounties (never from pirates or independents), about a third courier runs to a station within 3 jumps, and the rest procurement of whatever this station is shortest of. All have 4 game days to complete. [L45](src/sim/missions.rs#L45)
-- **mission-rewards** *(default)*: Bounties pay 1,500 to 4,000 cr plus 400 per jump and +6 standing; courier runs 350 cr plus 450 per jump and 20 per unit, +3 standing plus 1 per jump; procurement pays 1.6x the station's current price for the goods, +3 standing. [L51](src/sim/missions.rs#L51)
-- **six-contracts** *(default)*: You can hold at most six contracts at once. Courier contracts load their sealed cargo into your hold on accepting, so you need the space. [L108](src/sim/missions.rs#L108)
-- **real-bounty-marks** *(deliberate)*: A bounty's mark is a real pirate ship spawned 6 to 9 km out in the target system, flagged as wanted. It lurks there until killed. [L130](src/sim/missions.rs#L130)
+- **mission-mix** *(inferred)*: About a third of offers are bounties (never from pirates or independents), about a third courier runs to a station within 3 jumps, and the rest procurement of whatever this station is shortest of. All have 4 game days to complete. (tweaks: missions) [L129](src/sim/missions.rs#L129)
+- **mission-rewards** *(default)*: Bounties pay 1,500 to 4,000 cr plus 400 per jump and +6 standing; courier runs 350 cr plus 450 per jump and 20 per unit, +3 standing plus 1 per jump; procurement pays 1.6x the station's current price for the goods, +3 standing. (tweaks: missions.bounty, missions.courier, missions.procure) [L135](src/sim/missions.rs#L135)
+- **six-contracts** *(default)*: You can hold at most six contracts at once. Courier contracts load their sealed cargo into your hold on accepting, so you need the space. (tweak: missions.max_contracts) [L192](src/sim/missions.rs#L192)
+- **real-bounty-marks** *(deliberate)*: A bounty's mark is a real pirate ship spawned 6 to 9 km out in the target system, flagged as wanted. It lurks there until killed. (tweaks: missions.bounty.distance_*) [L215](src/sim/missions.rs#L215)
   - *why:* bounties are found and fought in the world, not abstracted.
-- **hand-in-on-dock** *(inferred)*: Deliveries and procurements complete automatically when you dock at the right station with the goods aboard; delivered goods go into its stock. [L163](src/sim/missions.rs#L163)
-- **contract-penalties** *(inferred)*: Letting a contract expire costs 5 standing with its faction; abandoning one costs 3. [L202](src/sim/missions.rs#L202)
+- **hand-in-on-dock** *(inferred)*: Deliveries and procurements complete automatically when you dock at the right station with the goods aboard; delivered goods go into its stock. [L249](src/sim/missions.rs#L249)
+- **contract-penalties** *(inferred)*: Letting a contract expire costs 5 standing with its faction; abandoning one costs 3. (tweaks: missions.expire_penalty, missions.abandon_penalty) [L288](src/sim/missions.rs#L288)
   - *why:* abandoning honestly is a little better than letting it lapse.
 
 ### `sim::modules`
@@ -688,53 +688,53 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *Salvage: wrecks spill cargo pods; fly close and the tractor scoops them.* ([src/sim/salvage.rs](src/sim/salvage.rs))
 
-- **scoop-pods** *(inferred)*: Pods are scooped automatically when you fly within 70 m (plus your radius), taking what fits in the hold. Pods last 4 minutes, or 16 if they hold loot. [L14](src/sim/salvage.rs#L14)
-- **wreck-loot** *(inferred)*: A destroyed ship drops a pod holding 20-60% of its cargo, some salvaged alloy, electronics or munitions, components by hull size, up to 8% of its credits and, from a legendary, its legendary weapon (half the time already tuned). Legendaries drop three times the components. [L37](src/sim/salvage.rs#L37)
-- **scavenger-bonus** *(inferred)*: With a Scavenger wingman at full affinity, every component pickup is 50% bigger. [L114](src/sim/salvage.rs#L114)
+- **scoop-pods** *(inferred)*: Pods are scooped automatically when you fly within 70 m (plus your radius), taking what fits in the hold. Pods last 4 minutes, or 16 if they hold loot. (tweaks: salvage.scoop_range, salvage.pod_lifetime, salvage.loot_lifetime) [L56](src/sim/salvage.rs#L56)
+- **wreck-loot** *(inferred)*: A destroyed ship drops a pod holding 20-60% of its cargo, some salvaged alloy, electronics or munitions, components by hull size, up to 8% of its credits and, from a legendary, its legendary weapon (half the time already tuned). Legendaries drop three times the components. (tweaks: salvage.wreck) [L93](src/sim/salvage.rs#L93)
+- **scavenger-bonus** *(inferred)*: With a Scavenger wingman at full affinity, every component pickup is 50% bigger. (tweak: salvage.scavenger_bonus) [L173](src/sim/salvage.rs#L173)
 
 ### `sim::shipyard`
 
 *Buying ships and outfitting them. Your old hull is taken in part-exchange (with whatever is bolted to it); fittings resell at half.* ([src/sim/shipyard.rs](src/sim/shipyard.rs))
 
-- **trade-in** *(inferred)*: Buying a ship trades in your old hull for half its price, along with its stock fittings. Legendary and tuned guns go to your stash instead, crew beyond the new hull's bunks stay behind, and cargo that won't fit is lost. [L21](src/sim/shipyard.rs#L21)
-- **yard-stock** *(inferred)*: A yard offers up to six of its faction's current designs for the roles it builds, rotating daily. Each hull needs a minimum standing with the faction to buy. [L26](src/sim/shipyard.rs#L26)
-- **half-price-resale** *(inferred)*: Weapons and modules resell for half price. [L104](src/sim/shipyard.rs#L104)
-- **fittings-vs-cargo** *(inferred)*: You can't fit or remove a module if the change would leave your cargo with nowhere to go; sell some first. [L190](src/sim/shipyard.rs#L190)
+- **trade-in** *(inferred)*: Buying a ship trades in your old hull for half its price (tweak: shipyard.trade_in_divisor), along with its stock fittings. Legendary and tuned guns go to your stash instead, crew beyond the new hull's bunks stay behind, and cargo that won't fit is lost. [L30](src/sim/shipyard.rs#L30)
+- **yard-stock** *(inferred)*: A yard offers up to six of its faction's current designs for the roles it builds, rotating daily. Each hull needs a minimum standing with the faction to buy. (tweaks: shipyard.max_offers, shipyard.max_per_role) [L35](src/sim/shipyard.rs#L35)
+- **half-price-resale** *(inferred)*: Weapons and modules resell for half price. (tweak: shipyard.resale_divisor) [L115](src/sim/shipyard.rs#L115)
+- **fittings-vs-cargo** *(inferred)*: You can't fit or remove a module if the change would leave your cargo with nowhere to go; sell some first. [L201](src/sim/shipyard.rs#L201)
 
 ### `sim::sites`
 
 *Exploration: anomalies anyone can see, cosmic signatures you must scan down, and the deadspace pockets behind their acceleration gates.* ([src/sim/sites.rs](src/sim/sites.rs))
 
-- **site-lifetime** *(inferred)*: Sites last about three game days (give or take 30%), but never vanish while you're in or near them; a cleared site fades within half a day. [L33](src/sim/sites.rs#L33)
+- **site-lifetime** *(inferred)*: Sites last about three game days (give or take 30%), but never vanish while you're in or near them; a cleared site fades within half a day. (tweaks: sites.life_*, sites.keep_near, sites.cleared_days) [L262](src/sim/sites.rs#L262)
   - *why:* the map refreshes, and sites don't disappear mid-run.
-- **site-placement** *(inferred)*: Sites lie 12 to 40 km from the star, are held by whichever pirates raid that system, and have a level from 1 to 3. Their pockets lie 160 km off the ecliptic. [L54](src/sim/sites.rs#L54)
-- **sites-per-system** *(inferred)*: Every system always has one pirate base and one set of ruins; lawless systems (independent, pirate, or bordering pirate space) also have a hideout. Battle wreckage only appears after fleet battles. [L87](src/sim/sites.rs#L87)
-- **scanning** *(deliberate)*: Holding the scanner resolves every signature in the system at once, faster the closer you are. The HUD shows a fuzzy circle that starts up to 22 km off and shrinks as the scan converges, so you triangulate by flying toward it. [L125](src/sim/sites.rs#L125)
+- **site-placement** *(inferred)*: Sites lie 12 to 40 km from the star, are held by whichever pirates raid that system, and have a level from 1 to 3. Their pockets lie 160 km off the ecliptic. (tweaks: sites.place) [L302](src/sim/sites.rs#L302)
+- **sites-per-system** *(inferred)*: Every system always has one pirate base and one set of ruins; lawless systems (independent, pirate, or bordering pirate space) also have a hideout. Battle wreckage only appears after fleet battles. [L338](src/sim/sites.rs#L338)
+- **scanning** *(deliberate)*: Holding the scanner resolves every signature in the system at once, faster the closer you are. The HUD shows a fuzzy circle that starts up to 22 km off and shrinks as the scan converges, so you triangulate by flying toward it. (tweaks: sites.scan) [L377](src/sim/sites.rs#L377)
   - *why:* scanning is a flying activity, not a minigame.
-- **legendary-ships** *(deliberate)*: Legendary ships have 2.5x hull and 1.5x flux capacity, and every gun carries the same legendary effect. [L179](src/sim/sites.rs#L179)
-- **site-contents** *(inferred)*: Hideouts hold 1 + level guards and a strongbox. Base pockets hold 2 + level + depth guards, getting heavier deeper in, and the last holds a legendary commander and his strongbox. Ruins hold a few guards and relic and data caches; battle wreckage holds 4 + level hulks. [L203](src/sim/sites.rs#L203)
-- **lazy-sites** *(inferred)*: A site's guards and caches only appear when the player comes within 9 km or enters its pocket. [L240](src/sim/sites.rs#L240)
+- **legendary-ships** *(deliberate)*: Legendary ships have 2.5x hull and 1.5x flux capacity, and every gun carries the same legendary effect. (tweaks: sites.pocket.legend_hull, sites.pocket.legend_flux) [L435](src/sim/sites.rs#L435)
+- **site-contents** *(inferred)*: Hideouts hold 1 + level guards and a strongbox. Base pockets hold 2 + level + depth guards, getting heavier deeper in, and the last holds a legendary commander and his strongbox. Ruins hold a few guards and relic and data caches; battle wreckage holds 4 + level hulks. (tweaks: sites.pocket) [L460](src/sim/sites.rs#L460)
+- **lazy-sites** *(inferred)*: A site's guards and caches only appear when the player comes within 9 km or enters its pocket. (tweak: sites.pocket.wake_range) [L501](src/sim/sites.rs#L501)
   - *why:* no cost for sites nobody visits.
-- **locked-pocket-gates** *(deliberate)*: An acceleration gate out of a pocket stays locked until every guard in that pocket is dead. The last pocket's gate leads home. [L262](src/sim/sites.rs#L262)
+- **locked-pocket-gates** *(deliberate)*: An acceleration gate out of a pocket stays locked until every guard in that pocket is dead. The last pocket's gate leads home. [L524](src/sim/sites.rs#L524)
   - *why:* each pocket is a fight you must win to go deeper.
-- **cache-loot** *(inferred)*: Relic caches yield exotics, optics, crystal and sometimes a legendary weapon (more likely at higher levels); data cores yield credits, circuits and electronics; strongboxes credits, munitions, components and a level-scaled chance of a legendary; hulks lots of components and rarely a legendary. [L318](src/sim/sites.rs#L318)
-- **hold-still-to-crack** *(deliberate)*: Cracking a cache needs you to stay within range and almost still. Relic and data caches throw security spikes that wear down integrity, and at zero the contents are destroyed. Analyzers and engineers crack faster and soften the spikes. [L370](src/sim/sites.rs#L370)
+- **cache-loot** *(inferred)*: Relic caches yield exotics, optics, crystal and sometimes a legendary weapon (more likely at higher levels); data cores yield credits, circuits and electronics; strongboxes credits, munitions, components and a level-scaled chance of a legendary; hulks lots of components and rarely a legendary. (tweaks: sites.loot) [L582](src/sim/sites.rs#L582)
+- **hold-still-to-crack** *(deliberate)*: Cracking a cache needs you to stay within range and almost still. Relic and data caches throw security spikes that wear down integrity, and at zero the contents are destroyed. Analyzers and engineers crack faster and soften the spikes. (tweaks: sites.crack) [L638](src/sim/sites.rs#L638)
   - *why:* cracking is a tense pause, best done once the area is clear.
 
 ### `sim::spawn`
 
 *Population control: a pure "what's missing?" query, then a fold that adds it. Keeps every system lively without scripting.* ([src/sim/spawn.rs](src/sim/spawn.rs))
 
-- **traffic-quotas** *(inferred)*: Each system keeps a quota of traffic set by its owner: 4 traders (5 under traders, 1 in pirate space), 2 miners per asteroid field, 2 or 3 patrols in lawful space, and 4 pirates in pirate space, 2 in independent space and 1 next to pirate space. [L36](src/sim/spawn.rs#L36)
+- **traffic-quotas** *(inferred)*: Each system keeps a quota of traffic set by its owner: 4 traders (5 under traders, 1 in pirate space), 2 miners per asteroid field, 2 or 3 patrols in lawful space, and 4 pirates in pirate space, 2 in independent space and 1 next to pirate space. (tweaks: spawn.quota) [L100](src/sim/spawn.rs#L100)
   - *why:* the owner's temperament shows in who you meet there.
-- **who-flies-where** *(inferred)*: Pirates come from whoever raids that system; traders, miners and patrols fly the owner's flag, except in pirate space (independents) and independent space, where the industrial faction mines. [L55](src/sim/spawn.rs#L55)
-- **mixed-generations** *(inferred)*: 70% of new ships fly the current generation's designs and 30% the previous one. [L76](src/sim/spawn.rs#L76)
+- **who-flies-where** *(inferred)*: Pirates come from whoever raids that system; traders, miners and patrols fly the owner's flag, except in pirate space (independents) and independent space, where the industrial faction mines. [L119](src/sim/spawn.rs#L119)
+- **mixed-generations** *(inferred)*: 70% of new ships fly the current generation's designs and 30% the previous one. (tweak: spawn.previous_generation) [L140](src/sim/spawn.rs#L140)
   - *why:* old models fade out gradually rather than vanishing.
-- **spawn-points** *(inferred)*: New lawful ships launch from a station and new pirates from a den, or from a gate if the system has none. [L92](src/sim/spawn.rs#L92)
+- **spawn-points** *(inferred)*: New lawful ships launch from a station and new pirates from a den, or from a gate if the system has none. [L156](src/sim/spawn.rs#L156)
   - *why:* ships come from somewhere; nothing pops into existence in open space.
-- **squads** *(inferred)*: Patrols always fly with 1 to 3 escorts; half of pirate spawns bring 1 or 2. One pirate in twenty is legendary. [L110](src/sim/spawn.rs#L110)
-- **creature-numbers** *(default)*: A system with fauna keeps 6 lumen rays or 3 void eels, living 6 to 10 km from the star. [L157](src/sim/spawn.rs#L157)
-- **gentle-repopulation** *(inferred)*: Every 8 s, each system gets at most one new ship per missing role, missing creatures come back, and mined-out rocks regrow, but never in the system the player is in. [L196](src/sim/spawn.rs#L196)
+- **squads** *(inferred)*: Patrols always fly with 1 to 3 escorts; half of pirate spawns bring 1 or 2. One pirate in twenty is legendary. (tweaks: spawn.*_escort*, spawn.legend_chance) [L175](src/sim/spawn.rs#L175)
+- **creature-numbers** *(default)*: A system with fauna keeps 6 lumen rays or 3 void eels, living 6 to 10 km from the star. (tweaks: spawn.quota.rays, spawn.quota.eels, spawn.creature_*) [L226](src/sim/spawn.rs#L226)
+- **gentle-repopulation** *(inferred)*: Every 8 s, each system gets at most one new ship per missing role, missing creatures come back, and mined-out rocks regrow, but never in the system the player is in. (tweak: spawn.every) [L268](src/sim/spawn.rs#L268)
   - *why:* losses are replaced steadily, and you never see a rock appear.
 
 ### `sim::step`
@@ -776,10 +776,10 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *The workshop: salvage becomes upgrades, Fallout-style. Components from wrecks, hulks and caches build weapon tunes; looted weapons wait in the stash until you bolt them on or break them down.* ([src/sim/workshop.rs](src/sim/workshop.rs))
 
-- **crafting-replaces** *(inferred)*: Crafting a tune onto a weapon replaces any tune it had; the old one is lost. [L26](src/sim/workshop.rs#L26)
-- **stash-swaps** *(inferred)*: Looted weapons wait in a weightless stash. Bolting one on swaps the old gun into the stash, as long as the fit still has power and CPU for it. [L42](src/sim/workshop.rs#L42)
-- **breakdown-yield** *(default)*: Breaking down a weapon yields 4 steel and 2 circuits, plus exotics and plasma for a legendary and optics for a tuned one. [L71](src/sim/workshop.rs#L71)
-- **facility-upkeep-costs** *(default)*: Repairing a facility costs up to 3,000 cr by damage plus 6 steel and 2 polymer; each turret battery costs 2,000 cr, 8 steel, 4 circuits and 2 optics. [L115](src/sim/workshop.rs#L115)
+- **crafting-replaces** *(inferred)*: Crafting a tune onto a weapon replaces any tune it had; the old one is lost. [L67](src/sim/workshop.rs#L67)
+- **stash-swaps** *(inferred)*: Looted weapons wait in a weightless stash. Bolting one on swaps the old gun into the stash, as long as the fit still has power and CPU for it. [L83](src/sim/workshop.rs#L83)
+- **breakdown-yield** *(default)*: Breaking down a weapon yields 4 steel and 2 circuits, plus exotics and plasma for a legendary and optics for a tuned one. (tweaks: workshop.breakdown) [L112](src/sim/workshop.rs#L112)
+- **facility-upkeep-costs** *(default)*: Repairing a facility costs up to 3,000 cr by damage plus 6 steel and 2 polymer; each turret battery costs 2,000 cr, 8 steel, 4 circuits and 2 optics. (tweaks: workshop.facility) [L157](src/sim/workshop.rs#L157)
 
 ### `sim::world`
 

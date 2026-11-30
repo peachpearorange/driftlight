@@ -1045,7 +1045,7 @@ fn industry_tab(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
         let state = if f.health <= 0.0 { "WRECKED".to_string() } else { format!("{:.0}%", f.health * 100.0) };
         v.extend(row(sc, b.x, y, &[(15.0, false), (22.0, false), (8.0, true), (4.0, true), (8.0, true)], &[clip(f.kind.name(), 16), clip(&where_, 24), state, format!("T{}", f.defense), f.sold_total.to_string()], if f.health <= 0.0 { BAD } else { TEXT }));
         v.push(button(Rect::new(b.x + b.w - 98.0 * s, y - s, 46.0 * s, l - s), "REPAIR", Msg::RepairFacility(f.id), f.health < 1.0));
-        v.push(button(Rect::new(b.x + b.w - 50.0 * s, y - s, 50.0 * s, l - s), "FORTIFY", Msg::Fortify(f.id), f.defense < 3 && workshop::can_afford(&w.player, workshop::FORTIFY)));
+        v.push(button(Rect::new(b.x + b.w - 50.0 * s, y - s, 50.0 * s, l - s), "FORTIFY", Msg::Fortify(f.id), f.defense < crate::tweak::tweaks().workshop.facility.max_turrets && workshop::can_afford(&w.player, &workshop::fortify_recipe())));
     }
     v
 }
@@ -1053,7 +1053,7 @@ fn industry_tab(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
 /// Wingmen for hire, and your wing.
 fn wing_column(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
     let (s, l) = (sc.s, sc.line());
-    let mut v = vec![text(b.x, b.y, format!("PILOTS FOR HIRE (WING {}/{})", w.player.wingmen.len(), fleets::MAX_WINGMEN), DIM)];
+    let mut v = vec![text(b.x, b.y, format!("PILOTS FOR HIRE (WING {}/{})", w.player.wingmen.len(), crate::tweak::tweaks().fleets.wing.max), DIM)];
     for (i, m) in fleets::candidates(w, st.id).iter().enumerate() {
         let y = b.y + l * (1.0 + i as f32 * 2.6);
         let d = Design::of(m.design);
@@ -1063,7 +1063,7 @@ fn wing_column(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
         let fee = fleets::hiring_fee(m);
         let label = format!("HIRE {}", fee);
         let bw = sc.text_w(&label, 1.0) + 8.0 * s;
-        v.push(button(Rect::new(b.x + b.w - bw, y - s, bw, l - s), label, Msg::HireWing(m.name.clone()), fee <= w.player.credits && w.player.wingmen.len() < fleets::MAX_WINGMEN));
+        v.push(button(Rect::new(b.x + b.w - bw, y - s, bw, l - s), label, Msg::HireWing(m.name.clone()), fee <= w.player.credits && w.player.wingmen.len() < crate::tweak::tweaks().fleets.wing.max));
     }
     let y0 = b.y + l * 6.6;
     v.push(text(b.x, y0, "YOUR WING - AFFINITY", DIM));
