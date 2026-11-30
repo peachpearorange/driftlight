@@ -133,7 +133,7 @@ crate::tweaks! {
         crew: crate::sim::crew::Tweaks,
         design: crate::sim::design::Tweaks,
         faction: crate::sim::faction::Tweaks,
-        gen: crate::sim::gen::Tweaks,
+        galaxy: crate::sim::gen::Tweaks,
         content: crate::content::Tweaks,
         hullgen: crate::content::hullgen::Tweaks,
         shipgen: crate::content::shipgen::Tweaks,
@@ -153,7 +153,7 @@ crate::tweaks! {
 
 impl Tweaks {
     /// What changing a top-level group means; groups not listed are live.
-    pub const REGEN: &[(&str, Regen)] = &[("design", Regen::Models), ("faction", Regen::Models), ("gen", Regen::Galaxy), ("hullgen", Regen::Models), ("shipgen", Regen::Models), ("structures", Regen::Models), ("stations", Regen::Models), ("greeble", Regen::Models), ("fittings", Regen::Models), ("creatures", Regen::Models), ("celestial", Regen::Models), ("planets", Regen::Models)];
+    pub const REGEN: &[(&str, Regen)] = &[("design", Regen::Models), ("faction", Regen::Models), ("galaxy", Regen::Galaxy), ("hullgen", Regen::Models), ("shipgen", Regen::Models), ("structures", Regen::Models), ("stations", Regen::Models), ("greeble", Regen::Models), ("fittings", Regen::Models), ("creatures", Regen::Models), ("celestial", Regen::Models), ("planets", Regen::Models)];
 
     pub fn regen(path: &str) -> Regen {
         let top = path.split('.').next().unwrap_or("");

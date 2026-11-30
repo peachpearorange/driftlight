@@ -195,7 +195,7 @@ crate::tweaks! {
     }
 }
 
-// DECISION eight-systems [default]: A galaxy has 8 star systems (tweak: gen.system_count).
+// DECISION eight-systems [default]: A galaxy has 8 star systems (tweak: galaxy.system_count).
 //   alt: more systems, now that factions and ships are unlimited.
 
 /// A ship fresh from the yard: the design's stock fit, full hull, empty hold.
@@ -218,8 +218,8 @@ pub fn new_ship(id: Id, name: &str, design: DesignKey, system: SysId, body: Body
         fit: Design::of(design).hull_stats_unfitted(),
         cargo: BTreeMap::new(),
         ore_acc: 0.0,
-        // DECISION npc-wallets [default]: Every new NPC ship starts with 6,000 cr to trade with (tweak: gen.npc_credits).
-        credits: crate::tweak::tweaks().gen.npc_credits as i64,
+        // DECISION npc-wallets [default]: Every new NPC ship starts with 6,000 cr to trade with (tweak: galaxy.npc_credits).
+        credits: crate::tweak::tweaks().galaxy.npc_credits as i64,
         brain,
         controls: Controls::default(),
         calm: 99.0,
@@ -242,10 +242,10 @@ pub fn new_ship(id: Id, name: &str, design: DesignKey, system: SysId, body: Body
     Ship { hull: ship.fit.hull, ..ship }
 }
 
-// DECISION starter-ship [inferred]: Players start, and restart after death, in a light independent courier: one of 7 designs, picked by the galaxy seed (tweak: gen.starter_designs).
+// DECISION starter-ship [inferred]: Players start, and restart after death, in a light independent courier: one of 7 designs, picked by the galaxy seed (tweak: galaxy.starter_designs).
 /// The hull a new pilot starts in: a light independent courier.
 pub fn starter(seed: u64) -> DesignKey {
-    DesignKey { faction: INDEPENDENT, role: Role::Courier, tier: 0, seed: (seed % crate::tweak::tweaks().gen.starter_designs.max(1) as u64) as u32 }
+    DesignKey { faction: INDEPENDENT, role: Role::Courier, tier: 0, seed: (seed % crate::tweak::tweaks().galaxy.starter_designs.max(1) as u64) as u32 }
 }
 
 // DECISION starter-fit [deliberate]: The starter courier flies its stock fit (always an afterburner in its mid slot) with its first low slot swapped for a hull repairer when the powergrid allows, so a new pilot has a toggle, a one-off and the targeted guns and mining beam on the hotbar from the start.
@@ -268,7 +268,7 @@ pub fn player_ship(id: Id, name: &str, design: DesignKey, system: SysId, body: B
 // DECISION star-classes [inferred]: Each system has one star: a yellow, orange or red dwarf, a white star, or a blue giant, sized to match.
 fn star_for(g: &mut Gen) -> Star {
     let t = crate::tweak::tweaks();
-    let s = &t.gen.star;
+    let s = &t.galaxy.star;
     let (class, color, r): (&'static str, Vec3, (f32, f32)) = *g.pick(&[
         ("G yellow dwarf", Vec3::new(1.0, 0.9, 0.72), (s.yellow_min, s.yellow_max)),
         ("K orange dwarf", Vec3::new(1.0, 0.68, 0.42), (s.orange_min, s.orange_max)),
@@ -296,7 +296,7 @@ fn sky_for(g: &mut Gen) -> Sky {
 //   why: a plausible-looking system at a glance.
 fn planets_for(g: &mut Gen, sys_name: &str) -> Vec<Planet> {
     let t = crate::tweak::tweaks();
-    let tp = &t.gen.planet;
+    let tp = &t.galaxy.planet;
     let n = g.int(tp.count_min, tp.count_max) as usize;
     (0..n)
         .map(|i| {
@@ -331,9 +331,9 @@ fn planets_for(g: &mut Gen, sys_name: &str) -> Vec<Planet> {
 /// spanning tree plus a few extra short lanes (so there are loops).
 fn layout(g: &mut Gen) -> (Vec<Vec2>, Vec<(usize, usize)>) {
     let t = crate::tweak::tweaks();
-    let m = &t.gen.map;
+    let m = &t.galaxy.map;
     let mut pts: Vec<Vec2> = vec![];
-    while pts.len() < t.gen.system_count {
+    while pts.len() < t.galaxy.system_count {
         let p = Vec2::new(g.range(0.0, m.width), g.range(0.0, m.height));
         if pts.iter().all(|q| q.distance(p) > m.min_spacing) {
             pts.push(p);
@@ -378,7 +378,7 @@ fn factions_for(g: &mut Gen) -> Vec<FactionId> {
     let mut v: Vec<FactionId> = vec![];
     let mut want = vec![Ethos::Mercantile, Ethos::Industrial, Ethos::Military, Ethos::Pirate];
     let t = crate::tweak::tweaks();
-    for _ in 0..g.int(t.gen.wildcards_min, t.gen.wildcards_max) {
+    for _ in 0..g.int(t.galaxy.wildcards_min, t.galaxy.wildcards_max) {
         want.push(*g.pick(&[Ethos::Collective, Ethos::Mercantile, Ethos::Industrial, Ethos::Military, Ethos::Collective]));
     }
     for e in want {
@@ -397,7 +397,7 @@ fn ring_pos(g: &mut Gen, r0: f32, r1: f32, y: f32) -> Vec3 {
 
 pub fn new_world(seed: u64) -> World {
     let t = crate::tweak::tweaks();
-    let count = t.gen.system_count;
+    let count = t.galaxy.system_count;
     let mut g = Gen::seeded(seed);
     let (map, lanes) = layout(&mut g);
 
@@ -417,13 +417,13 @@ pub fn new_world(seed: u64) -> World {
     }
 
     let mut fields = vec![];
-    let tf = &t.gen.field;
+    let tf = &t.galaxy.field;
     let mut systems: Vec<StarSystem> = (0..count)
         .map(|i| {
             let name = names::place(&mut g);
             let id = SysId(i as u8);
             let star = star_for(&mut g);
-            let clear = star.radius + t.gen.star_clearance;
+            let clear = star.radius + t.galaxy.star_clearance;
             // DECISION asteroid-fields [inferred]: Each system has 1 or 2 asteroid fields (always 2 under an industrial owner) of 22 to 32 rocks, each mixing ore with ice or crystal. (tweaks: gen.field)
             let n_fields = if owners[i].ethos() == Ethos::Industrial && owners[i] != INDEPENDENT { tf.industrial_count } else { g.int(tf.count_min, tf.count_max) as usize };
             let field_ids = (0..n_fields)
@@ -452,13 +452,13 @@ pub fn new_world(seed: u64) -> World {
             }
         })
         .collect();
-    // DECISION fauna [inferred]: Lumen rays live in the start system and every third system after it; void eels in about 60% of another third (tweak: gen.eel_chance).
+    // DECISION fauna [inferred]: Lumen rays live in the start system and every third system after it; void eels in about 60% of another third (tweak: galaxy.eel_chance).
     //   why: something to look at near the start.
     // Fauna in a few quiet systems.
     for (i, sys) in systems.iter_mut().enumerate().skip(1) {
         if i % 3 == 1 {
             sys.fauna = Some(CreatureKind::LumenRay);
-        } else if i % 3 == 2 && g.chance(t.gen.eel_chance) {
+        } else if i % 3 == 2 && g.chance(t.galaxy.eel_chance) {
             sys.fauna = Some(CreatureKind::VoidEel);
         }
     }
@@ -473,13 +473,13 @@ pub fn new_world(seed: u64) -> World {
 
     // Stations
     let mut stations = BTreeMap::new();
-    let ts = &t.gen.station;
+    let ts = &t.galaxy.station;
     for sys in &galaxy.systems {
         let kinds = station_kinds(sys.owner);
         let n = kinds.len().min(g.int(ts.count_min, ts.count_max) as usize);
         for &kind in &kinds[..n] {
             let sid = id();
-            let clear = sys.star.radius + t.gen.star_clearance;
+            let clear = sys.star.radius + t.galaxy.star_clearance;
             let pos = ring_pos(&mut g, clear + ts.inner, clear + ts.outer, ts.height);
             let stock = Commodity::ALL.iter().map(|&c| (c, g.range(ts.stock_min, ts.stock_max))).collect();
             let name = names::place(&mut g);
@@ -487,14 +487,14 @@ pub fn new_world(seed: u64) -> World {
         }
     }
 
-    // DECISION gate-placement [deliberate]: Each gate sits in the direction of the system it leads to on the galaxy map, 7 km past the star (tweak: gen.gate_distance).
+    // DECISION gate-placement [deliberate]: Each gate sits in the direction of the system it leads to on the galaxy map, 7 km past the star (tweak: galaxy.gate_distance).
     //   why: the map and the sky agree, so you can navigate by eye.
     // Gates face the neighbouring system's map direction.
     let mut gates = BTreeMap::new();
     for sys in &galaxy.systems {
         for &to in &sys.lanes {
             let d = (galaxy.sys(to).map - sys.map).normalize();
-            let pos = Vec3::new(d.x, 0.0, d.y) * (sys.star.radius + t.gen.gate_distance) + Vec3::Y * g.range(-t.gen.gate_height, t.gen.gate_height);
+            let pos = Vec3::new(d.x, 0.0, d.y) * (sys.star.radius + t.galaxy.gate_distance) + Vec3::Y * g.range(-t.galaxy.gate_height, t.galaxy.gate_height);
             let gid = id();
             gates.insert(gid, Gate { id: gid, system: sys.id, pos, rot: Quat::from_rotation_y((-d.y).atan2(d.x) + std::f32::consts::FRAC_PI_2), to });
         }
@@ -514,7 +514,7 @@ pub fn new_world(seed: u64) -> World {
     let home = stations.values().find(|s| s.system == SysId(0)).map(|s| s.id).unwrap();
     let home_pos = stations[&home].pos;
     let pid = id();
-    let player_ship = player_ship(pid, "Second Chance", starter(seed), SysId(0), Body::at(home_pos + Vec3::new(0.0, t.gen.start_height, t.gen.start_distance), Quat::IDENTITY));
+    let player_ship = player_ship(pid, "Second Chance", starter(seed), SysId(0), Body::at(home_pos + Vec3::new(0.0, t.galaxy.start_height, t.galaxy.start_distance), Quat::IDENTITY));
 
     let world = World {
         time: 0.0,
@@ -544,10 +544,10 @@ pub fn new_world(seed: u64) -> World {
             orders: Orders::FormUp,
             cracking: None,
             ship: pid,
-            credits: t.gen.player_credits as i64,
+            credits: t.galaxy.player_credits as i64,
             crew: Vec::new(),
             missions: Vec::new(),
-            rep: factions.iter().map(|&f| (f, if f.is_pirate() { t.gen.pirate_standing } else { 0.0 })).collect(),
+            rep: factions.iter().map(|&f| (f, if f.is_pirate() { t.galaxy.pirate_standing } else { 0.0 })).collect(),
             kills: 0,
             taken: Default::default(),
             home,
@@ -555,7 +555,7 @@ pub fn new_world(seed: u64) -> World {
         },
         view: View {
             mode: Mode::Docked { station: home, tab: Tab::Market },
-            cam: Camera { pos: home_pos + Vec3::new(0.0, t.gen.camera_height, t.gen.camera_distance), rot: Quat::IDENTITY, orbit: Vec2::ZERO, look: Vec3::NEG_Z, rel: Quat::IDENTITY },
+            cam: Camera { pos: home_pos + Vec3::new(0.0, t.galaxy.camera_height, t.galaxy.camera_distance), rot: Quat::IDENTITY, orbit: Vec2::ZERO, look: Vec3::NEG_Z, rel: Quat::IDENTITY },
             target: None,
             autopilot: false,
             route: vec![],
@@ -599,7 +599,7 @@ pub fn spawn_asteroid(g: &mut Gen, id: Id, field: usize, f: &AsteroidField) -> A
     let ore = f.ores.iter().find(|(_, p)| { acc += p; roll < acc }).map_or(Commodity::Ore, |(c, _)| *c);
     // DECISION asteroid-sizes [default]: Asteroids are 6 to 34 m across, with one in eight boulders 2.2x bigger; ore content grows with size squared. (tweaks: gen.asteroid)
     let t = crate::tweak::tweaks();
-    let ta = &t.gen.asteroid;
+    let ta = &t.galaxy.asteroid;
     let radius = g.range(ta.size_min, ta.size_max) * if g.chance(ta.boulder_chance) { ta.boulder_scale } else { 1.0 };
     Asteroid {
         id,

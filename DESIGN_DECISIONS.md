@@ -30,7 +30,7 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *Stars and planets. Their surfaces are drawn per pixel by the renderer (`render::planets`), from maps baked on the GPU; the models here are only low-poly stand-ins for tools and tests that want a mesh.* ([src/content/celestial.rs](src/content/celestial.rs))
 
-- **atmosphere-colours** *(inferred)*: Each planet kind has its own air colour and strength: blue on terran and ocean worlds, amber on deserts and toxic worlds, pale blue on ice, red and faint on lava; barren worlds have none. [L25](src/content/celestial.rs#L25)
+- **atmosphere-colours** *(inferred)*: Each planet kind has its own air colour and strength: blue on terran and ocean worlds, amber on deserts and toxic worlds, pale blue on ice, red and faint on lava; barren worlds have none. (strengths: tweaks celestial.air) [L47](src/content/celestial.rs#L47)
 
 ### `content::creatures`
 
@@ -300,16 +300,16 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
   - *why:* rich surfaces at the cost of one bake per system, with nothing stored.
 - **planet-recipes** *(deliberate)*: Each planet kind has its own recipe: terran and ocean worlds get warped continents, ridged ranges and biomes from temperature and moisture; deserts strata, dunes and canyons; ice worlds crossing fractures; lava worlds glowing crust cracks; barren worlds maria and craters; giants and toxic worlds banded clouds and a great storm. [L133](src/render/planet_glsl.rs#L133)
 - **city-lights** *(inferred)*: City lights cluster on temperate coasts and plains, in metro regions, towns within them and a speckle of streets, showing on the night side. [L212](src/render/planet_glsl.rs#L212)
-- **living-star** *(inferred)*: The star's surface boils slowly with granulation and supergranules, sunspots, bright faculae near the limb, and limb darkening. [L454](src/render/planet_glsl.rs#L454)
-- **planet-micro-relief** *(deliberate)*: Up close, where the camera outruns the baked map, procedural micro-relief fades in. [L481](src/render/planet_glsl.rs#L481)
+- **living-star** *(inferred)*: The star's surface boils slowly with granulation and supergranules, sunspots, bright faculae near the limb, and limb darkening. [L455](src/render/planet_glsl.rs#L455)
+- **planet-micro-relief** *(deliberate)*: Up close, where the camera outruns the baked map, procedural micro-relief fades in. [L482](src/render/planet_glsl.rs#L482)
   - *why:* planets stay detailed at any distance.
 
 ### `render::planets`
 
 *Worlds on the GPU: a dense UV sphere shared by every planet and star, per-planet surface maps baked once on arrival in a system, an atmosphere shell and ring annuli. See `planet_glsl` for the shaders.* ([src/render/planets.rs](src/render/planets.rs))
 
-- **ring-profile** *(inferred)*: Rings are a lit annulus with a baked radial profile of many ringlets of varying density and tint, with the odd clean gap. They scatter light forward when seen against the sun and take the planet's shadow. [L230](src/render/planets.rs#L230)
-- **planet-tilt** *(inferred)*: Each planet has a seeded axial tilt, and its rings lie in its tilted equator. [L266](src/render/planets.rs#L266)
+- **ring-profile** *(inferred)*: Rings are a lit annulus with a baked radial profile of many ringlets of varying density and tint, with the odd clean gap. They scatter light forward when seen against the sun and take the planet's shadow. [L433](src/render/planets.rs#L433)
+- **planet-tilt** *(inferred)*: Each planet has a seeded axial tilt, and its rings lie in its tilted equator. [L471](src/render/planets.rs#L471)
 
 ### `render::shaders`
 
@@ -604,30 +604,30 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *Universe generation: `seed -> World`. Pure, deterministic.* ([src/sim/gen.rs](src/sim/gen.rs))
 
-- **eight-systems** *(default)*: A galaxy has 8 star systems. [L15](src/sim/gen.rs#L15)
+- **eight-systems** *(default)*: A galaxy has 8 star systems (tweak: galaxy.system_count). [L198](src/sim/gen.rs#L198)
   - *alt:* more systems, now that factions and ships are unlimited.
-- **npc-wallets** *(default)*: Every new NPC ship starts with 6,000 cr to trade with. [L39](src/sim/gen.rs#L39)
-- **starter-ship** *(inferred)*: Players start, and restart after death, in a light independent courier: one of 7 designs, picked by the galaxy seed. [L63](src/sim/gen.rs#L63)
-- **starter-fit** *(deliberate)*: The starter courier flies its stock fit (always an afterburner in its mid slot) with its first low slot swapped for a hull repairer when the powergrid allows, so a new pilot has a toggle, a one-off and the targeted guns and mining beam on the hotbar from the start. [L69](src/sim/gen.rs#L69)
+- **npc-wallets** *(default)*: Every new NPC ship starts with 6,000 cr to trade with (tweak: galaxy.npc_credits). [L221](src/sim/gen.rs#L221)
+- **starter-ship** *(inferred)*: Players start, and restart after death, in a light independent courier: one of 7 designs, picked by the galaxy seed (tweak: galaxy.starter_designs). [L245](src/sim/gen.rs#L245)
+- **starter-fit** *(deliberate)*: The starter courier flies its stock fit (always an afterburner in its mid slot) with its first low slot swapped for a hull repairer when the powergrid allows, so a new pilot has a toggle, a one-off and the targeted guns and mining beam on the hotbar from the start. [L251](src/sim/gen.rs#L251)
   - *why:* the player asked for the starter ship to have a speed boost module and for the module system to be visible early.
-- **star-classes** *(inferred)*: Each system has one star: a yellow, orange or red dwarf, a white star, or a blue giant, sized to match. [L86](src/sim/gen.rs#L86)
-- **planet-layout** *(inferred)*: Each system has 2 to 4 planets 10 km apart: hot rocky worlds innermost, temperate or icy ones next, gas and ice giants further out. Most giants and a few ice worlds have rings. [L111](src/sim/gen.rs#L111)
+- **star-classes** *(inferred)*: Each system has one star: a yellow, orange or red dwarf, a white star, or a blue giant, sized to match. [L268](src/sim/gen.rs#L268)
+- **planet-layout** *(inferred)*: Each system has 2 to 4 planets 10 km apart: hot rocky worlds innermost, temperate or icy ones next, gas and ice giants further out. Most giants and a few ice worlds have rings. (tweaks: gen.planet) [L295](src/sim/gen.rs#L295)
   - *why:* a plausible-looking system at a glance.
-- **lane-network** *(inferred)*: Systems are scattered on the map at least 18 units apart and joined by a minimum spanning tree plus the three shortest extra lanes. [L142](src/sim/gen.rs#L142)
+- **lane-network** *(inferred)*: Systems are scattered on the map at least 18 units apart and joined by a minimum spanning tree plus the three shortest extra lanes. (tweaks: gen.map) [L328](src/sim/gen.rs#L328)
   - *why:* every system is reachable and there are a few loops, so routes have alternatives.
-- **settlement-by-ethos** *(deliberate)*: Which stations a system gets depends on its owner: traders build hubs, farms and foundries; industrials outposts, refineries and foundries; navies shipyards and hubs; pirates dens and outposts; collectives farms, shipyards and refineries. Each system gets 2 or 3. [L171](src/sim/gen.rs#L171)
-- **galaxy-factions** *(deliberate)*: Each galaxy picks one faction of each ethos the economy needs (mercantile, industrial, military, pirate) plus one or two wildcards, from the whole id space. [L185](src/sim/gen.rs#L185)
+- **settlement-by-ethos** *(deliberate)*: Which stations a system gets depends on its owner: traders build hubs, farms and foundries; industrials outposts, refineries and foundries; navies shipyards and hubs; pirates dens and outposts; collectives farms, shipyards and refineries. Each system gets 2 or 3. [L359](src/sim/gen.rs#L359)
+- **galaxy-factions** *(deliberate)*: Each galaxy picks one faction of each ethos the economy needs (mercantile, industrial, military, pirate) plus one or two wildcards, from the whole id space. [L373](src/sim/gen.rs#L373)
   - *why:* the economy always works, and no two galaxies have the same factions.
-- **territories** *(inferred)*: The start system belongs to the trading faction, one system is independent, every galaxy faction owns at least one, and the rest go to the four core factions. [L213](src/sim/gen.rs#L213)
+- **territories** *(inferred)*: The start system belongs to the trading faction, one system is independent, every galaxy faction owns at least one, and the rest go to the four core factions. [L404](src/sim/gen.rs#L404)
   - *why:* a safe, well-supplied start.
-- **asteroid-fields** *(inferred)*: Each system has 1 or 2 asteroid fields (always 2 under an industrial owner) of 22 to 32 rocks, each mixing ore with ice or crystal. [L235](src/sim/gen.rs#L235)
-- **fauna** *(inferred)*: Lumen rays live in the start system and every third system after it; void eels in about 60% of another third. [L263](src/sim/gen.rs#L263)
+- **asteroid-fields** *(inferred)*: Each system has 1 or 2 asteroid fields (always 2 under an industrial owner) of 22 to 32 rocks, each mixing ore with ice or crystal. (tweaks: gen.field) [L427](src/sim/gen.rs#L427)
+- **fauna** *(inferred)*: Lumen rays live in the start system and every third system after it; void eels in about 60% of another third (tweak: galaxy.eel_chance). [L455](src/sim/gen.rs#L455)
   - *why:* something to look at near the start.
-- **gate-placement** *(deliberate)*: Each gate sits in the direction of the system it leads to on the galaxy map, 7 km past the star. [L297](src/sim/gen.rs#L297)
+- **gate-placement** *(deliberate)*: Each gate sits in the direction of the system it leads to on the galaxy map, 7 km past the star (tweak: galaxy.gate_distance). [L490](src/sim/gen.rs#L490)
   - *why:* the map and the sky agree, so you can navigate by eye.
-- **starting-state** *(inferred)*: The player starts docked at the start system's hub with 3,000 cr, a starter courier, help shown, and -30 standing with pirates. [L319](src/sim/gen.rs#L319)
-- **prepopulated-world** *(inferred)*: Traffic and sites are spawned before the player first looks, so the galaxy is already busy. [L393](src/sim/gen.rs#L393)
-- **asteroid-sizes** *(default)*: Asteroids are 6 to 34 m across, with one in eight boulders 2.2x bigger; ore content grows with size squared. [L407](src/sim/gen.rs#L407)
+- **starting-state** *(inferred)*: The player starts docked at the start system's hub with 3,000 cr, a starter courier, help shown, and -30 standing with pirates (tweaks: gen.player_credits, gen.pirate_standing). [L512](src/sim/gen.rs#L512)
+- **prepopulated-world** *(inferred)*: Traffic and sites are spawned before the player first looks, so the galaxy is already busy. [L586](src/sim/gen.rs#L586)
+- **asteroid-sizes** *(default)*: Asteroids are 6 to 34 m across, with one in eight boulders 2.2x bigger; ore content grows with size squared. (tweaks: gen.asteroid) [L600](src/sim/gen.rs#L600)
 
 ### `sim::industry`
 
