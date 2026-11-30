@@ -7,11 +7,23 @@ use super::world::*;
 use crate::fp::map_vals;
 use glam::Vec3;
 
+// DECISION facilities-orbit-stations [inferred]: Facilities are built at a station and spiral out around it, each further out than the last. (tweaks: industry.spiral_*)
 crate::tweaks! {
-    pub struct Tweaks {}
+    pub struct Tweaks {
+        /// Angle between successive facilities around a station, radians.
+        spiral_step: f32 = 1.1,
+        /// Angle of the first facility, radians.
+        spiral_start: f32 = 0.4,
+        /// Height stagger between facilities, share of their distance.
+        spiral_rise: f32 = 0.15,
+        /// Distance of the first facility, in station radii.
+        spiral_radius: f32 = 2.6,
+        /// Each further facility sits this much farther out, m.
+        spiral_spacing: f32 = 25.0,
+        /// Seconds between facility sales.
+        sale_every: f32 = 60.0,
+    }
 }
-
-// DECISION facilities-orbit-stations [inferred]: Facilities are built at a station and spiral out around it, each further out than the last.
 pub fn build(w: World, station: Id, kind: FacilityKind) -> World {
     let Some(st) = w.stations.get(&station).cloned() else { return w };
     let (_, _, cost, rep) = kind.spec();
@@ -23,15 +35,17 @@ pub fn build(w: World, station: Id, kind: FacilityKind) -> World {
     }
     let (id, w) = w.fresh_id();
     let n = w.facilities.values().filter(|f| f.station == station).count() as f32;
-    let a = n * 1.1 + 0.4;
-    let pos = st.pos + Vec3::new(a.cos(), 0.15 * (n % 3.0 - 1.0), a.sin()) * (STATION_RADIUS * 2.6 + n * 25.0);
+    let t = crate::tweak::tweaks();
+    let Tweaks { spiral_step, spiral_start, spiral_rise, spiral_radius, spiral_spacing, .. } = t.industry;
+    let a = n * spiral_step + spiral_start;
+    let pos = st.pos + Vec3::new(a.cos(), spiral_rise * (n % 3.0 - 1.0), a.sin()) * (STATION_RADIUS * spiral_radius + n * spiral_spacing);
     let f = Facility { id, kind, system: st.system, station, pos, stock: 0.0, sold_total: 0, health: 1.0, defense: 0 };
     World { facilities: w.facilities.update(id, f), ..w }
         .credit(-cost)
         .note(format!("Construction complete: {} at {}.", kind.name(), st.name), Vec3::new(0.5, 1.0, 0.6))
 }
 
-// DECISION facility-income [inferred]: Facilities produce continuously and sell everything to their station once a minute at its buying price, with the income credited automatically.
+// DECISION facility-income [inferred]: Facilities produce continuously and sell everything to their station once a minute at its buying price, with the income credited automatically. (tweak: industry.sale_every)
 //   why: passive income without managing logistics; selling into the station's stock also lowers its price.
 //   alt: let the player haul facility output to better markets.
 /// Accumulate output continuously; sell to the parent station every minute.
@@ -45,7 +59,7 @@ pub fn run(w: World, dt: f32) -> World {
     });
     let t = w.timers.facility_sale + dt;
     let w = World { facilities, timers: Timers { facility_sale: t, ..w.timers }, ..w };
-    if t < 60.0 {
+    if t < crate::tweak::tweaks().industry.sale_every {
         return w;
     }
     let sales: Vec<(Id, Id, Commodity, f32)> = w.facilities.values().map(|f| (f.id, f.station, f.kind.spec().0, f.stock.floor())).collect();

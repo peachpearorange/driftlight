@@ -12,18 +12,27 @@ use super::world::*;
 use glam::Vec3;
 
 crate::tweaks! {
-    pub struct Tweaks {}
+    pub struct Tweaks {
+        /// Trade-in value of your old hull: its price divided by this.
+        trade_in_divisor: i32 = 2,
+        /// Resale value of weapons and modules: their price divided by this.
+        resale_divisor: i32 = 2,
+        /// Most hulls a yard offers.
+        max_offers: usize = 6,
+        /// Most hulls a yard offers per role.
+        max_per_role: usize = 3,
+    }
 }
 
 const BAD: Vec3 = Vec3::new(1.0, 0.5, 0.4);
 const GOOD: Vec3 = Vec3::new(0.5, 1.0, 0.6);
 
-// DECISION trade-in [inferred]: Buying a ship trades in your old hull for half its price, along with its stock fittings. Legendary and tuned guns go to your stash instead, crew beyond the new hull's bunks stay behind, and cargo that won't fit is lost.
+// DECISION trade-in [inferred]: Buying a ship trades in your old hull for half its price (tweak: shipyard.trade_in_divisor), along with its stock fittings. Legendary and tuned guns go to your stash instead, crew beyond the new hull's bunks stay behind, and cargo that won't fit is lost.
 pub fn trade_in(s: &Ship) -> i64 {
-    s.stats().price / 2
+    s.stats().price / crate::tweak::tweaks().shipyard.trade_in_divisor as i64
 }
 
-// DECISION yard-stock [inferred]: A yard offers up to six of its faction's current designs for the roles it builds, rotating daily. Each hull needs a minimum standing with the faction to buy.
+// DECISION yard-stock [inferred]: A yard offers up to six of its faction's current designs for the roles it builds, rotating daily. Each hull needs a minimum standing with the faction to buy. (tweaks: shipyard.max_offers, shipyard.max_per_role)
 /// The hulls on offer at a station today (at most six).
 pub fn offers(w: &World, station: Id) -> Vec<DesignKey> {
     let Some(st) = w.stations.get(&station) else { return vec![] };
@@ -31,7 +40,9 @@ pub fn offers(w: &World, station: Id) -> Vec<DesignKey> {
     if roles.is_empty() {
         return vec![];
     }
-    let per_role = (6 / roles.len()).clamp(1, 3);
+    let t = crate::tweak::tweaks();
+    let Tweaks { max_offers, max_per_role, .. } = t.shipyard;
+    let per_role = (max_offers / roles.len()).clamp(1, max_per_role.max(1));
     let pick = (station as u64 + w.day() as u64) as usize;
     roles
         .iter()
@@ -41,7 +52,7 @@ pub fn offers(w: &World, station: Id) -> Vec<DesignKey> {
                 catalog(st.faction, r, tier, w.generation(), 3)[(pick + i) % 3]
             })
         })
-        .take(6)
+        .take(max_offers)
         .collect()
 }
 
@@ -101,14 +112,14 @@ pub fn buy(w: World, station: Id, key: DesignKey) -> World {
     }
 }
 
-// DECISION half-price-resale [inferred]: Weapons and modules resell for half price.
+// DECISION half-price-resale [inferred]: Weapons and modules resell for half price. (tweak: shipyard.resale_divisor)
 /// Half price back for anything you unbolt.
 pub fn resale(k: WeaponKind) -> i64 {
-    k.stats().price / 2
+    k.stats().price / crate::tweak::tweaks().shipyard.resale_divisor as i64
 }
 
 pub fn module_resale(k: ModuleKind) -> i64 {
-    k.stats().price / 2
+    k.stats().price / crate::tweak::tweaks().shipyard.resale_divisor as i64
 }
 
 /// The player's fit as it stands.

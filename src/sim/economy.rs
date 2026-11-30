@@ -7,47 +7,64 @@ use super::world::*;
 use crate::fp::{map_vals, Pipe};
 
 crate::tweaks! {
-    pub struct Tweaks {}
+    pub struct Tweaks {
+        /// Stock at which a good sells at its base price, units.
+        target_stock: f32 = 150.0,
+        /// Most a station holds of one good, units.
+        max_stock: f32 = 900.0,
+        /// Added to stock in the price formula, so an empty station's price stays finite, units.
+        stock_cushion: f32 = 20.0,
+        /// How steeply price follows scarcity (exponent).
+        price_curve: f32 = 0.55,
+        /// Cheapest price in a glut, times base price.
+        price_floor: f32 = 0.4,
+        /// Dearest price when scarce, times base price.
+        price_ceiling: f32 = 3.0,
+        /// Station markup when selling to you, times mid price.
+        ask_markup: f32 = 1.08,
+        /// What a station pays when buying from you, times mid price.
+        bid_markdown: f32 = 0.92,
+    }
 }
-
-const TARGET_STOCK: f32 = 150.0;
-const MAX_STOCK: f32 = 900.0;
 
 pub fn stock(st: &Station, c: Commodity) -> f32 {
     st.stock.get(&c).copied().unwrap_or(0.0)
 }
 
-// DECISION stock-driven-prices [deliberate]: A station's price for a good depends only on how much it holds: dear when scarce, cheap in a glut, between 0.4x and 3x the base price around a target of 150 units. Stock is capped at 900.
+// DECISION stock-driven-prices [deliberate]: A station's price for a good depends only on how much it holds: dear when scarce, cheap in a glut, between 0.4x and 3x the base price around a target of 150 units. Stock is capped at 900. (tweaks: economy)
 //   why: simple, readable price gradients that traders (NPC and player) can exploit and that recover on their own.
 //   alt: prices that also respond to recent trade or to events.
 /// Mid-market price: scarce goods are dear, gluts are cheap.
 pub fn price(st: &Station, c: Commodity) -> f32 {
-    let ratio = (TARGET_STOCK / (stock(st, c) + 20.0)).powf(0.55);
-    c.base_price() * ratio.clamp(0.4, 3.0)
+    let t = crate::tweak::tweaks();
+    let Tweaks { target_stock, stock_cushion, price_curve, price_floor, price_ceiling, .. } = t.economy;
+    let ratio = (target_stock / (stock(st, c) + stock_cushion)).powf(price_curve);
+    c.base_price() * ratio.clamp(price_floor, price_ceiling)
 }
 
-// DECISION trade-spread [inferred]: Stations sell at 8% above mid-price and buy at 8% below.
+// DECISION trade-spread [inferred]: Stations sell at 8% above mid-price and buy at 8% below. (tweaks: economy.ask_markup, economy.bid_markdown)
 //   why: you can't profit by buying and selling at the same place.
 /// What the station charges you per unit.
 pub fn ask(st: &Station, c: Commodity) -> i64 {
-    (price(st, c) * 1.08).ceil() as i64
+    (price(st, c) * crate::tweak::tweaks().economy.ask_markup).ceil() as i64
 }
 
 /// What the station pays you per unit.
 pub fn bid(st: &Station, c: Commodity) -> i64 {
-    (price(st, c) * 0.92).floor().max(1.0) as i64
+    (price(st, c) * crate::tweak::tweaks().economy.bid_markdown).floor().max(1.0) as i64
 }
 
 pub fn adjust(st: Station, c: Commodity, delta: f32) -> Station {
-    let v = (stock(&st, c) + delta).clamp(0.0, MAX_STOCK);
+    let v = (stock(&st, c) + delta).clamp(0.0, crate::tweak::tweaks().economy.max_stock);
     Station { stock: st.stock.update(c, v), ..st }
 }
 
 // DECISION all-or-nothing-recipes [inferred]: A recipe only runs when all its inputs are in stock and no output is full.
 //   why: shortages ripple down the chain instead of production quietly running at partial rates.
 fn run_recipe(st: Station, r: &Recipe) -> Station {
+    let max_stock = crate::tweak::tweaks().economy.max_stock;
     let feasible = r.inputs.iter().all(|&(c, n)| stock(&st, c) >= n);
-    let room = r.outputs.iter().all(|&(c, _)| stock(&st, c) < MAX_STOCK);
+    let room = r.outputs.iter().all(|&(c, _)| stock(&st, c) < max_stock);
     if !(feasible && room) {
         return st;
     }
