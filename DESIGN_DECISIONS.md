@@ -911,7 +911,7 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 ### `ui::tweaks`
 
-*The tweak panel: every number in `tweak::Tweaks` as a tree of draggable rows. [`] opens it anywhere.* ([src/ui/tweaks.rs](src/ui/tweaks.rs))
+*The tweak panel: every number in `tweak::Tweaks` as a tree of draggable rows. F2 opens it anywhere.* ([src/ui/tweaks.rs](src/ui/tweaks.rs))
 
 - **tweak-panel** *(deliberate)*: The tweak panel lists every tweak as a folding tree down the right of the screen. Drag a row sideways to change its value (Shift for fine steps), right-click it to reset it; changed values show in gold, and hovering shows the knob's notes and default. Live groups change as you drag; content waits for you to let go, then rebuilds; galaxy numbers wait for NEW GALAXY. [L11](src/ui/tweaks.rs#L11)
   - *why:* the player wants to set the game's numbers by hand, by feel, rather than have them decided in code.

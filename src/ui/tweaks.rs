@@ -1,5 +1,5 @@
 //! The tweak panel: every number in `tweak::Tweaks` as a tree of draggable
-//! rows. [`] opens it anywhere.
+//! rows. F2 opens it anywhere.
 
 use super::msg::Msg;
 use super::widgets::*;
@@ -125,7 +125,7 @@ pub fn view(p: &TweakPanel, sc: &Screen) -> Vec<Widget> {
             let doc = slot.doc.lines().map(str::trim).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
             [slot.path.to_uppercase(), format!("DEFAULT {}  (RIGHT-CLICK RESETS)", fmt(slot.default, slot.integer))].into_iter().chain(wrap(&doc, sc, r.w - 8.0 * s)).collect()
         }
-        None => ["DRAG A ROW SIDEWAYS  (SHIFT: FINE)".into(), "RIGHT-CLICK: DEFAULT   WHEEL: SCROLL".into(), "[`] CLOSES".into()].into(),
+        None => ["DRAG A ROW SIDEWAYS  (SHIFT: FINE)".into(), "RIGHT-CLICK: DEFAULT   WHEEL: SCROLL".into(), "F2 CLOSES".into()].into(),
     };
     let base = r.y + r.h - l * 4.2;
     v.push(Widget::Fill { r: Rect::new(r.x + 2.0 * s, base - 2.0 * s, r.w - 4.0 * s, 1.0 * s), c: EDGE });
