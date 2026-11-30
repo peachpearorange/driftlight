@@ -27,7 +27,8 @@ fn panel_folds_into_groups() {
     assert!(lines(&closed).iter().all(|l| matches!(l, Line::Group { depth: 0, .. })));
     let open = TweakPanel { open: ["look".into()].into(), scroll: 0 };
     let knobs = lines(&open).iter().filter(|l| matches!(l, Line::Knob { .. })).count();
-    assert_eq!(knobs, tweak::layout().iter().filter(|s| s.path.starts_with("look.")).count());
+    // Its own knobs show; its sub-groups stay folded.
+    assert_eq!(knobs, tweak::layout().iter().filter(|s| s.path.strip_prefix("look.").is_some_and(|rest| !rest.contains('.'))).count());
     let sc = Screen::new(1280.0, 720.0);
     assert!(view(&open, &sc).iter().any(|w| matches!(w, Widget::Knob { .. })));
 }

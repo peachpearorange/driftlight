@@ -155,6 +155,8 @@ struct Frame {
 /// copies for environment lighting.
 struct SkyMaps {
     key: u32,
+    /// The bakes' (octaves, dust) it was made with: sharp, mid, low.
+    detail: [[f32; 2]; 3],
     hi: Target,
     mid: Target,
     lo: Target,
@@ -253,6 +255,334 @@ fn mesh_attributes() -> Vec<VertexAttribute> {
         .collect()
 }
 
+crate::tweaks! {
+    /// Engine glows and exhaust plumes.
+    pub struct EngineTweaks {
+        /// Glow disc radius at idle, in nozzle sizes.
+        disc_idle: f32 = 0.28,
+        /// Glow disc radius added at full throttle, in nozzle sizes.
+        disc_throttle: f32 = 0.28,
+        /// Largest glow disc radius, in nozzle sizes.
+        disc_max: f32 = 0.62,
+        /// Glow brightness at idle.
+        glow_idle: f32 = 0.06,
+        /// Glow brightness added per unit of throttle.
+        glow_throttle: f32 = 0.65,
+        /// Extra throttle the engines show per unit of warp charge.
+        warp_flare: f32 = 2.5,
+        /// Hot core sprite radius, as a share of the glow disc.
+        nozzle_core_size: f32 = 0.32,
+        /// Hot core sprite brightness.
+        nozzle_core: f32 = 0.75,
+        /// Warp spool-up halo growth per unit of charge, as a share of the glow disc.
+        charge_halo: f32 = 2.2,
+        /// Warp spool-up halo brightness.
+        charge_glow: f32 = 0.75,
+        /// Plumes smaller than this (nozzle size over distance, roughly radians) aren't built.
+        plume_cull: f32 = 0.003,
+        /// Plume length at idle, in nozzle sizes.
+        plume_idle: f32 = 0.25,
+        /// Plume length added at full throttle, in nozzle sizes.
+        plume_full: f32 = 4.8,
+        /// Plume length added per unit of throttle past full (afterburner, warp), in nozzle sizes.
+        plume_boost: f32 = 2.4,
+        /// Plume length flicker depth (share of the length).
+        flicker: f32 = 0.06,
+        /// Plume flicker speed, radians per second.
+        flicker_rate: f32 = 31.0,
+        /// Outer jet radius, in nozzle sizes.
+        plume_radius: f32 = 0.34,
+        /// Outer jet brightness.
+        plume: f32 = 0.48,
+        /// White-hot inner core length, as a share of the jet.
+        plume_core_len: f32 = 0.42,
+        /// White-hot inner core radius, in nozzle sizes.
+        plume_core_radius: f32 = 0.16,
+        /// White-hot inner core brightness.
+        plume_core: f32 = 0.72,
+    }
+}
+
+crate::tweaks! {
+    /// Engine trails: puffs of exhaust thrown aft that coast and fade.
+    pub struct TrailTweaks {
+        /// How long a puff stays alight, seconds.
+        span: f32 = 1.8,
+        /// Speed a puff leaves the nozzle at, m/s.
+        kick: f32 = 60.0,
+        /// Time constant of a puff's slowing (space friction for light gas), seconds.
+        tau: f32 = 0.5,
+        /// Share of the ship's sideways velocity a puff keeps.
+        drift: f32 = 0.25,
+        /// Trail width, in nozzle sizes.
+        width: f32 = 0.65,
+        /// Width at the nozzle, as a share of the trail width.
+        width_start: f32 = 0.55,
+        /// Width gained by the time a puff dies, as a share of the trail width.
+        spread: f32 = 1.65,
+        /// Brightness at the nozzle.
+        brightness: f32 = 0.38,
+        /// How sharply brightness falls with age (power).
+        fade_power: f32 = 1.5,
+        /// How far the trail's colour is washed toward white (0 to 1).
+        whiten: f32 = 0.35,
+    }
+}
+
+crate::tweaks! {
+    /// Running lights, glow sprites and legendary halos.
+    pub struct LightTweaks {
+        /// Blinking light radius, as a share of its model size.
+        blink_size: f32 = 0.4,
+        /// Blinks per second.
+        blink_rate: f32 = 1.3,
+        /// Share of each blink cycle the light is on.
+        blink_on: f32 = 0.18,
+        /// Blinking light brightness.
+        blink: f32 = 2.5,
+        /// Steady light radius, as a share of its model size.
+        steady_size: f32 = 0.3,
+        /// Steady light brightness.
+        steady: f32 = 0.45,
+        /// Glows start fading this many of their radii from the camera.
+        near_fade_start: f32 = 2.0,
+        /// Glows fade out over this many of their radii as the camera nears.
+        near_fade_len: f32 = 10.0,
+        /// Legendary halo pulse speed, radians per second.
+        legend_pulse_rate: f32 = 3.0,
+        /// Legendary halo radius, in ship radii.
+        legend_size: f32 = 0.9,
+        /// Legendary halo height above the ship, in ship radii.
+        legend_height: f32 = 1.2,
+    }
+}
+
+crate::tweaks! {
+    /// Gun bolts and missiles.
+    pub struct ShotTweaks {
+        /// Bolt streak length, m.
+        bolt_tail: f32 = 26.0,
+        /// Bolt streak half-width, m.
+        bolt_width: f32 = 1.8,
+        /// Bolt streak brightness.
+        bolt: f32 = 1.4,
+        /// Bolt head glow radius, m.
+        bolt_head: f32 = 3.0,
+        /// Missile motor flare radius, m.
+        missile_flare: f32 = 1.6,
+        /// Missile exhaust ball radius, m.
+        missile_exhaust: f32 = 5.0,
+        /// Missile flame length, m.
+        missile_flame: f32 = 14.0,
+        /// Missile flame half-width, m.
+        missile_flame_width: f32 = 1.6,
+    }
+}
+
+crate::tweaks! {
+    /// Beam lasers and mining beams.
+    pub struct BeamTweaks {
+        /// Distance between the pulses running down a beam, m.
+        pulse_spacing: f32 = 9.0,
+        /// Laser sheath radius, m.
+        laser_radius: f32 = 1.3,
+        /// Laser core radius, m.
+        laser_core_radius: f32 = 0.3,
+        /// Laser core brightness.
+        laser_core: f32 = 2.2,
+        /// Laser emitter flare radius, m.
+        laser_emitter: f32 = 1.8,
+        /// Laser burn glow radius where it hits, m.
+        laser_burn: f32 = 9.0,
+        /// Laser pulses per second.
+        laser_pulse_rate: f32 = 4.0,
+        /// A laser fades out over its last this many seconds.
+        laser_fade: f32 = 0.06,
+        /// Mining beam sheath radius, m.
+        mining_radius: f32 = 0.9,
+        /// Mining beam core radius, m.
+        mining_core_radius: f32 = 0.22,
+        /// Mining beam core brightness.
+        mining_core: f32 = 1.8,
+        /// Mining beam emitter glow radius, m.
+        mining_emitter: f32 = 2.0,
+        /// Mining beam hot spot radius, m.
+        mining_burn: f32 = 7.0,
+        /// Mining beam pulses per second.
+        mining_pulse_rate: f32 = 2.6,
+    }
+}
+
+crate::tweaks! {
+    /// Flashes, explosions, sparks, smoke and debris.
+    pub struct BlastTweaks {
+        /// Flash size at birth, as a share of its full size.
+        flash_start: f32 = 0.6,
+        /// Flash brightness.
+        flash: f32 = 2.0,
+        /// Explosion size at birth, as a share of its full size.
+        explosion_start: f32 = 0.3,
+        /// Explosion growth over its life, as a share of its full size.
+        explosion_grow: f32 = 0.9,
+        /// Explosion brightness.
+        explosion: f32 = 1.6,
+        /// Spark brightness.
+        spark: f32 = 1.5,
+        /// Smoke size at birth, as a share of its full size.
+        smoke_start: f32 = 0.5,
+        /// Smoke brightness (grey).
+        smoke: f32 = 0.12,
+        /// Shock ring brightness.
+        shock: f32 = 1.4,
+        /// Ember brightness.
+        ember: f32 = 2.4,
+        /// Ember streak length, seconds of its motion.
+        ember_streak: f32 = 0.08,
+        /// Hot-edge glow round flying hull pieces, as a share of the piece's size.
+        chunk_glow_size: f32 = 1.2,
+        /// Hot-edge glow brightness.
+        chunk_glow: f32 = 0.9,
+        /// Hull pieces shrink away over this last share of their life.
+        chunk_shrink: f32 = 0.15,
+    }
+}
+
+crate::tweaks! {
+    /// The star's corona, the sun in the sky, and the baked nebula.
+    pub struct SkyTweaks {
+        /// Corona radius, in star radii.
+        corona_size: f32 = 1.9,
+        /// Corona brightness.
+        corona: f32 = 0.5,
+        /// Outer halo radius, in star radii.
+        halo_size: f32 = 3.5,
+        /// Outer halo brightness.
+        halo: f32 = 0.12,
+        /// Map corona radius, in drawn star radii.
+        map_corona_size: f32 = 1.6,
+        /// Map corona brightness.
+        map_corona: f32 = 0.3,
+        /// Map halo radius, in drawn star radii.
+        map_halo_size: f32 = 2.6,
+        /// Map halo brightness.
+        map_halo: f32 = 0.05,
+        /// Background stars are one pixel across on a screen this many lines tall.
+        star_lines: f32 = 900.0,
+        /// Brightness of the sun's disc in the sky.
+        sun_disc: f32 = 4.0,
+        /// Brightness of the haze round the sun in the sky.
+        sun_haze: f32 = 0.12,
+        /// Nebula noise octaves in the sharp sky bake.
+        hi_octaves: f32 = 7.0,
+        /// Dust lane strength in the sharp sky bake.
+        hi_dust: f32 = 1.0,
+        /// Noise octaves in the blurred bake used for specular light.
+        mid_octaves: f32 = 3.0,
+        /// Dust lane strength in the blurred specular bake.
+        mid_dust: f32 = 0.6,
+        /// Noise octaves in the blurriest bake used for diffuse light.
+        lo_octaves: f32 = 1.5,
+        /// Dust lane strength in the blurriest diffuse bake.
+        lo_dust: f32 = 0.3,
+    }
+}
+
+crate::tweaks! {
+    /// The sun's shadow map.
+    pub struct ShadowTweaks {
+        /// Half-size of the shadowed box round the player in flight, m.
+        reach: f32 = 420.0,
+        /// Where the box sits with no ship to centre on: this far ahead of the camera, m.
+        ahead: f32 = 200.0,
+        /// Showroom box half-size, in model radii.
+        showroom_pad: f32 = 1.15,
+        /// Box depth along the light, in half-sizes.
+        depth: f32 = 6.0,
+        /// Things cast shadows out to this many half-sizes from the box centre (plus their radius).
+        casters: f32 = 1.8,
+        /// Normal offset against shadow acne, in shadow texels.
+        bias: f32 = 1.5,
+        /// The map draws no shadows once zoomed out past this distance, m.
+        map_cutoff: f32 = 3_000.0,
+    }
+}
+
+crate::tweaks! {
+    /// How far away things are still drawn in flight, m.
+    pub struct RangeTweaks {
+        station: f32 = 60_000.0,
+        gate: f32 = 60_000.0,
+        facility: f32 = 20_000.0,
+        asteroid: f32 = 14_000.0,
+        /// Scenery rubble in asteroid fields.
+        rubble: f32 = 16_000.0,
+        /// Acceleration gates of found sites.
+        accel_gate: f32 = 30_000.0,
+        cache: f32 = 10_000.0,
+        pod: f32 = 6_000.0,
+        boarding_pod: f32 = 10_000.0,
+        creature: f32 = 12_000.0,
+        ship: f32 = 12_000.0,
+        /// Wrecks.
+        husk: f32 = 12_000.0,
+        /// Flying hull pieces.
+        debris: f32 = 8_000.0,
+    }
+}
+
+crate::tweaks! {
+    /// How fast things turn on their own, radians per second.
+    pub struct SpinTweaks {
+        star: f32 = 0.01,
+        facility: f32 = 0.05,
+        cache: f32 = 0.1,
+        /// Escape pods roll at this rate...
+        pod_roll: f32 = 0.5,
+        /// ...and tumble at this one.
+        pod_tumble: f32 = 0.3,
+        /// Models on the showroom turntable.
+        showroom: f32 = 0.3,
+        /// Planets in the showroom.
+        showroom_planet: f32 = 0.05,
+        /// Showroom tilt toward the camera, radians.
+        showroom_tilt: f32 = 0.35,
+    }
+}
+
+crate::tweaks! {
+    /// Warp: the sheath round warping ships, shock flashes and the tunnel.
+    pub struct WarpTweaks {
+        /// Screen effect strength of the entry and exit flash.
+        screen_flash: f32 = 0.6,
+        /// The transit look builds over this first share of the warp.
+        ramp_in: f32 = 0.14,
+        /// ...and dies over this last share.
+        ramp_out: f32 = 0.16,
+        /// Entry and exit shock length, seconds.
+        shock_time: f32 = 0.45,
+        /// Slipstream sheath brightness.
+        sheath: f32 = 0.34,
+        /// Bow shock cone brightness.
+        bow_cone: f32 = 0.28,
+        /// Bow shock glow brightness.
+        bow_glow: f32 = 0.65,
+        /// Shock ring brightness.
+        shock_ring: f32 = 1.8,
+        /// Shock flash brightness.
+        shock_glow: f32 = 1.5,
+        /// Starlight streaks in the player's warp tunnel.
+        streaks: u32 = 72,
+        /// Streak brightness.
+        streak: f32 = 0.55,
+        /// Rings rushing past in the tunnel.
+        rings: u32 = 4,
+        /// Tunnel ring brightness.
+        ring: f32 = 0.28,
+        /// Colour split toward the screen edge in warp (share of the screen).
+        split: f32 = 0.011,
+    }
+}
+
 // DECISION grading [deliberate]: The look is graded by a handful of numbers kept together: sky light strength, sun strength 6, exposure 1.1, bloom threshold 1.6 and strength 0.28, saturation 1.08, vignette 0.55.
 //   why: the player found the bloom too strong (it was threshold 1.1, strength 0.55).
 crate::tweaks! {
@@ -263,11 +593,28 @@ crate::tweaks! {
         /// Specular strength of the baked-sky environment light.
         env_specular: f32 = 1.6,
         sun: f32 = 6.0,
+        /// Brightness of lit hulls, stations and rocks.
+        hull_light: f32 = 1.0,
         exposure: f32 = 1.1,
         bloom_threshold: f32 = 1.6,
+        /// Softness of the bloom threshold, as a share of it.
+        bloom_knee: f32 = 0.6,
         bloom: f32 = 0.28,
+        /// Weight of each blurrier bloom level added back up the chain (wider glow above 1).
+        bloom_spread: f32 = 1.0,
         saturation: f32 = 1.08,
         vignette: f32 = 0.55,
+        engine: EngineTweaks,
+        trail: TrailTweaks,
+        lights: LightTweaks,
+        shots: ShotTweaks,
+        beam: BeamTweaks,
+        blast: BlastTweaks,
+        sky: SkyTweaks,
+        shadow: ShadowTweaks,
+        range: RangeTweaks,
+        spin: SpinTweaks,
+        warp: WarpTweaks,
     }
 }
 
@@ -319,7 +666,7 @@ impl Renderer {
             &[],
             vec![UniformDesc::new("view_proj", UniformType::Mat4), UniformDesc::new("bones", UniformType::Mat4).array(MAX_BONES)],
         );
-        // DECISION shadow-map [deliberate]: One orthographic 2048 shadow map from the sun, centred on whatever the camera is looking at (420 m around the player in flight), snapped to whole texels so shadows don't crawl, rendering back faces only, with 3x3 soft filtering.
+        // DECISION shadow-map [deliberate]: One orthographic 2048 shadow map from the sun, centred on whatever the camera is looking at (420 m around the player in flight; tweak: look.shadow.reach), snapped to whole texels so shadows don't crawl, rendering back faces only, with 3x3 soft filtering.
         //   why: crisp shadows where you're looking, at a fixed cost.
         // Back faces only: closed convex hulls then never shadow their own lit side.
         let shadow = c.new_pipeline(
@@ -462,10 +809,14 @@ impl Renderer {
         self.ctx.apply_bindings(&Bindings { vertex_buffers: vec![self.quad.0], index_buffer: self.quad.1, images });
     }
 
-    /// Bake the system's nebula (once per system) into the sky maps.
+    /// Bake the system's nebula (once per system, and again when its detail
+    /// tweaks change) into the sky maps.
     fn ensure_sky(&mut self, sys: &StarSystem) {
         let key = sys.id.0 as u32;
-        if self.sky_maps.as_ref().is_some_and(|m| m.key == key) {
+        let tw = tweaks();
+        let sky = &tw.look.sky;
+        let detail = [[sky.hi_octaves, sky.hi_dust], [sky.mid_octaves, sky.mid_dust], [sky.lo_octaves, sky.lo_dust]];
+        if self.sky_maps.as_ref().is_some_and(|m| m.key == key && m.detail == detail) {
             return;
         }
         let ctx = self.ctx.as_mut();
@@ -475,7 +826,7 @@ impl Renderer {
         let hi = Target::new(ctx, (2048, 1024), TextureFormat::RGBA16F, false);
         let mid = Target::new(ctx, (128, 64), TextureFormat::RGBA16F, false);
         let lo = Target::new(ctx, (32, 16), TextureFormat::RGBA16F, false);
-        for (t, detail) in [(&hi, [7.0, 1.0]), (&mid, [3.0, 0.6]), (&lo, [1.5, 0.3])] {
+        for (t, detail) in [&hi, &mid, &lo].into_iter().zip(detail) {
             let u = SkyBakeUniforms { sky_a: v4(sys.sky.a, 1.0), sky_b: v4(sys.sky.b, 1.0), sky_axis: v4(sys.sky.axis, sys.sky.seed), detail: [detail[0], detail[1], 0.0, 0.0] };
             self.ctx.begin_pass(Some(t.pass), PassAction::clear_color(0.0, 0.0, 0.0, 1.0));
             self.ctx.apply_pipeline(&self.sky_bake);
@@ -484,7 +835,7 @@ impl Renderer {
             self.ctx.draw(0, 6, 1);
             self.ctx.end_render_pass();
         }
-        self.sky_maps = Some(SkyMaps { key, hi, mid, lo });
+        self.sky_maps = Some(SkyMaps { key, detail, hi, mid, lo });
     }
 
     pub fn draw(&mut self, w: &World, widgets: &[Widget], sc: &Screen, mouse: Vec2) {
@@ -529,7 +880,7 @@ impl Renderer {
         let (draws, mut sprites, worlds) = self.prepare(w, items, cam.eye);
         let focus = draws.first().map(|d| d.centre).or(worlds.first().map(|d| d.centre));
         let sun = sun_position(w, &cam, focus);
-        let light = if map && map_view.dist > 3_000.0 { None } else { shadow_frame(w, &cam, &draws, sun) };
+        let light = if map && map_view.dist > tweaks().look.shadow.map_cutoff { None } else { shadow_frame(w, &cam, &draws, sun) };
         if let Some(l) = &light {
             self.draw_shadows(&draws, l);
         }
@@ -562,7 +913,7 @@ impl Renderer {
         } else {
             w.player_ship().map_or(0.0, |s| {
                 let (transit, flash) = warp_intensity(s);
-                (transit + flash * 0.6).min(1.2)
+                (transit + flash * tweaks().look.warp.screen_flash).min(1.2)
             })
         };
         self.draw_bloom();
@@ -576,9 +927,11 @@ impl Renderer {
     /// Load models and pose every visible item; collect the glows they carry.
     fn prepare(&mut self, w: &World, items: Vec<Item>, eye: Vec3) -> (Vec<Draw>, Vec<Sprite>, Vec<planets::WorldDraw>) {
         let t = w.time as f32;
+        let tw = tweaks();
+        let (eng, trail, lights) = (&tw.look.engine, &tw.look.trail, &tw.look.lights);
         let sys = if w.view.mode == Mode::Map { w.view.map.sys } else { w.here() };
         // Forget the exhaust of ships long gone from view.
-        self.trails.retain(|_, tr| tr.sys == sys && w.time - tr.seen < TRAIL_SPAN as f64 && w.time >= tr.seen);
+        self.trails.retain(|_, tr| tr.sys == sys && w.time - tr.seen < trail.span as f64 && w.time >= tr.seen);
         let mut sprites = vec![];
         let (bodies, items): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|it| matches!(it.key, ModelKey::Star(_) | ModelKey::Planet(..)));
         let worlds = bodies
@@ -612,9 +965,9 @@ impl Renderer {
                     if g.kind == GlowKind::Engine {
                         let axis = bone.transform_vector3(Vec3::Z).normalize_or(Vec3::Z);
                         let nozzle = g.size * it.scale;
-                        let th = (it.throttle + it.charge * 2.5).max(0.0);
-                        let size = nozzle * (0.28 + th.min(1.0) * 0.28).min(0.62);
-                        let alpha = (0.06 + th * 0.65).min(1.0);
+                        let th = (it.throttle + it.charge * eng.warp_flare).max(0.0);
+                        let size = nozzle * (eng.disc_idle + th.min(1.0) * eng.disc_throttle).min(eng.disc_max);
+                        let alpha = (eng.glow_idle + th * eng.glow_throttle).min(1.0);
                         let into = (-p).normalize_or_zero().dot(axis);
                         let core = ((into - 0.12) / 0.45).clamp(0.0, 1.0);
                         // The glow is the nozzle's mouth: lit from behind, dark from ahead.
@@ -623,28 +976,28 @@ impl Renderer {
                             sprites.push(Sprite::Disc { pos: p, axis, size, color: g.color * alpha * behind });
                         }
                         if core > 0.0 && th > 0.02 {
-                            sprites.push(Sprite::Point { pos: p, size: size * 0.32, color: g.color * alpha * core * 0.75 });
+                            sprites.push(Sprite::Point { pos: p, size: size * eng.nozzle_core_size, color: g.color * alpha * core * eng.nozzle_core });
                         }
                         let warm = g.color.lerp(Vec3::new(0.6, 0.8, 1.4), it.charge);
                         // DECISION plume-cull [inferred]: Plumes under about two pixels across aren't built at all; a busy system has dozens of ships in view, and their cone meshes overflowed the buffer and crowded out beams.
-                        if th > 0.02 && nozzle / p.length().max(1.0) > 0.003 {
-                            sprites.extend(plume(p + axis * (nozzle * 0.1), axis, nozzle, th, t * 31.0 + g.pos.x + it.phase * 7.0, warm));
+                        if th > 0.02 && nozzle / p.length().max(1.0) > eng.plume_cull {
+                            sprites.extend(plume(eng, p + axis * (nozzle * 0.1), axis, nozzle, th, t * eng.flicker_rate + g.pos.x + it.phase * 7.0, warm));
                         }
                         if it.charge > 0.0 && behind > 0.0 {
-                            sprites.push(Sprite::Point { pos: p, size: size * (1.0 + 2.2 * it.charge), color: Vec3::new(0.5, 0.7, 1.0) * it.charge * behind * 0.75 });
+                            sprites.push(Sprite::Point { pos: p, size: size * (1.0 + eng.charge_halo * it.charge), color: Vec3::new(0.5, 0.7, 1.0) * it.charge * behind * eng.charge_glow });
                         }
                         if let Some((id, vel)) = it.trail {
                             let tr = self.trails.entry((id, gi)).or_insert_with(|| Trail { sys, seen: w.time, puffs: Default::default() });
-                            tr.emit(w.time, p + eye, vel, axis, it.throttle);
+                            tr.emit(trail, w.time, p + eye, vel, axis, it.throttle);
                             let ship_centre = it.xform.w_axis.truncate();
                             let ship_radius = radius * it.scale;
-                            sprites.extend(tr.draw(w.time, p, axis, eye, ship_centre, ship_radius, nozzle * 0.65, g.color.lerp(Vec3::ONE, 0.35)));
+                            sprites.extend(tr.draw(trail, w.time, p, axis, eye, ship_centre, ship_radius, nozzle * trail.width, g.color.lerp(Vec3::ONE, trail.whiten)));
                         }
                         continue;
                     }
                     let (size, alpha) = match g.kind {
-                        GlowKind::Blink => (g.size * it.scale * 0.4, if (t * 1.3 + g.pos.x * 0.01 + it.phase).fract() < 0.18 { 2.5 } else { 0.0 }),
-                        GlowKind::Steady | GlowKind::Engine => (g.size * it.scale * 0.3, 0.45),
+                        GlowKind::Blink => (g.size * it.scale * lights.blink_size, if (t * lights.blink_rate + g.pos.x * 0.01 + it.phase).fract() < lights.blink_on { lights.blink } else { 0.0 }),
+                        GlowKind::Steady | GlowKind::Engine => (g.size * it.scale * lights.steady_size, lights.steady),
                     };
                     if alpha > 0.0 {
                         sprites.push(Sprite::Point { pos: p, size, color: g.color * alpha });
@@ -667,9 +1020,10 @@ impl Renderer {
     }
 
     fn draw_shadows(&mut self, draws: &[Draw], l: &LightFrame) {
+        let reach = l.radius * tweaks().look.shadow.casters;
         self.ctx.begin_pass(Some(self.shadow_map.pass), PassAction::clear_color(1.0, 1.0, 1.0, 1.0));
         self.ctx.apply_pipeline(&self.shadow);
-        for d in draws.iter().filter(|d| d.casts && (d.centre - l.focus).length() < l.radius * 1.8 + d.radius) {
+        for d in draws.iter().filter(|d| d.casts && (d.centre - l.focus).length() < reach + d.radius) {
             let gpu = &self.models[&d.key];
             let (vb, ib, n) = (gpu.vb, gpu.ib, gpu.n);
             self.ctx.apply_bindings(&Bindings { vertex_buffers: vec![vb], index_buffer: ib, images: vec![] });
@@ -680,6 +1034,8 @@ impl Renderer {
     }
 
     fn draw_sky(&mut self, cam: &CamMats, sys: &StarSystem) {
+        let tw = tweaks();
+        let sky = &tw.look.sky;
         let sun = (-cam.eye).normalize_or_zero();
         // DECISION sky-dir-from-rotation [deliberate]: The sky's view direction per pixel comes from the camera rotation and lens scale, not from inverting the view-projection.
         //   why: with a 400 km far plane the inverse loses so much precision that the sky warped by up to ~17 px and wobbled as the camera turned.
@@ -690,9 +1046,9 @@ impl Renderer {
             sky_axis: v4(sys.sky.axis, sys.sky.seed),
             sun_dir: v4(sun, 0.0),
             sun_color: v4(sys.star.color, 1.0),
-            // DECISION point-stars [deliberate]: Background stars are drawn each frame as soft round points of a fixed angular size (one pixel on a 900-line screen), not baked into the sky texture.
+            // DECISION point-stars [deliberate]: Background stars are drawn each frame as soft round points of a fixed angular size (one pixel on a 900-line screen; tweak: look.sky.star_lines), not baked into the sky texture.
             //   why: they stay sharp at any resolution, and keep the same apparent size on high-DPI screens instead of shrinking to specks.
-            sky_params: [2.0 * (crate::ui::camera::fov_y() * 0.5).tan() / 900.0, 0.0, 0.0, 0.0],
+            sky_params: [2.0 * (crate::ui::camera::fov_y() * 0.5).tan() / sky.star_lines, sky.sun_disc, sky.sun_haze, 0.0],
         };
         let hi = self.sky_maps.as_ref().unwrap().hi.color;
         self.ctx.apply_pipeline(&self.sky);
@@ -706,15 +1062,17 @@ impl Renderer {
         let maps = self.sky_maps.as_ref().unwrap();
         let images = vec![self.albedo, self.surface, maps.hi.color, maps.mid.color, maps.lo.color, self.shadow_map.color];
         let (shadow_mat, texel_world, on) = light.map_or((Mat4::IDENTITY, 0.0, 0.0), |l| (l.view_proj, l.radius * 2.0 / SHADOW_SIZE as f32, 1.0));
+        let tw = tweaks();
+        let look = &tw.look;
         let base = MeshUniforms {
             view_proj: cam.view_proj,
             bones: [Mat4::IDENTITY; MAX_BONES],
             shadow_mat,
             light_pos: v4(sun, 1.0),
-            light_color: v4(sys.star.color * tweaks().look.sun, 1.0),
-            params: [self.atlas_px.0, self.atlas_px.1, 1.0, 2.0 * (crate::ui::camera::fov_y() * 0.5).tan() / target_h],
-            params2: [(w.time % 100_000.0) as f32, on, 1.0 / SHADOW_SIZE as f32, texel_world * 1.5],
-            params3: [tweaks().look.env_diffuse, tweaks().look.env_specular, 0.0, 0.0],
+            light_color: v4(sys.star.color * look.sun, 1.0),
+            params: [self.atlas_px.0, self.atlas_px.1, look.hull_light, 2.0 * (crate::ui::camera::fov_y() * 0.5).tan() / target_h],
+            params2: [(w.time % 100_000.0) as f32, on, 1.0 / SHADOW_SIZE as f32, texel_world * look.shadow.bias],
+            params3: [look.env_diffuse, look.env_specular, 0.0, 0.0],
         };
         self.ctx.apply_pipeline(&self.mesh);
         for d in draws {
@@ -727,16 +1085,17 @@ impl Renderer {
     }
 
     fn draw_bloom(&mut self) {
+        let tw = tweaks();
         let f = self.frame.as_ref().unwrap();
         let levels: Vec<(RenderPass, TextureId, [f32; 2])> = f.bloom.iter().map(|t| (t.pass, t.color, t.texel())).collect();
         let (scene, scene_texel) = (f.scene.color, f.scene.texel());
         // Down the chain, thresholding on the first step.
         for i in 0..levels.len() {
-            let (src, texel, thr) = if i == 0 { (scene, scene_texel, tweaks().look.bloom_threshold) } else { (levels[i - 1].1, levels[i - 1].2, 0.0) };
+            let (src, texel, thr) = if i == 0 { (scene, scene_texel, tw.look.bloom_threshold) } else { (levels[i - 1].1, levels[i - 1].2, 0.0) };
             self.ctx.begin_pass(Some(levels[i].0), PassAction::Nothing);
             self.ctx.apply_pipeline(&self.bloom_down);
             self.quad_draw(vec![src]);
-            self.ctx.apply_uniforms(UniformsSource::table(&[thr, 0.0, texel[0], texel[1]]));
+            self.ctx.apply_uniforms(UniformsSource::table(&[thr, tw.look.bloom_knee, texel[0], texel[1]]));
             self.ctx.draw(0, 6, 1);
             self.ctx.end_render_pass();
         }
@@ -746,7 +1105,7 @@ impl Renderer {
             self.ctx.begin_pass(Some(levels[i].0), PassAction::Nothing);
             self.ctx.apply_pipeline(&self.bloom_up);
             self.quad_draw(vec![src]);
-            self.ctx.apply_uniforms(UniformsSource::table(&[1.0f32, 0.0, texel[0], texel[1]]));
+            self.ctx.apply_uniforms(UniformsSource::table(&[tw.look.bloom_spread, 0.0, texel[0], texel[1]]));
             self.ctx.draw(0, 6, 1);
             self.ctx.end_render_pass();
         }
@@ -755,10 +1114,9 @@ impl Renderer {
     fn draw_composite(&mut self, warp: f32) {
         let f = self.frame.as_ref().unwrap();
         let (scene, bloom, size) = (f.scene.color, f.bloom[0].color, f.scene.size);
-        let u = CompositeUniforms {
-            params: [size.0 as f32, size.1 as f32, 0.0, tweaks().look.exposure],
-            grade: [tweaks().look.bloom, tweaks().look.saturation, tweaks().look.vignette, warp],
-        };
+        let tw = tweaks();
+        let look = &tw.look;
+        let u = CompositeUniforms { params: [size.0 as f32, size.1 as f32, look.warp.split, look.exposure], grade: [look.bloom, look.saturation, look.vignette, warp] };
         self.ctx.apply_pipeline(&self.composite);
         self.quad_draw(vec![scene, bloom]);
         self.ctx.apply_uniforms(UniformsSource::table(&u));
@@ -768,6 +1126,9 @@ impl Renderer {
     fn draw_glows(&mut self, cam: &CamMats, sprites: Vec<Sprite>) {
         let (cones, sprites): (Vec<Sprite>, Vec<Sprite>) = sprites.into_iter().partition(|s| matches!(s, Sprite::Cone { .. } | Sprite::Tube { .. }));
         self.draw_plumes(cam, &cones);
+        let tw = tweaks();
+        let lights = &tw.look.lights;
+        let near = |pos: Vec3, size: f32| ((pos.length() - size * lights.near_fade_start) / (size * lights.near_fade_len)).clamp(0.0, 1.0);
         let inv = cam.view.inverse();
         let right = inv.transform_vector3(Vec3::X);
         let up = inv.transform_vector3(Vec3::Y);
@@ -780,8 +1141,7 @@ impl Renderer {
                     // A point light right in front of the lens would flood the
                     // frame; fade lights out as the camera reaches them.
                     let ring = matches!(s, Sprite::Ring { .. });
-                    let fade = if ring { 1.0 } else { (pos.length() - size * 2.0) / (size * 10.0) };
-                    let color = color * fade.clamp(0.0, 1.0);
+                    let color = color * if ring { 1.0 } else { near(pos, size) };
                     // Alpha 3 tells the shader to draw a ring.
                     let c = [color.x, color.y, color.z, if ring { 3.0 } else { 1.0 }];
                     [(pos - r - u, [-1.0, -1.0]), (pos + r - u, [1.0, -1.0]), (pos + r + u, [1.0, 1.0]), (pos - r + u, [-1.0, 1.0])].map(|(p, uv)| GlowVertex { pos: p.to_array(), uv, color: c })
@@ -789,7 +1149,7 @@ impl Renderer {
                 Sprite::Disc { pos, axis, size, color } => {
                     let u = axis.any_orthonormal_vector() * size;
                     let v = axis.cross(u.normalize_or_zero()) * size;
-                    let fade = ((pos.length() - size * 2.0) / (size * 10.0)).clamp(0.0, 1.0);
+                    let fade = near(pos, size);
                     let c = [color.x * fade, color.y * fade, color.z * fade, 1.0];
                     [(pos - u - v, [-1.0, -1.0]), (pos + u - v, [1.0, -1.0]), (pos + u + v, [1.0, 1.0]), (pos - u + v, [-1.0, 1.0])].map(|(p, uv)| GlowVertex { pos: p.to_array(), uv, color: c })
                 }
@@ -821,13 +1181,14 @@ impl Renderer {
 
     fn draw_plumes(&mut self, cam: &CamMats, cones: &[Sprite]) {
         // Beams first: if anything is cut for room, let it be exhaust.
+        let spacing = tweaks().look.beam.pulse_spacing;
         let verts: Vec<GlowVertex> = cones
             .iter()
             .filter(|s| matches!(s, Sprite::Tube { .. }))
             .chain(cones.iter().filter(|s| matches!(s, Sprite::Cone { .. })))
             .flat_map(|s| match *s {
                 Sprite::Cone { pos, axis, len, radius, color } => cone_quads(pos, axis, len, radius, color),
-                Sprite::Tube { a, b, radius, color, phase } => tube_quads(a, b, radius, color, phase),
+                Sprite::Tube { a, b, radius, color, phase } => tube_quads(a, b, radius, color, phase, spacing),
                 _ => vec![],
             })
             .take(self.plume_stream.cap * 4)
@@ -963,11 +1324,10 @@ enum Sprite {
 
 /// A beam's tube as quads, for the plume shader in its tube mode (colour
 /// alpha 2 + phase): `uv.x` counts pulse spacings from `a`, `uv.y` how
-/// squarely the surface faces the eye. Each end fades in over a couple of
-/// radii.
-fn tube_quads(a: Vec3, b: Vec3, radius: f32, color: Vec3, phase: f32) -> Vec<GlowVertex> {
+/// squarely the surface faces the eye, pulses `spacing` apart. Each end
+/// fades in over a couple of radii.
+fn tube_quads(a: Vec3, b: Vec3, radius: f32, color: Vec3, phase: f32, spacing: f32) -> Vec<GlowVertex> {
     const AROUND: usize = 10;
-    const SPACING: f32 = 9.0;
     let axis = (b - a).normalize_or(Vec3::Z);
     let len = a.distance(b);
     let along = ((len / 8.0) as usize).clamp(3, 32);
@@ -982,7 +1342,7 @@ fn tube_quads(a: Vec3, b: Vec3, radius: f32, color: Vec3, phase: f32) -> Vec<Glo
         let p = a + axis * d + radial * radius;
         let facing = radial.dot(-p.normalize_or_zero()).abs();
         let c = color * (0.35 + 0.65 * ends);
-        GlowVertex { pos: p.to_array(), uv: [d / SPACING, facing], color: [c.x, c.y, c.z, 2.0 + phase.fract()] }
+        GlowVertex { pos: p.to_array(), uv: [d / spacing, facing], color: [c.x, c.y, c.z, 2.0 + phase.fract()] }
     };
     let mut out = Vec::with_capacity(along * AROUND * 4);
     for j in 0..along {
@@ -1026,12 +1386,9 @@ fn cone_quads(pos: Vec3, axis: Vec3, len: f32, radius: f32, color: Vec3) -> Vec<
     out
 }
 
-// DECISION engine-trails [deliberate]: Moving ships leave glowing trails from each engine: soft ribbons about as wide as the nozzle, spreading to three times that and fading over 1.8 s. Each point of a trail is a puff of exhaust, remembered from when it left the nozzle: it took the ship's velocity at that moment plus 60 m/s out of the back of the engine, and has coasted on that since, slowing in the same space friction as ships but much faster (light gas: time constant 0.5 s). So a turning ship leaves a curved wake that stays where it was laid, and the wake never catches up with the ship.
+// DECISION engine-trails [deliberate]: Moving ships leave glowing trails from each engine: soft ribbons about as wide as the nozzle, spreading to three times that and fading over 1.8 s (tweak: look.trail.span). Each point of a trail is a puff of exhaust, remembered from when it left the nozzle: it took the ship's velocity at that moment plus 60 m/s out of the back of the engine (tweak: look.trail.kick), and has coasted on that since, slowing in the same space friction as ships but much faster (light gas: time constant 0.5 s; tweak: look.trail.tau). So a turning ship leaves a curved wake that stays where it was laid, and the wake never catches up with the ship.
 //   why: the player asked for trails thrown backwards with each point carrying its own starting velocity. Working the past out from the ship's present turn rate (the first version) made the whole wake swing the instant A or D was pressed, and without drag the exhaust kept the ship's speed and drifted ahead of it over the hull.
 //   alt: trails fixed in space along the path the engine took (EVE-style).
-const TRAIL_SPAN: f32 = 1.8;
-const TRAIL_KICK: f32 = 60.0;
-const TRAIL_TAU: f32 = 0.5;
 /// How often an engine throws a puff, seconds of game time.
 const TRAIL_EVERY: f64 = 1.0 / 30.0;
 
@@ -1053,15 +1410,16 @@ struct Puff {
 }
 
 impl Puff {
-    fn pos(&self, now: f64) -> Vec3 {
+    /// Where it has coasted to by `now`, slowing with time constant `tau`.
+    fn pos(&self, now: f64, tau: f32) -> Vec3 {
         let age = (now - self.t).max(0.0) as f32;
-        self.at + self.vel * (TRAIL_TAU * (1.0 - (-age / TRAIL_TAU).exp()))
+        self.at + self.vel * (tau * (1.0 - (-age / tau).exp()))
     }
 }
 
 impl Trail {
     /// Throw a puff from the nozzle at `at` (world space) if one is due.
-    fn emit(&mut self, now: f64, at: Vec3, vel: Vec3, aft: Vec3, throttle: f32) {
+    fn emit(&mut self, k: &TrailTweaks, now: f64, at: Vec3, vel: Vec3, aft: Vec3, throttle: f32) {
         self.seen = now;
         let speed = vel.length();
         let last = self.puffs.front().copied();
@@ -1070,7 +1428,7 @@ impl Trail {
         if last.is_some_and(|l| now < l.t || l.at.distance(at) > speed * (now - l.t) as f32 * 2.0 + 60.0) {
             self.puffs.clear();
         }
-        while self.puffs.back().is_some_and(|p| now - p.t > TRAIL_SPAN as f64) {
+        while self.puffs.back().is_some_and(|p| now - p.t > k.span as f64) {
             self.puffs.pop_back();
         }
         if self.puffs.front().is_none_or(|l| now - l.t >= TRAIL_EVERY) {
@@ -1079,26 +1437,26 @@ impl Trail {
             // space and never overtakes or drifts forward through the hull.
             let fwd = -aft;
             let lateral = vel - fwd * vel.dot(fwd);
-            self.puffs.push_front(Puff { at, vel: lateral * 0.25 + aft * TRAIL_KICK, t: now, heat });
+            self.puffs.push_front(Puff { at, vel: lateral * k.drift + aft * k.kick, t: now, heat });
         }
     }
 
     /// The wake as ribbons from just aft of the nozzle back through every
     /// puff still alight, skipping any segment that would cut through the hull.
     #[allow(clippy::too_many_arguments)]
-    fn draw(&self, now: f64, p: Vec3, axis: Vec3, eye: Vec3, ship_centre: Vec3, ship_radius: f32, width: f32, color: Vec3) -> Vec<Sprite> {
+    fn draw(&self, k: &TrailTweaks, now: f64, p: Vec3, axis: Vec3, eye: Vec3, ship_centre: Vec3, ship_radius: f32, width: f32, color: Vec3) -> Vec<Sprite> {
         let start = p + axis * (width * 0.55);
         let mut prev = start;
         let mut out = Vec::with_capacity(self.puffs.len());
         let hull_r2 = (ship_radius * 0.92).powi(2);
         for (i, puff) in self.puffs.iter().enumerate() {
-            let at = puff.pos(now) - eye;
-            let f = 1.0 - ((now - puff.t) as f32 / TRAIL_SPAN).clamp(0.0, 1.0);
+            let at = puff.pos(now, k.tau) - eye;
+            let f = 1.0 - ((now - puff.t) as f32 / k.span).clamp(0.0, 1.0);
             let clear = (at - start).dot(axis) > 0.0 && (at - ship_centre).length_squared() > hull_r2;
             // Bright and tight at the nozzle, spreading and dimming behind.
             if puff.heat > 0.0 && clear {
                 let entry = if i == 0 { 0.65 } else { 1.0 };
-                out.push(Sprite::Ribbon { a: prev, b: at, width: width * (0.55 + 1.65 * (1.0 - f)), color: color * (f.powf(1.5) * 0.38 * puff.heat * entry) });
+                out.push(Sprite::Ribbon { a: prev, b: at, width: width * (k.width_start + k.spread * (1.0 - f)), color: color * (f.powf(k.fade_power) * k.brightness * puff.heat * entry) });
             }
             if clear {
                 prev = at;
@@ -1108,21 +1466,21 @@ impl Trail {
     }
 }
 
-// DECISION exhaust-plumes [deliberate]: Every engine shows a flickering exhaust plume pointing aft, a soft jet, white-hot at the nozzle, that grows with the throttle (a stub at idle, about six nozzle widths at full burn, longer still with the afterburner or in warp), fading to the engine's colour at the tip.
+// DECISION exhaust-plumes [deliberate]: Every engine shows a flickering exhaust plume pointing aft, a soft jet, white-hot at the nozzle, that grows with the throttle (a stub at idle, about six nozzle widths at full burn, longer still with the afterburner or in warp), fading to the engine's colour at the tip (tweaks: look.engine.plume_*).
 //   why: the player saw no exhaust from the thrusters.
 /// An engine's jet: stacked beams along `axis` from the nozzle at `p`.
-fn plume(p: Vec3, axis: Vec3, size: f32, throttle: f32, phase: f32, color: Vec3) -> Vec<Sprite> {
+fn plume(k: &EngineTweaks, p: Vec3, axis: Vec3, size: f32, throttle: f32, phase: f32, color: Vec3) -> Vec<Sprite> {
     let th = throttle.clamp(0.0, 3.0);
     if th <= 0.02 {
         return vec![];
     }
-    let flicker = 1.0 + 0.06 * (phase.sin() + 0.55 * (phase * 2.7).sin());
-    let len = size * (0.25 + 4.8 * th.min(1.0) + 2.4 * (th - 1.0).max(0.0)) * flicker;
+    let flicker = 1.0 + k.flicker * (phase.sin() + 0.55 * (phase * 2.7).sin());
+    let len = size * (k.plume_idle + k.plume_full * th.min(1.0) + k.plume_boost * (th - 1.0).max(0.0)) * flicker;
     let heat = (0.08 + 0.92 * th.min(1.0)) * (1.0 + 0.3 * (th - 1.0).max(0.0));
     // A sleek coloured outer jet round a crisp white-hot inner core.
     vec![
-        Sprite::Cone { pos: p, axis, len, radius: size * 0.34, color: color.lerp(Vec3::ONE, 0.16) * (0.48 * heat) },
-        Sprite::Cone { pos: p, axis, len: len * 0.42, radius: size * 0.16, color: Vec3::ONE * (0.72 * heat) },
+        Sprite::Cone { pos: p, axis, len, radius: size * k.plume_radius, color: color.lerp(Vec3::ONE, 0.16) * (k.plume * heat) },
+        Sprite::Cone { pos: p, axis, len: len * k.plume_core_len, radius: size * k.plume_core_radius, color: Vec3::ONE * (k.plume_core * heat) },
     ]
 }
 
@@ -1170,9 +1528,11 @@ fn sun_position(w: &World, cam: &CamMats, focus: Option<Vec3>) -> Vec3 {
 }
 
 fn shadow_frame(w: &World, cam: &CamMats, draws: &[Draw], sun: Vec3) -> Option<LightFrame> {
+    let tw = tweaks();
+    let k = &tw.look.shadow;
     let (focus, radius) = match w.view.showroom {
-        Some(_) => draws.first().map(|d| (d.centre, d.radius * 1.15))?,
-        None => (w.player_ship().map_or(cam.view.inverse().transform_vector3(Vec3::NEG_Z) * 200.0, |s| s.body.pos - cam.eye), 420.0),
+        Some(_) => draws.first().map(|d| (d.centre, d.radius * k.showroom_pad))?,
+        None => (w.player_ship().map_or(cam.view.inverse().transform_vector3(Vec3::NEG_Z) * k.ahead, |s| s.body.pos - cam.eye), k.reach),
     };
     if radius <= 0.0 {
         return None;
@@ -1188,7 +1548,7 @@ fn shadow_frame(w: &World, cam: &CamMats, draws: &[Draw], sun: Vec3) -> Option<L
     let world = rot.transform_point3(focus + cam.eye);
     let snapped = Vec3::new((world.x / texel).round() * texel, (world.y / texel).round() * texel, world.z);
     let centre = rot.inverse().transform_point3(snapped) - cam.eye;
-    let depth = radius * 6.0;
+    let depth = radius * k.depth;
     let view = look_to(centre + to_sun * depth * 0.5, -to_sun, up);
     let proj = ortho(-radius, radius, -radius, radius, 0.0, depth);
     Some(LightFrame { view_proj: proj * view, focus: centre, radius })
@@ -1210,36 +1570,39 @@ fn scene(w: &World, cam: &CamMats, sys: &StarSystem) -> Vec<Item> {
     if let Some(i) = w.view.showroom {
         return showcase(w, cam, here, i).into_iter().collect();
     }
-    let mut v = vec![item(ModelKey::Star(here.0), cam, Vec3::ZERO, Quat::from_rotation_y(t * 0.01), sys.star.radius)];
+    let tw = tweaks();
+    let (range, spin) = (&tw.look.range, &tw.look.spin);
+    let mut v = vec![item(ModelKey::Star(here.0), cam, Vec3::ZERO, Quat::from_rotation_y(t * spin.star), sys.star.radius)];
     v.extend(sys.planets.iter().enumerate().map(|(i, p)| Item { aux_rot: planets::tilt(p), ..item(ModelKey::Planet(here.0, i as u8), cam, p.pos(w.time), planets::spin(p, t, i), p.radius) }));
-    v.extend(w.stations.values().filter(|s| s.system == here && visible(cam, s.pos, 200.0, 60_000.0)).map(|s| Item { phase: s.id as f32, ..item(ModelKey::Station(s.kind, s.faction), cam, s.pos, s.rot, 1.0) }));
-    v.extend(w.gates.values().filter(|g| g.system == here && visible(cam, g.pos, 120.0, 60_000.0)).map(|g| item(ModelKey::Gate, cam, g.pos, g.rot, 1.0)));
-    v.extend(w.facilities.values().filter(|f| f.system == here && visible(cam, f.pos, 40.0, 20_000.0)).map(|f| item(ModelKey::Facility(f.kind), cam, f.pos, Quat::from_rotation_y(t * 0.05 + f.id as f32), 1.0)));
+    v.extend(w.stations.values().filter(|s| s.system == here && visible(cam, s.pos, 200.0, range.station)).map(|s| Item { phase: s.id as f32, ..item(ModelKey::Station(s.kind, s.faction), cam, s.pos, s.rot, 1.0) }));
+    v.extend(w.gates.values().filter(|g| g.system == here && visible(cam, g.pos, 120.0, range.gate)).map(|g| item(ModelKey::Gate, cam, g.pos, g.rot, 1.0)));
+    v.extend(w.facilities.values().filter(|f| f.system == here && visible(cam, f.pos, 40.0, range.facility)).map(|f| item(ModelKey::Facility(f.kind), cam, f.pos, Quat::from_rotation_y(t * spin.facility + f.id as f32), 1.0)));
     v.extend(
         w.asteroids
             .values()
-            .filter(|a| a.system == here && visible(cam, a.pos, a.radius * 1.4, 14_000.0))
+            .filter(|a| a.system == here && visible(cam, a.pos, a.radius * 1.4, range.asteroid))
             .map(|a| item(ModelKey::Asteroid(a.variant, a.ore), cam, a.pos, a.rot(w.time), a.radius)),
     );
     // Scenery rubble filling each asteroid field.
+    let rubble = range.rubble;
     v.extend(sys.fields.iter().flat_map(|&fi| {
         let f = &w.galaxy.fields[fi];
         (0..crate::sim::world::RUBBLE_PER_FIELD).filter_map(move |k| {
             let (pos, spin) = crate::sim::world::rubble(f, fi, k, w.time);
-            visible(cam, pos, 200.0, 16_000.0).then(|| item(ModelKey::Debris((k % 4) as u8), cam, pos, spin, 1.0))
+            visible(cam, pos, 200.0, rubble).then(|| item(ModelKey::Debris((k % 4) as u8), cam, pos, spin, 1.0))
         })
     }));
     // Exploration: acceleration gates of found sites, and caches.
-    v.extend(w.sites.values().filter(|s| s.system == here && s.found() && s.kind.rooms() > 0).flat_map(|s| std::iter::once(s.pos).chain((0..s.spawned).map(|k| s.exit_gate(k))).collect::<Vec<_>>()).filter(|&p| visible(cam, p, 60.0, 30_000.0)).map(|p| item(ModelKey::AccelGate, cam, p, Quat::IDENTITY, 1.0)));
-    v.extend(w.caches.values().filter(|c| c.system == here && visible(cam, c.pos, 40.0, 10_000.0)).map(|c| item(ModelKey::Cache(c.kind), cam, c.pos, Quat::from_rotation_y(t * 0.1 + c.id as f32), 1.0)));
-    v.extend(w.pods.values().filter(|p| p.system == here && visible(cam, p.pos, 5.0, 6_000.0)).map(|p| Item { phase: p.id as f32, ..item(ModelKey::Pod, cam, p.pos, Quat::from_rotation_z(t * 0.5 + p.id as f32) * Quat::from_rotation_x(t * 0.3), 1.0) }));
-    v.extend(w.projectiles.iter().filter(|p| p.system == here && p.kind == ProjectileKind::BoardingPod && visible(cam, p.pos, 8.0, 10_000.0)).map(|p| {
+    v.extend(w.sites.values().filter(|s| s.system == here && s.found() && s.kind.rooms() > 0).flat_map(|s| std::iter::once(s.pos).chain((0..s.spawned).map(|k| s.exit_gate(k))).collect::<Vec<_>>()).filter(|&p| visible(cam, p, 60.0, range.accel_gate)).map(|p| item(ModelKey::AccelGate, cam, p, Quat::IDENTITY, 1.0)));
+    v.extend(w.caches.values().filter(|c| c.system == here && visible(cam, c.pos, 40.0, range.cache)).map(|c| item(ModelKey::Cache(c.kind), cam, c.pos, Quat::from_rotation_y(t * spin.cache + c.id as f32), 1.0)));
+    v.extend(w.pods.values().filter(|p| p.system == here && visible(cam, p.pos, 5.0, range.pod)).map(|p| Item { phase: p.id as f32, ..item(ModelKey::Pod, cam, p.pos, Quat::from_rotation_z(t * spin.pod_roll + p.id as f32) * Quat::from_rotation_x(t * spin.pod_tumble), 1.0) }));
+    v.extend(w.projectiles.iter().filter(|p| p.system == here && p.kind == ProjectileKind::BoardingPod && visible(cam, p.pos, 8.0, range.boarding_pod)).map(|p| {
         let dir = p.vel.normalize_or(Vec3::NEG_Z);
         let rot = Quat::from_rotation_arc(Vec3::NEG_Z, dir);
         Item { throttle: 1.0, ..item(ModelKey::BoardingPod, cam, p.pos, rot, 1.0) }
     }));
-    v.extend(w.creatures.values().filter(|c| c.system == here && visible(cam, c.body.pos, 40.0, 12_000.0)).map(|c| Item { phase: c.phase, ..item(ModelKey::Creature(c.kind), cam, c.body.pos, c.body.rot, 1.0) }));
-    v.extend(w.ships.values().filter(|s| s.system == here && visible(cam, s.body.pos, s.stats().radius * 2.0, 12_000.0)).map(|s| Item {
+    v.extend(w.creatures.values().filter(|c| c.system == here && visible(cam, c.body.pos, 40.0, range.creature)).map(|c| Item { phase: c.phase, ..item(ModelKey::Creature(c.kind), cam, c.body.pos, c.body.rot, 1.0) }));
+    v.extend(w.ships.values().filter(|s| s.system == here && visible(cam, s.body.pos, s.stats().radius * 2.0, range.ship)).map(|s| Item {
         throttle: s.throttle,
         trail: (!in_warp(s)).then_some((s.id, s.body.vel)),
         charge: crate::sim::flight::warp_charge(s),
@@ -1247,10 +1610,10 @@ fn scene(w: &World, cam: &CamMats, sys: &StarSystem) -> Vec<Item> {
         fit: Fit::ship(s),
         ..item(ModelKey::Ship(s.design), cam, s.body.pos, s.body.rot, 1.0)
     }));
-    v.extend(w.husks.iter().filter(|h| h.system == here && visible(cam, h.pos, h.radius * 2.0, 12_000.0)).map(|h| item(ModelKey::Ship(h.design), cam, h.pos, h.rot, 1.0)));
-    v.extend(w.fx.iter().filter(|f| f.system == here && visible(cam, f.pos, f.size * 2.0, 8_000.0)).filter_map(|f| match f.kind {
+    v.extend(w.husks.iter().filter(|h| h.system == here && visible(cam, h.pos, h.radius * 2.0, range.husk)).map(|h| item(ModelKey::Ship(h.design), cam, h.pos, h.rot, 1.0)));
+    v.extend(w.fx.iter().filter(|f| f.system == here && visible(cam, f.pos, f.size * 2.0, range.debris)).filter_map(|f| match f.kind {
         // Pieces shrink away over their last moments.
-        FxKind::Chunk(k) => Some(item(ModelKey::Scrap(k), cam, f.pos, Quat::from_scaled_axis(f.spin * f.age), f.size * ((f.ttl - f.age) / (f.ttl * 0.15)).min(1.0))),
+        FxKind::Chunk(k) => Some(item(ModelKey::Scrap(k), cam, f.pos, Quat::from_scaled_axis(f.spin * f.age), f.size * ((f.ttl - f.age) / (f.ttl * tw.look.blast.chunk_shrink)).min(1.0))),
         _ => None,
     }));
     v
@@ -1264,10 +1627,12 @@ fn in_warp(s: &Ship) -> bool {
 fn warp_intensity(s: &Ship) -> (f32, f32) {
     match s.warp {
         Some(Warp { stage: WarpStage::Warp { t, dur, .. }, .. }) => {
+            let tw = tweaks();
+            let k = &tw.look.warp;
             let u = (t / dur.max(0.01)).clamp(0.0, 1.0);
-            let transit = (u / 0.14).min((1.0 - u) / 0.16).clamp(0.0, 1.0);
-            let entry = (1.0 - t / 0.45).max(0.0).powi(2);
-            let exit = (1.0 - (dur - t) / 0.45).max(0.0).powi(2);
+            let transit = (u / k.ramp_in).min((1.0 - u) / k.ramp_out).clamp(0.0, 1.0);
+            let entry = (1.0 - t / k.shock_time).max(0.0).powi(2);
+            let exit = (1.0 - (dur - t) / k.shock_time).max(0.0).powi(2);
             (transit * transit * (3.0 - 2.0 * transit), entry.max(exit))
         }
         _ => (0.0, 0.0),
@@ -1277,30 +1642,32 @@ fn warp_intensity(s: &Ship) -> (f32, f32) {
 /// The system map's scene: everything at true size where the camera is
 /// close, and no smaller than a few pixels where it isn't.
 fn map_scene(w: &World, cam: &CamMats, sys: &StarSystem, sc: &Screen) -> Vec<Item> {
-    use crate::ui::map::{lod, LOD_GATE, LOD_PLANET, LOD_SHIP, LOD_STAR, LOD_STATION};
+    use crate::ui::map::lod;
     let sid = sys.id;
     let t = w.time as f32;
+    let tw = tweaks();
+    let m = &tw.map;
     let k = |p: Vec3| crate::ui::map::px_per_unit(cam, sc.h, p);
     // A model of bulk `r` at `p`, scaled up to at least `min` UI units.
     let up = |p: Vec3, r: f32, min: f32| lod(r, min, sc.s, k(p)) / r;
-    let mut v = vec![item(ModelKey::Star(sid.0), cam, Vec3::ZERO, Quat::from_rotation_y(t * 0.01), lod(sys.star.radius, LOD_STAR, sc.s, k(Vec3::ZERO)))];
+    let mut v = vec![item(ModelKey::Star(sid.0), cam, Vec3::ZERO, Quat::from_rotation_y(t * tw.look.spin.star), lod(sys.star.radius, m.lod_star, sc.s, k(Vec3::ZERO)))];
     v.extend(sys.planets.iter().enumerate().map(|(i, p)| {
         let pos = p.pos(w.time);
-        Item { aux_rot: planets::tilt(p), ..item(ModelKey::Planet(sid.0, i as u8), cam, pos, planets::spin(p, t, i), lod(p.radius, LOD_PLANET, sc.s, k(pos))) }
+        Item { aux_rot: planets::tilt(p), ..item(ModelKey::Planet(sid.0, i as u8), cam, pos, planets::spin(p, t, i), lod(p.radius, m.lod_planet, sc.s, k(pos))) }
     }));
-    v.extend(w.stations.values().filter(|s| s.system == sid).map(|s| Item { phase: s.id as f32, ..item(ModelKey::Station(s.kind, s.faction), cam, s.pos, s.rot, up(s.pos, 150.0, LOD_STATION)) }));
-    v.extend(w.gates.values().filter(|g| g.system == sid).map(|g| item(ModelKey::Gate, cam, g.pos, g.rot, up(g.pos, 100.0, LOD_GATE))));
+    v.extend(w.stations.values().filter(|s| s.system == sid).map(|s| Item { phase: s.id as f32, ..item(ModelKey::Station(s.kind, s.faction), cam, s.pos, s.rot, up(s.pos, 150.0, m.lod_station)) }));
+    v.extend(w.gates.values().filter(|g| g.system == sid).map(|g| item(ModelKey::Gate, cam, g.pos, g.rot, up(g.pos, 100.0, m.lod_gate))));
     if sid == w.here() {
         v.extend(w.ships.values().filter(|s| s.system == sid).map(|s| {
             let r = s.stats().radius * 1.6;
             Item {
                 throttle: s.throttle,
                 // A ship drawn larger than life on the map leaves no wake.
-                trail: (!in_warp(s) && up(s.body.pos, r, LOD_SHIP) <= 1.0).then_some((s.id, s.body.vel)),
+                trail: (!in_warp(s) && up(s.body.pos, r, m.lod_ship) <= 1.0).then_some((s.id, s.body.vel)),
                 charge: crate::sim::flight::warp_charge(s),
                 phase: s.id as f32 * 0.37,
                 fit: Fit::ship(s),
-                ..item(ModelKey::Ship(s.design), cam, s.body.pos, s.body.rot, up(s.body.pos, r, LOD_SHIP))
+                ..item(ModelKey::Ship(s.design), cam, s.body.pos, s.body.rot, up(s.body.pos, r, m.lod_ship))
             }
         }));
     }
@@ -1311,7 +1678,9 @@ fn map_scene(w: &World, cam: &CamMats, sys: &StarSystem, sc: &Screen) -> Vec<Ite
 fn map_effects(cam: &CamMats, sys: &StarSystem, worlds: &[planets::WorldDraw]) -> Vec<Sprite> {
     let r = worlds.iter().find(|d| d.star.is_some()).map_or(sys.star.radius, |d| d.radius);
     let at = -cam.eye;
-    vec![Sprite::Point { pos: at, size: r * 1.6, color: sys.star.color * 0.3 }, Sprite::Point { pos: at, size: r * 2.6, color: sys.star.color * 0.05 }]
+    let tw = tweaks();
+    let k = &tw.look.sky;
+    vec![Sprite::Point { pos: at, size: r * k.map_corona_size, color: sys.star.color * k.map_corona }, Sprite::Point { pos: at, size: r * k.map_halo_size, color: sys.star.color * k.map_halo }]
 }
 
 /// The showroom: one model, slowly turning, in front of the camera.
@@ -1325,12 +1694,14 @@ fn showcase(w: &World, cam: &CamMats, here: SysId, i: usize) -> Option<Item> {
     let fwd = w.view.cam.rot * Vec3::NEG_Z;
     let pos = cam.eye + fwd * r * dist * w.view.zoom;
     let t = w.time as f32;
-    let base = w.view.cam.rot * Quat::from_rotation_x(0.35);
+    let tw = tweaks();
+    let spin = &tw.look.spin;
+    let base = w.view.cam.rot * Quat::from_rotation_x(spin.showroom_tilt);
     if let ModelKey::Planet(s, p) = key {
         let tilt = planets::tilt(&w.galaxy.systems[s as usize].planets[p as usize]);
-        return Some(Item { aux_rot: base * tilt, ..item(key, cam, pos, base * tilt * Quat::from_rotation_y(t * 0.05), scale) });
+        return Some(Item { aux_rot: base * tilt, ..item(key, cam, pos, base * tilt * Quat::from_rotation_y(t * spin.showroom_planet), scale) });
     }
-    let rot = base * Quat::from_rotation_y(t * 0.3);
+    let rot = base * Quat::from_rotation_y(t * spin.showroom);
     // Ships leave the showroom with their stock fit on.
     let fit = match key {
         ModelKey::Ship(k) => {
@@ -1349,9 +1720,12 @@ fn effects(w: &World, cam: &CamMats, here: SysId) -> Vec<Sprite> {
         return vec![];
     }
     let sys = w.sys(here);
+    let tw = tweaks();
+    let look = &tw.look;
+    let (sky, shots, beam, lights, wk, blast) = (&look.sky, &look.shots, &look.beam, &look.lights, &look.warp, &look.blast);
     let mut v = vec![
-        Sprite::Point { pos: rel(Vec3::ZERO), size: sys.star.radius * 1.9, color: sys.star.color * 0.5 },
-        Sprite::Point { pos: rel(Vec3::ZERO), size: sys.star.radius * 3.5, color: sys.star.color * 0.12 },
+        Sprite::Point { pos: rel(Vec3::ZERO), size: sys.star.radius * sky.corona_size, color: sys.star.color * sky.corona },
+        Sprite::Point { pos: rel(Vec3::ZERO), size: sys.star.radius * sky.halo_size, color: sys.star.color * sky.halo },
     ];
     // DECISION missile-look [deliberate]: Missiles are drawn as a small white-hot motor flare in a ball of orange exhaust with a short fading flame behind, trailing smoke, not as a bolt's long streak.
     //   why: the player should be able to tell a missile from a gun bolt at a glance.
@@ -1360,13 +1734,13 @@ fn effects(w: &World, cam: &CamMats, here: SysId) -> Vec<Sprite> {
         if p.seek.is_some() {
             let flick = 1.0 + 0.2 * (w.time as f32 * 41.0 + p.pos.x).sin();
             return vec![
-                Sprite::Point { pos: rel(p.pos), size: 1.6, color: Vec3::new(1.0, 0.95, 0.85) * 2.5 },
-                Sprite::Point { pos: rel(p.pos - back * 1.5), size: 5.0 * flick, color: p.color * 1.2 },
-                Sprite::Ribbon { a: rel(p.pos), b: rel(p.pos - back * 14.0), width: 1.6, color: p.color * 0.9 },
+                Sprite::Point { pos: rel(p.pos), size: shots.missile_flare, color: Vec3::new(1.0, 0.95, 0.85) * 2.5 },
+                Sprite::Point { pos: rel(p.pos - back * 1.5), size: shots.missile_exhaust * flick, color: p.color * 1.2 },
+                Sprite::Ribbon { a: rel(p.pos), b: rel(p.pos - back * shots.missile_flame), width: shots.missile_flame_width, color: p.color * 0.9 },
             ];
         }
-        let tail = p.pos - back * 26.0;
-        vec![Sprite::Beam { a: rel(p.pos), b: rel(tail), width: 1.8, color: p.color * 1.4 }, Sprite::Point { pos: rel(p.pos), size: 3.0, color: p.color }]
+        let tail = p.pos - back * shots.bolt_tail;
+        vec![Sprite::Beam { a: rel(p.pos), b: rel(tail), width: shots.bolt_width, color: p.color * shots.bolt }, Sprite::Point { pos: rel(p.pos), size: shots.bolt_head, color: p.color }]
     }));
     // DECISION beam-laser-look [deliberate]: A beam laser is a tube of golden light from its mount to whatever it touches: a wide soft sheath round a thin white-hot core, both shimmering, with pulses racing down it, a flare at the emitter and a bright, flickering burn where it cuts. It swings with the ship between ticks.
     //   why: the player asked for lasers like EVE's Amarr beams.
@@ -1378,15 +1752,15 @@ fn effects(w: &World, cam: &CamMats, here: SysId) -> Vec<Sprite> {
         let to = from + dir * l.len;
         let t = w.time as f32 + l.owner as f32 * 0.7 + l.mount as f32 * 1.3;
         let flick = 1.0 + 0.15 * (t * 53.0).sin() + 0.1 * (t * 31.0).sin();
-        let fade = (l.ttl / 0.06).min(1.0);
+        let fade = (l.ttl / beam.laser_fade).min(1.0);
         let c = l.color * fade;
         let mut v = vec![
-            Sprite::Tube { a: rel(from), b: rel(to), radius: 1.3 * flick, color: c * 1.0, phase: (t * 4.0).fract() },
-            Sprite::Tube { a: rel(from), b: rel(to), radius: 0.3, color: Vec3::new(1.0, 0.95, 0.8) * 2.2 * fade, phase: (t * 4.0).fract() },
-            Sprite::Point { pos: rel(from), size: 1.8 * flick, color: c * 1.4 },
+            Sprite::Tube { a: rel(from), b: rel(to), radius: beam.laser_radius * flick, color: c * 1.0, phase: (t * beam.laser_pulse_rate).fract() },
+            Sprite::Tube { a: rel(from), b: rel(to), radius: beam.laser_core_radius, color: Vec3::new(1.0, 0.95, 0.8) * beam.laser_core * fade, phase: (t * beam.laser_pulse_rate).fract() },
+            Sprite::Point { pos: rel(from), size: beam.laser_emitter * flick, color: c * 1.4 },
         ];
         if l.hit {
-            v.push(Sprite::Point { pos: rel(to - dir * 0.8), size: 9.0 * flick, color: c * 1.8 });
+            v.push(Sprite::Point { pos: rel(to - dir * 0.8), size: beam.laser_burn * flick, color: c * 1.8 });
             v.push(Sprite::Point { pos: rel(to - dir * 0.5), size: 3.0, color: Vec3::new(1.0, 0.95, 0.85) * 3.0 * flick * fade });
         }
         v
@@ -1399,13 +1773,13 @@ fn effects(w: &World, cam: &CamMats, here: SysId) -> Vec<Sprite> {
         let muzzle = s.body.pos + s.body.forward() * s.stats().radius;
         let flick = 1.0 + 0.12 * (t * 37.0).sin() + 0.08 * (t * 23.0).sin();
         let amber = Vec3::new(1.0, 0.55, 0.18);
-        let phase = (t * 2.6).fract();
+        let phase = (t * beam.mining_pulse_rate).fract();
         let back = (muzzle - hit).normalize_or_zero();
         vec![
-            Sprite::Tube { a: rel(muzzle), b: rel(hit), radius: 0.9 * flick, color: amber * 1.1, phase },
-            Sprite::Tube { a: rel(muzzle), b: rel(hit), radius: 0.22, color: Vec3::new(1.0, 0.92, 0.75) * 1.8, phase },
-            Sprite::Point { pos: rel(muzzle), size: 2.0 * flick, color: amber * 1.0 },
-            Sprite::Point { pos: rel(hit + back * 0.8), size: 7.0 * flick, color: amber * 1.5 },
+            Sprite::Tube { a: rel(muzzle), b: rel(hit), radius: beam.mining_radius * flick, color: amber * 1.1, phase },
+            Sprite::Tube { a: rel(muzzle), b: rel(hit), radius: beam.mining_core_radius, color: Vec3::new(1.0, 0.92, 0.75) * beam.mining_core, phase },
+            Sprite::Point { pos: rel(muzzle), size: beam.mining_emitter * flick, color: amber * 1.0 },
+            Sprite::Point { pos: rel(hit + back * 0.8), size: beam.mining_burn * flick, color: amber * 1.5 },
             Sprite::Point { pos: rel(hit + back * 0.5), size: 2.6, color: Vec3::new(1.0, 0.95, 0.8) * 2.5 * flick },
         ]
     }));
@@ -1413,8 +1787,8 @@ fn effects(w: &World, cam: &CamMats, here: SysId) -> Vec<Sprite> {
     //   why: you can spot one across a fight.
     // Legendaries burn with a golden halo.
     v.extend(w.ships.values().filter(|s| s.system == here && s.legend.is_some()).map(|s| {
-        let pulse = 0.7 + 0.3 * (w.time as f32 * 3.0 + s.id as f32).sin();
-        Sprite::Point { pos: rel(s.body.pos + s.body.up() * s.stats().radius * 1.2), size: s.stats().radius * 0.9, color: Vec3::new(1.0, 0.75, 0.25) * pulse }
+        let pulse = 0.7 + 0.3 * (w.time as f32 * lights.legend_pulse_rate + s.id as f32).sin();
+        Sprite::Point { pos: rel(s.body.pos + s.body.up() * s.stats().radius * lights.legend_height), size: s.stats().radius * lights.legend_size, color: Vec3::new(1.0, 0.75, 0.25) * pulse }
     }));
     // Warp visuals: bow shock, luminous slipstream sheath, entry/exit shock rings,
     // and (for the player ship) a 3D hyperspace starlight tunnel rushing past.
@@ -1431,21 +1805,21 @@ fn effects(w: &World, cam: &CamMats, here: SysId) -> Vec<Sprite> {
         if transit > 0.01 {
             let bow = p + fwd * (r * 1.45);
             let tail = p + aft * (r * (5.5 + 3.5 * transit));
-            v.push(Sprite::Tube { a: bow, b: tail, radius: r * 1.18, color: cyan * (0.34 * transit), phase: (wt * 6.5).fract() });
-            v.push(Sprite::Cone { pos: bow, axis: aft, len: r * 3.2, radius: r * 1.35, color: ice * (0.28 * transit) });
-            v.push(Sprite::Point { pos: bow, size: r * (0.95 + 0.3 * (wt * 29.0).sin()), color: ice * (0.65 * transit) });
+            v.push(Sprite::Tube { a: bow, b: tail, radius: r * 1.18, color: cyan * (wk.sheath * transit), phase: (wt * 6.5).fract() });
+            v.push(Sprite::Cone { pos: bow, axis: aft, len: r * 3.2, radius: r * 1.35, color: ice * (wk.bow_cone * transit) });
+            v.push(Sprite::Point { pos: bow, size: r * (0.95 + 0.3 * (wt * 29.0).sin()), color: ice * (wk.bow_glow * transit) });
         }
         // Entry / exit shock flash and expanding ring.
         if flash > 0.01 {
-            v.push(Sprite::Ring { pos: p, size: r * (1.2 + (1.0 - flash) * 5.5), color: ice * (1.8 * flash) });
-            v.push(Sprite::Point { pos: p, size: r * (2.6 * flash + 0.6), color: cyan * (1.5 * flash) });
+            v.push(Sprite::Ring { pos: p, size: r * (1.2 + (1.0 - flash) * 5.5), color: ice * (wk.shock_ring * flash) });
+            v.push(Sprite::Point { pos: p, size: r * (2.6 * flash + 0.6), color: cyan * (wk.shock_glow * flash) });
         }
         // Player hyperspace starlight streak tunnel & rushing warp rings.
         if s.is_player() && transit > 0.02 {
             let right = fwd.any_orthonormal_vector();
             let up = fwd.cross(right);
             let span = r * 52.0;
-            for i in 0..72u32 {
+            for i in 0..wk.streaks {
                 let h1 = crate::rng::hash01(0x57a2_9111, i as i64, 1, 0);
                 let h2 = crate::rng::hash01(0x57a2_9111, i as i64, 2, 0);
                 let h3 = crate::rng::hash01(0x57a2_9111, i as i64, 3, 0);
@@ -1459,13 +1833,13 @@ fn effects(w: &World, cam: &CamMats, here: SysId) -> Vec<Sprite> {
                 let b = a + aft * len;
                 let tint = cyan.lerp(Vec3::new(0.85, 0.95, 1.4), h2).lerp(Vec3::new(0.55, 0.45, 1.35), (1.0 - h1) * 0.25);
                 let edge = ((1.0 - (z0 / span - 0.4).abs() * 1.8).clamp(0.0, 1.0)) * transit;
-                v.push(Sprite::Beam { a, b, width: r * (0.055 + 0.07 * h2), color: tint * (0.55 * edge) });
+                v.push(Sprite::Beam { a, b, width: r * (0.055 + 0.07 * h2), color: tint * (wk.streak * edge) });
             }
-            for k in 0..4u32 {
+            for k in 0..wk.rings {
                 let ph = (wt * 2.4 + k as f32 * 0.25).fract();
                 let z = (0.45 - ph) * r * 28.0;
                 let fade = (ph * (1.0 - ph) * 4.0).clamp(0.0, 1.0) * transit;
-                v.push(Sprite::Ring { pos: p + fwd * z, size: r * (2.4 + ph * 2.8), color: cyan * (0.28 * fade) });
+                v.push(Sprite::Ring { pos: p + fwd * z, size: r * (2.4 + ph * 2.8), color: cyan * (wk.ring * fade) });
             }
         }
     }
@@ -1474,22 +1848,22 @@ fn effects(w: &World, cam: &CamMats, here: SysId) -> Vec<Sprite> {
     v.extend(w.fx.iter().filter(|f| f.system == here).flat_map(|f| {
         let k = f.age / f.ttl;
         let (size, color) = match f.kind {
-            FxKind::Flash => (f.size * (0.6 + k), f.color * (1.0 - k) * 2.0),
-            FxKind::Explosion => (f.size * (0.3 + k * 0.9), f.color * (1.0 - k).powi(2) * 1.6),
-            FxKind::Spark => (f.size * (1.0 - k), f.color * (1.0 - k) * 1.5),
-            FxKind::Smoke => (f.size * (0.5 + k), Vec3::splat(0.12) * (1.0 - k)),
+            FxKind::Flash => (f.size * (blast.flash_start + k), f.color * (1.0 - k) * blast.flash),
+            FxKind::Explosion => (f.size * (blast.explosion_start + k * blast.explosion_grow), f.color * (1.0 - k).powi(2) * blast.explosion),
+            FxKind::Spark => (f.size * (1.0 - k), f.color * (1.0 - k) * blast.spark),
+            FxKind::Smoke => (f.size * (blast.smoke_start + k), Vec3::splat(blast.smoke) * (1.0 - k)),
             // Fast out, then slowing, thinning as it goes.
-            FxKind::Shock => return vec![Sprite::Ring { pos: rel(f.pos), size: f.size * k.sqrt().max(0.02), color: f.color * (1.0 - k).powf(1.5) * 1.4 }],
+            FxKind::Shock => return vec![Sprite::Ring { pos: rel(f.pos), size: f.size * k.sqrt().max(0.02), color: f.color * (1.0 - k).powf(1.5) * blast.shock }],
             // White-hot, cooling through orange to a dull red, with a streak.
             FxKind::Ember => {
-                let hot = Vec3::new(1.0, 0.9, 0.65).lerp(Vec3::new(1.0, 0.3, 0.06), k.sqrt()) * (1.0 - k).powf(1.2) * 2.4;
+                let hot = Vec3::new(1.0, 0.9, 0.65).lerp(Vec3::new(1.0, 0.3, 0.06), k.sqrt()) * (1.0 - k).powf(1.2) * blast.ember;
                 return vec![
                     Sprite::Point { pos: rel(f.pos), size: f.size * (1.0 - 0.5 * k), color: hot },
-                    Sprite::Beam { a: rel(f.pos), b: rel(f.pos - f.vel * 0.08), width: f.size * 0.35, color: hot * 0.6 },
+                    Sprite::Beam { a: rel(f.pos), b: rel(f.pos - f.vel * blast.ember_streak), width: f.size * 0.35, color: hot * 0.6 },
                 ];
             }
             // Hull pieces glow at their torn edges for a moment.
-            FxKind::Chunk(_) => (f.size * 1.2, Vec3::new(1.0, 0.45, 0.12) * (1.0 - k * 4.0).max(0.0) * 0.9),
+            FxKind::Chunk(_) => (f.size * blast.chunk_glow_size, Vec3::new(1.0, 0.45, 0.12) * (1.0 - k * 4.0).max(0.0) * blast.chunk_glow),
         };
         vec![Sprite::Point { pos: rel(f.pos), size, color }]
     }));

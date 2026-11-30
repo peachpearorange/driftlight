@@ -125,7 +125,7 @@ impl App {
         }
         let sc = self.screen();
         let cam = camera(w, sc.w / sc.h);
-        Some((Subject::Space(cam.ray(p, sc.size())), radial::HOLD * 2.0))
+        Some((Subject::Space(cam.ray(p, sc.size())), driftlight::tweak::tweaks().radial.hold as f64 * 2.0))
     }
 }
 
@@ -319,7 +319,7 @@ impl EventHandler for App {
                             // the menu ended up (it's kept clear of the edges).
                             let still = self.press.is_some_and(|(_, moved)| moved <= DRAG_PX);
                             let centre = still || radial::hit(&w2, &sc, &r, p) == radial::Hit::Centre;
-                            let double = centre && self.last_tap.is_some_and(|(s, t)| s == r.subject && now - t < radial::DOUBLE);
+                            let double = centre && self.last_tap.is_some_and(|(s, t)| s == r.subject && now - t < driftlight::tweak::tweaks().radial.double as f64);
                             self.last_tap = if centre && !double { Some((r.subject, now)) } else { None };
                             if centre {
                                 std::iter::once(Msg::RadialClose).chain(radial::click(r.subject, double)).collect()

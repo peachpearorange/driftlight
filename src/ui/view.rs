@@ -13,7 +13,46 @@ use crate::sim::{crew, fleets, missions, shipyard, sites, tacs, workshop};
 use glam::{Vec2, Vec4};
 
 crate::tweaks! {
-    pub struct Tweaks {}
+    pub struct Tweaks {
+        /// How far ahead the path squares reach, seconds of flight.
+        path_secs: f32 = 1.5,
+        /// One path square every this many seconds of flight.
+        path_every: f32 = 0.2,
+        /// Path square half-size, in ship radii.
+        path_size: f32 = 0.18,
+        /// No path squares below this speed, m/s.
+        path_min_speed: f32 = 2.0,
+        /// Opacity of the nearest path square.
+        path_alpha: f32 = 0.75,
+        /// Most contacts bracketed at once.
+        contacts: usize = 60,
+        /// Single asteroids are bracketed within this range, m.
+        rock_range: f32 = 2_500.0,
+        /// Asteroids are listed and clickable within this range, m.
+        rock_list_range: f32 = 15_000.0,
+        /// Ships and other small contacts are bracketed within this range, m.
+        contact_range: f32 = 6_000.0,
+        /// Contacts (but rocks) are labelled within this range, m.
+        label_range: f32 = 1_500.0,
+        /// Contact bracket half-size, UI units.
+        marker: f32 = 5.0,
+        /// Selected target's bracket half-size, UI units.
+        marker_selected: f32 = 9.0,
+        /// An off-screen target's arrow sits this far from the centre, in screen heights.
+        arrow_radius: f32 = 0.42,
+        /// Models smaller than this on screen aren't click targets, UI units.
+        pick_min: f32 = 6.0,
+        /// Aim pip radius, UI units.
+        aim_pip: f32 = 3.5,
+        /// Rows in the overview.
+        overview_rows: usize = 14,
+        /// Messages on screen at once.
+        notes: usize = 5,
+        /// A message stays this long, seconds (fading over the end).
+        note_life: f32 = 14.0,
+        /// A message fades out over its last this many seconds.
+        note_fade: f32 = 4.0,
+    }
 }
 
 pub fn view(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
@@ -65,11 +104,13 @@ fn autopilot_steer(w: &World, s: &Ship) -> Option<Controls> {
 /// ahead with the controls it has now (or its autopilot's). Real squares in
 /// space, square to the path, so they shrink with distance as the ship does.
 fn path_markers(w: &World, me: &Ship, cam: &CamMats, sc: &Screen) -> Vec<Widget> {
-    if me.body.vel.length() < 2.0 || me.warp.is_some() {
+    let tw = crate::tweak::tweaks();
+    let k = &tw.hud;
+    if me.body.vel.length() < k.path_min_speed || me.warp.is_some() {
         return vec![];
     }
     let r = me.stats().radius.max(4.0);
-    let half = r * 0.18;
+    let half = r * k.path_size;
     // DECISION path-assumptions [deliberate]: Under manual flight the squares assume you're about to let go of W or S (so the helm holds the speed you have now, or the set speed if you've already let go) and that the ship keeps turning exactly as fast as it is turning now on any axis you're still steering (one you've let go of coasts down, as it will). Under the autopilot they follow what the autopilot would do.
     //   why: the player wanted the squares to show where letting go of the throttle takes you, and found they whipped about when a fresh steer (the right button) began, as they modelled the spin-up and the controls of that instant held for the whole lane.
     //   alt: the controls held as they are this instant (the previous behaviour).
@@ -85,10 +126,10 @@ fn path_markers(w: &World, me: &Ship, cam: &CamMats, sc: &Screen) -> Vec<Widget>
         Controls { thrust: glam::Vec3::new(0.0, 0.0, -set), turn, ..me.controls }
     });
     let steer = |s: &Ship| fixed.or_else(|| autopilot_steer(w, s));
-    let path = crate::sim::flight::predict(w, me, PATH_SECS, PATH_EVERY, &steer);
+    let path = crate::sim::flight::predict(w, me, k.path_secs, k.path_every, &steer);
     let n = path.len();
     let mut out = vec![];
-    for (k, b) in path.iter().enumerate() {
+    for (i, b) in path.iter().enumerate() {
         // Skip the ones still inside the hull.
         if b.pos.distance(me.body.pos) < r * 1.2 {
             continue;
@@ -100,21 +141,18 @@ fn path_markers(w: &World, me: &Ship, cam: &CamMats, sc: &Screen) -> Vec<Widget>
         let at = b.pos;
         let corners = [at - side - up, at + side - up, at + side + up, at - side + up];
         let Some(px) = corners.iter().map(|&c| cam.project(c, sc.size())).collect::<Option<Vec<Vec2>>>() else { continue };
-        let a = 0.75 * (1.0 - k as f32 / (n as f32 + 1.0));
-        for i in 0..4 {
-            out.push(line(px[i], px[(i + 1) % 4], GOOD.with_w(a), sc.s));
+        let a = k.path_alpha * (1.0 - i as f32 / (n as f32 + 1.0));
+        for c in 0..4 {
+            out.push(line(px[c], px[(c + 1) % 4], GOOD.with_w(a), sc.s));
         }
     }
     out
 }
 
-/// How far ahead the path squares reach, and how often they fall.
-const PATH_SECS: f32 = 1.5;
-const PATH_EVERY: f32 = 0.2;
-
 /// On-screen discs (centre, radius) for the models you can press on, far
 /// first, so nearer ones win.
 fn model_picks(w: &World, me: &Ship, cam: &CamMats, sc: &Screen, all: &[(Target, f32)]) -> Vec<(Vec2, f32, Target)> {
+    let pick_min = crate::tweak::tweaks().hud.pick_min;
     let mut v: Vec<(Vec2, f32, f32, Target)> = all
         .iter()
         .filter(|(t, _)| !matches!(t, Target::Field(_) | Target::Site(_)))
@@ -132,7 +170,7 @@ fn model_picks(w: &World, me: &Ship, cam: &CamMats, sc: &Screen, all: &[(Target,
                 _ => w.target_radius(t) * 0.9,
             };
             let r = cam.pixels_per_unit(depth, sc.h) * size;
-            (r > 6.0 * sc.s && p.x > -r && p.y > -r && p.x < sc.w + r && p.y < sc.h + r).then_some((p, r.min(sc.h * 0.45), depth, t))
+            (r > pick_min * sc.s && p.x > -r && p.y > -r && p.x < sc.w + r && p.y < sc.h + r).then_some((p, r.min(sc.h * 0.45), depth, t))
         })
         .filter(|&(_, _, _, t)| t != Target::Ship(me.id))
         .collect();
@@ -171,6 +209,8 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
     let Some(me) = w.player_ship() else { return vec![] };
     let s = sc.s;
     let l = sc.line();
+    let tw = crate::tweak::tweaks();
+    let k = &tw.hud;
     let mut v = vec![];
 
     // Where we are.
@@ -188,34 +228,34 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
 
     // Virtual stick (no crosshair: the screen centre marks nothing in particular).
     let c = sc.size() * 0.5;
-    // DECISION path-markers [deliberate]: A lane of small squares, one every 0.2 s of flight, runs out ahead of the moving ship over the next 1.5 s, 7 squares (so it lengthens with speed). They come from running the flight model itself forward, on the assumptions in path-assumptions (or with the controls its autopilot would give for a heading, orbit, range or approach), so they follow the path it will really fly. They're real squares in space, a fifth of the ship's size and square to the path, so they shrink into the distance; nothing shows at rest or in warp.
+    // DECISION path-markers [deliberate]: A lane of small squares, one every 0.2 s of flight, runs out ahead of the moving ship over the next 1.5 s, 7 squares (so it lengthens with speed; tweaks: hud.path_every, hud.path_secs). They come from running the flight model itself forward, on the assumptions in path-assumptions (or with the controls its autopilot would give for a heading, orbit, range or approach), so they follow the path it will really fly. They're real squares in space, a fifth of the ship's size and square to the path, so they shrink into the distance; nothing shows at rest or in warp.
     //   why: the player asked for the squares to match the ship's real future path, closer together, and then for 40% fewer of them (2.5 s cut to 1.5 s, keeping the spacing).
     v.extend(path_markers(w, me, cam, sc));
     let command = !w.view.mouse_steer;
     if !command {
         // The aim pip: the cursor, held within the aim cap round the centre.
-        v.extend(ring_2d(crate::ui::input::aim_point(sc.mouse, sc.size()), 3.5 * s, Vec4::new(0.5, 1.0, 0.6, 0.8), s));
+        v.extend(ring_2d(crate::ui::input::aim_point(sc.mouse, sc.size()), k.aim_pip * s, Vec4::new(0.5, 1.0, 0.6, 0.8), s));
         // DECISION aim-ring [deliberate]: Under direct control a faint ring round the screen centre marks how far the aim pip can go; the steering dead zone has no mark.
         //   why: the player asked what the old small dead-zone circle meant and suggested it show the pip's range.
-        v.extend(ring_2d(c, sc.h * crate::ui::input::AIM_CAP, Vec4::new(0.45, 0.9, 1.0, 0.16), s));
+        v.extend(ring_2d(c, sc.h * tw.input.aim_cap, Vec4::new(0.45, 0.9, 1.0, 0.16), s));
     }
 
-    // DECISION contact-markers [inferred]: The HUD brackets up to 60 contacts: stations, gates, sites, planets and asteroid fields at any range, single asteroids within 2.5 km (so you can click one to mine it), everything else within 6 km. Labels show only for the selected target, the hovered one, anything but rocks within 1.5 km, and landmarks. An arrow at the screen edge points to an off-screen target, and legendaries get a gold star.
+    // DECISION contact-markers [inferred]: The HUD brackets up to 60 contacts: stations, gates, sites, planets and asteroid fields at any range, single asteroids within 2.5 km (so you can click one to mine it), everything else within 6 km. Labels show only for the selected target, the hovered one, anything but rocks within 1.5 km, and landmarks. (tweaks: hud.contacts, hud.*_range) An arrow at the screen edge points to an off-screen target, and legendaries get a gold star.
     //   why: keeps the screen readable in a busy system.
     // Markers on contacts.
     let all = contacts(w);
-    let rocks: Vec<(Target, f32)> = w.asteroids.values().filter(|a| a.system == me.system).map(|a| (Target::Asteroid(a.id), a.pos.distance(me.body.pos))).filter(|r| r.1 < 15_000.0).collect();
+    let rocks: Vec<(Target, f32)> = w.asteroids.values().filter(|a| a.system == me.system).map(|a| (Target::Asteroid(a.id), a.pos.distance(me.body.pos))).filter(|r| r.1 < k.rock_list_range).collect();
     // DECISION model-picking [deliberate]: In command mode the models themselves are click targets, not just their markers: a press anywhere on a ship, station, gate, rock, planet or creature (a disc of about its size on screen) opens its menu. Markers win over models, and nearer models over farther ones.
     //   why: the player kept missing the small marker squares while plainly clicking on the ship.
     let picks = if command { model_picks(w, me, cam, sc, &[all.as_slice(), rocks.as_slice()].concat()) } else { vec![] };
     let under = picks.iter().rev().find(|(at, r, _)| sc.mouse.distance(*at) < *r).map(|p| p.2);
     v.extend(picks.iter().map(|&(at, r, t)| Widget::HotRound { at, r, msg: Msg::Approach(t) }));
     let mut hot: Vec<(Rect, f32, Target)> = vec![];
-    for &(t, d) in all.iter().take(60).chain(rocks.iter()) {
+    for &(t, d) in all.iter().take(k.contacts).chain(rocks.iter()) {
         let far = match t {
             Target::Station(_) | Target::Gate(_) | Target::Site(_) | Target::Planet(..) | Target::Field(_) => false,
-            Target::Asteroid(_) => d > 2_500.0,
-            _ => d > 6_000.0,
+            Target::Asteroid(_) => d > k.rock_range,
+            _ => d > k.contact_range,
         };
         let selected = w.view.target == Some(t);
         if far && !selected {
@@ -225,7 +265,7 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
         let col = stance_color(w, me, t);
         match cam.project(pos, sc.size()) {
             Some(p) if p.x > 0.0 && p.y > 0.0 && p.x < sc.w && p.y < sc.h => {
-                let size = if selected { 9.0 } else { 5.0 } * s;
+                let size = if selected { k.marker_selected } else { k.marker } * s;
                 let hover = command && ((sc.mouse - p).abs().max_element() < size + 4.0 * s || under == Some(t));
                 v.extend(bracket(p, if hover { size + 2.0 * s } else { size }, if hover { col.lerp(Vec4::ONE, 0.4) } else { col }, s));
                 if command {
@@ -236,7 +276,7 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
                         v.push(text(p.x - 3.0 * s, p.y - size - 10.0 * s, "*", GOLD));
                     }
                 }
-                if selected || hover || (d < 1_500.0 && !matches!(t, Target::Asteroid(_))) || matches!(t, Target::Station(_) | Target::Gate(_) | Target::Site(_) | Target::Planet(..) | Target::Field(_)) {
+                if selected || hover || (d < k.label_range && !matches!(t, Target::Asteroid(_))) || matches!(t, Target::Station(_) | Target::Gate(_) | Target::Site(_) | Target::Planet(..) | Target::Field(_)) {
                     let label = format!("{} {}", short_name(w, t), fmt_dist(d));
                     v.push(text(p.x + size + 2.0 * s, p.y - 3.0 * s, label, if selected { col } else { col * Vec4::new(1.0, 1.0, 1.0, 0.7) }));
                 }
@@ -245,7 +285,7 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
                 // Point toward an off-screen target.
                 let dir = (cam.view * (pos - cam.eye).extend(0.0)).truncate();
                 let d2 = Vec2::new(dir.x, -dir.y).normalize_or_zero();
-                let p = c + d2 * (sc.h * 0.42);
+                let p = c + d2 * (sc.h * k.arrow_radius);
                 v.push(line(p, p - d2 * 10.0 * s + d2.perp() * 5.0 * s, col, s));
                 v.push(line(p, p - d2 * 10.0 * s - d2.perp() * 5.0 * s, col, s));
             }
@@ -539,13 +579,14 @@ fn kind_tag(t: Target) -> &'static str {
 fn overview(w: &World, me: &Ship, sc: &Screen, top: f32) -> Vec<Widget> {
     let s = sc.s;
     let l = sc.line();
+    let tw = crate::tweak::tweaks();
     let tab = w.view.overview.min(4);
     let mut all = contacts(w);
     // Rocks aren't contacts (there are too many); list the nearer ones.
-    all.extend(w.asteroids.values().filter(|a| a.system == me.system).map(|a| (Target::Asteroid(a.id), (a.pos.distance(me.body.pos) - a.radius).max(0.0))).filter(|x| x.1 < 15_000.0));
+    all.extend(w.asteroids.values().filter(|a| a.system == me.system).map(|a| (Target::Asteroid(a.id), (a.pos.distance(me.body.pos) - a.radius).max(0.0))).filter(|x| x.1 < tw.hud.rock_list_range));
     all.sort_by(|a, b| a.1.total_cmp(&b.1));
     let rows: Vec<(Target, f32)> = all.into_iter().filter(|(t, _)| tab == 0 && !matches!(t, Target::Asteroid(_)) || overview_tab(*t) == tab).collect();
-    let n = 14usize;
+    let n = tw.hud.overview_rows;
     let r = Rect::new(sc.w - 168.0 * s, top, 160.0 * s, l * (n as f32 + 2.0) + 8.0 * s + if rows.len() > n { l } else { 0.0 });
     let mut v = vec![];
     v.extend(panel(r));
@@ -849,9 +890,11 @@ fn help(sc: &Screen) -> Vec<Widget> {
 fn notes(w: &World, sc: &Screen) -> Vec<Widget> {
     let s = sc.s;
     let l = sc.line();
-    // DECISION transient-notes [inferred]: Messages show centred on screen, the last five at most, fading out after 10 to 14 s.
-    let recent: Vec<&Note> = w.view.notes.iter().filter(|n| w.time - n.t < 14.0).collect();
-    let recent = &recent[recent.len().saturating_sub(5)..];
+    // DECISION transient-notes [inferred]: Messages show centred on screen, the last five at most, fading out after 10 to 14 s. (tweaks: hud.notes, hud.note_life, hud.note_fade)
+    let tw = crate::tweak::tweaks();
+    let k = &tw.hud;
+    let recent: Vec<&Note> = w.view.notes.iter().filter(|n| w.time - n.t < k.note_life as f64).collect();
+    let recent = &recent[recent.len().saturating_sub(k.notes)..];
     let docked = matches!(w.view.mode, Mode::Docked { .. } | Mode::Map);
     let base = if docked { sc.h - l * 6.0 - 26.0 * s } else { 26.0 * s };
     // In flight, centre in the band right of the system panel so long lines don't run under it.
@@ -861,7 +904,7 @@ fn notes(w: &World, sc: &Screen) -> Vec<Widget> {
         .enumerate()
         .map(|(i, n)| {
             let age = (w.time - n.t) as f32;
-            let alpha = (1.0 - (age - 10.0) / 4.0).clamp(0.0, 1.0);
+            let alpha = (1.0 - (age - (k.note_life - k.note_fade)) / k.note_fade).clamp(0.0, 1.0);
             // Sentence case reads better than capitals in the proportional face.
             let t = n.text.to_string();
             let tw = sc.text_w(&t, 1.0);
