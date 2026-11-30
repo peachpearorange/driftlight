@@ -297,9 +297,9 @@ fn volley(w: &World, s: &Ship, g: &mut crate::rng::Gen) -> Option<Volley> {
     if in_warp || !(s.controls.fire || s.controls.fire2 || auto || auto2) {
         return None;
     }
-    // DECISION no-fire-when [inferred]: Guns are locked while cruising, overloaded, venting, with the weapons subsystem broken, or (for the player) while in any menu.
-    //   why: cruise is for travel, not fighting; venting and overload are the price of running out of flux.
-    if docked || s.controls.cruise || s.overload > 0.0 || s.venting || s.broken(Subsystem::Weapons) {
+    // DECISION no-fire-when [inferred]: Guns are locked while overloaded, venting, with the weapons subsystem broken, or (for the player) while in any menu.
+    //   why: venting and overload are the price of running out of flux.
+    if docked || s.overload > 0.0 || s.venting || s.broken(Subsystem::Weapons) {
         return None;
     }
     let st = effective_stats(w, s);

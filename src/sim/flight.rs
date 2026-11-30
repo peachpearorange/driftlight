@@ -89,14 +89,8 @@ crate::tweaks! {
 
 crate::tweaks! {
     pub struct Tweaks {
-        /// NPC cruise: top speed multiplier.
-        cruise_mult: f32 = 9.0,
-        /// Boost (and the afterburner): top speed multiplier.
+        /// A lit afterburner: top speed multiplier.
         boost_mult: f32 = 2.2,
-        /// Turn rate multiplier in cruise.
-        cruise_turn: f32 = 0.45,
-        /// Acceleration multiplier in cruise (on top of the speed's root).
-        cruise_accel: f32 = 2.5,
         /// A shot-out drive's top speed, share of normal.
         crippled_speed: f32 = 0.35,
         /// Roll rate, in turn rates.
@@ -126,8 +120,8 @@ crate::tweaks! {
     }
 }
 
-// DECISION speed-modes [deliberate]: NPCs have three speeds: normal, boost at 2.2x, and cruise at 9x with turning cut to 45% (tweaks: flight.boost_mult, flight.cruise_mult, flight.cruise_turn). The player has no cruise (long trips are warps) and boosts only with a lit afterburner module, at the same 2.2x.
-//   why: the player asked to drop cruise for EVE-style warp, with speed boosts as hotbar modules; NPC traffic keeps its old travel speeds.
+// DECISION speed-modes [deliberate]: Every ship, the player's included, has two speeds: normal, and boost at 2.2x while an afterburner module is lit (tweak: flight.boost_mult). There is no cruise; NPC pilots light their afterburner when they want to boost, if they have one fitted, and ships without one can't boost.
+//   why: the player asked to drop cruise for EVE-style warp, with speed boosts as hotbar modules, and then for NPCs to fly by the same rules as the player.
 
 // DECISION crew-perks [inferred]: Crew only serve the player. Each point of skill adds: pilot +4% speed, turn and acceleration; gunner +6% damage; engineer +10% flux dissipation and out-of-combat hull repair; prospector +12% mining (tweak: flight.crew).
 //   why: hiring crew is a player progression path; NPCs get their stats from the hull alone.
@@ -255,21 +249,19 @@ fn fly_ship(ft: &Tweaks, st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship 
     }
     let aligning = matches!(s.warp, Some(Warp { stage: WarpStage::Align, .. }));
     let c = match s.warp {
-        Some(Warp { to, .. }) if aligning => Controls { thrust: Vec3::NEG_Z, turn: super::ai::face(&s.body, to - s.body.pos), brake: false, cruise: false, ..s.controls },
+        Some(Warp { to, .. }) if aligning => Controls { thrust: Vec3::NEG_Z, turn: super::ai::face(&s.body, to - s.body.pos), brake: false, ..s.controls },
         _ => s.controls,
     };
-    // DECISION crippled-drive [deliberate]: A shot-out drive allows no boost or cruise and only 35% of normal speed (tweak: flight.crippled_speed).
+    // DECISION crippled-drive [deliberate]: A shot-out drive allows no boost and only 35% of normal speed (tweak: flight.crippled_speed).
     //   why: shooting out engines (via TACS) strands a ship, so it can't run.
-    // A shot-out drive limps: no boost, no cruise, a third of the thrust.
+    // A shot-out drive limps: no boost, a third of the thrust.
     let crippled = s.broken(Subsystem::Engines);
-    // The player's boost is the afterburner module; NPC pilots boost as before.
-    let boost = if s.is_player() { burning(&s) } else { c.boost };
-    let c = Controls { boost: boost && !crippled, cruise: c.cruise && !crippled && !s.is_player(), ..c };
-    let speed_mult = if c.cruise { ft.cruise_mult } else if c.boost { ft.boost_mult } else { 1.0 } * if crippled { ft.crippled_speed } else { 1.0 } * s.webbed;
-    let turn_mult = if c.cruise { ft.cruise_turn } else { 1.0 };
+    // Every ship boosts only with a lit afterburner.
+    let boost = burning(&s) && !crippled;
+    let speed_mult = if boost { ft.boost_mult } else { 1.0 } * if crippled { ft.crippled_speed } else { 1.0 } * s.webbed;
 
     // Rotation: spin eases toward the requested rate.
-    let want_spin = c.turn.clamp(Vec3::splat(-1.0), Vec3::splat(1.0)) * Vec3::new(st.turn, st.turn, st.turn * ft.roll_rate) * turn_mult;
+    let want_spin = c.turn.clamp(Vec3::splat(-1.0), Vec3::splat(1.0)) * Vec3::new(st.turn, st.turn, st.turn * ft.roll_rate);
     // DECISION spin-coast [deliberate]: The helm spins a ship up quickly (rate 10 a second for the player, 6 for NPCs), and stops it as quickly when you steer the other way; let go of an axis and the spin dies away slowly instead (rate 1.6, about 0.6 s), as a little rotational friction (tweaks: flight.helm_player, flight.helm_npc, flight.spin_coast).
     //   why: the player asked for less space friction, rotation included, so turns carry on a moment after you let go.
     // The player's helm answers a little quicker than an NPC's.
@@ -289,7 +281,7 @@ fn fly_ship(ft: &Tweaks, st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship 
     let throttle = c.thrust.z.clamp(-1.0, 1.0);
     let brake = c.brake || throttle > 0.0;
     let thrust = Vec3::new(0.0, 0.0, throttle.min(0.0));
-    let accel = st.accel * speed_mult.sqrt() * if c.cruise { ft.cruise_accel } else { 1.0 };
+    let accel = st.accel * speed_mult.sqrt();
     let along = s.body.vel.dot(fwd);
     // Sideslip bleeds off, so the velocity swings round with the nose.
     let slip = s.body.vel - fwd * along;

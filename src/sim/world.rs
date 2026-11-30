@@ -179,7 +179,6 @@ pub struct Controls {
     pub fire2: bool,
     pub mine: bool,
     pub boost: bool,
-    pub cruise: bool,
     /// Hold shields up.
     pub shield: bool,
     /// Begin an active vent.

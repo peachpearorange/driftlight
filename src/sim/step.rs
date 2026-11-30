@@ -39,8 +39,6 @@ crate::tweaks! {
         mine_reach: f32 = 0.9,
         /// Start the beam when the nose is this well lined up (cosine).
         mine_aim: f32 = 0.95,
-        /// Hostiles this close count as a threat (no cruising), metres.
-        threat_range: f32 = 1_500.0,
         /// Arrived within the stop plus this, metres.
         arrive_slack: f32 = 60.0,
         /// Arrived only below this speed, m/s.
@@ -261,7 +259,7 @@ fn autopilot(w: World, _dt: f32) -> World {
     if let (Some(k), Some(t)) = (w.view.keep, w.view.target) {
         match (w.target_system(t), w.target_pos(t)) {
             (Some(sys), Some(tp)) if sys == s.system => {
-                let c = keep_station(&s, tp, w.target_radius(t), k, false);
+                let c = keep_station(&s, tp, w.target_radius(t), k);
                 return w.with_ship(s.id, |sh| Ship { controls: keep(c), ..sh });
             }
             (Some(_), Some(_)) => {}
@@ -280,7 +278,7 @@ fn autopilot(w: World, _dt: f32) -> World {
             }
             Some(Target::Asteroid(id)) if w.asteroids.get(&id).is_some_and(|a| a.system == s.system) => {
                 let a = &w.asteroids[&id];
-                let c = ai::arrive(&s.body, s.stats().speed, a.pos, a.radius + ap.mine_standoff, false);
+                let c = ai::arrive(&s.body, s.stats().speed, a.pos, a.radius + ap.mine_standoff);
                 let near = a.pos.distance(s.body.pos) - a.radius < tw.combat.mine_range * ap.mine_reach;
                 let full = s.free_cargo() == 0;
                 let c = Controls { mine: near && ai::facing(&s.body, a.pos) > ap.mine_aim && !full, ..c };
@@ -298,7 +296,6 @@ fn autopilot(w: World, _dt: f32) -> World {
     };
     // DECISION autopilot-threat [inferred]: The autopilot keeps your fire, mining, shield and vent controls in your hands.
     //   why: you can fight while it flies.
-    let threat = w.ships.values().any(|o| o.system == s.system && o.body.pos.distance(s.body.pos) < ap.threat_range && combat::hostile(&w, &s, o));
     // Direct gate targets: fly into the ring rather than stopping short.
     let gate_target = matches!(w.view.target, Some(Target::Gate(_))) && w.view.route.is_empty();
     let (controls, events) = if gate_target && sys == s.system {
@@ -306,10 +303,10 @@ fn autopilot(w: World, _dt: f32) -> World {
         if pos.distance(s.body.pos) < tw.world.gate_range {
             (Controls::default(), vec![events::Event::Jump { ship: s.id, gate }])
         } else {
-            (ai::arrive(&s.body, s.stats().speed, pos, 0.0, !threat), vec![])
+            (ai::arrive(&s.body, s.stats().speed, pos, 0.0), vec![])
         }
     } else {
-        ai::travel(&w, &s, sys, pos, stop, threat)
+        ai::travel(&w, &s, sys, pos, stop)
     };
     let arrived = sys == s.system && s.body.pos.distance(pos) < stop + ap.arrive_slack && s.body.vel.length() < ap.arrive_speed;
     let w = w.with_ship(s.id, |s| Ship { controls: Controls { fire: s.controls.fire, fire2: s.controls.fire2, mine: s.controls.mine, shield: s.controls.shield, vent: s.controls.vent, ..controls }, ..s });
@@ -321,7 +318,7 @@ fn autopilot(w: World, _dt: f32) -> World {
 // DECISION orbit-and-keep-range [deliberate]: Besides approaching, the autopilot can orbit a target or hold a range off it, EVE-style. Ranges count from the target's surface. Orbiting flies a circle in the plane of the target's horizon, steering in or out toward the range; keeping range closes, backs off (by turning away) or brakes to hold within 10%.
 //   why: the radial menu offers EVE's ship commands; with keel-only thrust, orbiting is the natural way to fight or watch something.
 /// Autopilot controls to orbit `tp` or keep range from it.
-pub fn keep_station(s: &Ship, tp: Vec3, size: f32, k: Keep, may_cruise: bool) -> Controls {
+pub fn keep_station(s: &Ship, tp: Vec3, size: f32, k: Keep) -> Controls {
     let speed = s.stats().speed;
     let to = tp - s.body.pos;
     let d = to.length().max(1e-3);
@@ -331,7 +328,7 @@ pub fn keep_station(s: &Ship, tp: Vec3, size: f32, k: Keep, may_cruise: bool) ->
         Keep::Range(r) => {
             let r = r + size;
             if d > r * kt.range_over + kt.range_slack {
-                ai::arrive(&s.body, speed, tp, r, may_cruise)
+                ai::arrive(&s.body, speed, tp, r)
             } else if d < r * kt.range_under - kt.range_slack {
                 let aligned = s.body.forward().dot(out);
                 Controls { thrust: Vec3::new(0.0, 0.0, -aligned.max(0.0)), turn: ai::face(&s.body, out), ..Controls::default() }
@@ -342,7 +339,7 @@ pub fn keep_station(s: &Ship, tp: Vec3, size: f32, k: Keep, may_cruise: bool) ->
         Keep::Orbit(r) => {
             let r = r + size;
             if d > r * kt.orbit_approach + kt.orbit_approach_extra {
-                return ai::arrive(&s.body, speed, tp + out * r, 0.0, may_cruise);
+                return ai::arrive(&s.body, speed, tp + out * r, 0.0);
             }
             // Round the target's horizon (or its pole, overhead).
             let axis = if out.y.abs() > 0.95 { Vec3::X } else { Vec3::Y };

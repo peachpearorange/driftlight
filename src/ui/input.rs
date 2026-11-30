@@ -9,14 +9,12 @@ use std::collections::HashSet;
 
 crate::tweaks! {
     pub struct Tweaks {
-        /// How far the aim pip may stray from the screen centre, in screen heights.
+        /// How far the aim pip may stray from the screen centre, in screen heights; mouse steering reaches full turn rate at its edge.
         aim_cap: f32 = 0.11,
         /// The guns aim at the target when the ray under the pip passes within this cosine of it.
         aim_snap: f32 = 0.97,
         /// Otherwise they aim this far out along the ray, m.
         aim_range: f32 = 900.0,
-        /// Mouse steering reaches full turn rate this far from the centre, in screen heights.
-        steer_full: f32 = 0.45,
         /// Linear share of the steering curve (the rest is cubic: fine control near the centre).
         steer_linear: f32 = 0.25,
         /// Taking direct control: how hard the ship turns toward the camera's aim (turn rate per radian off).
@@ -240,7 +238,7 @@ fn screen_messages(w: &World, input: &Input) -> Vec<Msg> {
     out
 }
 
-// DECISION aim-cap [deliberate]: Under direct control the green aim pip follows the cursor exactly out to 11% of the screen height from the centre (about the guns' swivel) and stops there; the guns aim through the pip, while the cursor beyond it only steers harder. (tweak: input.aim_cap)
+// DECISION aim-cap [deliberate]: Under direct control the green aim pip follows the cursor exactly out to 11% of the screen height from the centre (about the guns' swivel) and stops there; the guns aim through the pip, and steering is at full rate there, so the cursor beyond it changes nothing. (tweak: input.aim_cap)
 //   why: the pip used to show the gimbal's true aim, which kept creeping outward past its limit as the chase camera lagged a hard turn; the player wanted a plain cap.
 /// The cursor held within `input.aim_cap` of the screen centre.
 pub fn aim_point(mouse: Vec2, screen: Vec2) -> Vec2 {
@@ -280,10 +278,11 @@ pub fn pilot(w: World, input: &Input, dt: f32) -> World {
     let mut turn = Vec3::new(input.axis(Down, Up), input.axis(Right, Left) + input.axis(D, A), input.axis(E, Q));
     let direct = w.view.mouse_steer;
     let aim = if direct && input.screen.y > 0.0 { cursor_aim(&w, &me, input) } else { Vec3::ZERO };
-    // DECISION mouse-steering [deliberate]: Under direct control the mouse steers like a virtual stick: the offset from screen centre sets the turn rate. Full rate is reached 45% of the screen height from centre, with no dead zone, along an expo curve (25% linear, 75% cubic). (tweaks: input.steer_full, input.steer_linear)
+    // DECISION mouse-steering [deliberate]: Under direct control the mouse steers like a virtual stick: the aim pip's offset from screen centre sets the turn rate. Full rate is reached at the edge of the pip's range (input.aim_cap), so pushing the cursor further out turns no harder; no dead zone, along an expo curve (25% linear, 75% cubic). (tweaks: input.aim_cap, input.steer_linear)
     //   why: the player asked for no steering deadzone; the cubic part still gives fine aim near the centre while keeping full rate at the edge.
+    //   why: the cursor used to steer harder out past where the pip stopped (full rate at 45% of the screen height); the player wanted the turn to top out where the pip does.
     if direct && input.screen.y > 0.0 {
-        let off = (input.mouse - input.screen * 0.5) / (input.screen.y * k.steer_full);
+        let off = (aim_point(input.mouse, input.screen) - input.screen * 0.5) / (input.screen.y * k.aim_cap);
         let curve = |x: f32| {
             let a = x.abs().clamp(0.0, 1.0);
             (k.steer_linear * a + (1.0 - k.steer_linear) * a * a * a) * x.signum()
@@ -362,7 +361,6 @@ pub fn pilot(w: World, input: &Input, dt: f32) -> World {
         shield,
         vent,
         boost: false,
-        cruise: false,
         aim,
     };
     let pid = me.id;

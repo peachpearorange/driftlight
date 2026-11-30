@@ -94,10 +94,10 @@ fn autopilot_steer(w: &World, s: &Ship) -> Option<Controls> {
     }
     let tp = w.target_pos(t)?;
     if let Some(k) = w.view.keep {
-        return Some(crate::sim::step::keep_station(s, tp, w.target_radius(t), k, false));
+        return Some(crate::sim::step::keep_station(s, tp, w.target_radius(t), k));
     }
     let (sys, pos, stop) = crate::sim::step::autopilot_goal(w)?;
-    (sys == s.system && w.view.route.is_empty()).then(|| ai::arrive(&s.body, speed, pos, stop, false))
+    (sys == s.system && w.view.route.is_empty()).then(|| ai::arrive(&s.body, speed, pos, stop))
 }
 
 /// Squares along the path the ship will really fly: its flight model run

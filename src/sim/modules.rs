@@ -202,25 +202,23 @@ fn fmt_km(d: f32) -> String {
     if d >= 1_000.0 { format!("{:.1} km", d / 1_000.0) } else { format!("{:.0} m", d) }
 }
 
-/// NPCs with webs and disruptors put them on what they're fighting.
+// DECISION npc-modules [deliberate]: NPC pilots work their modules by the player's rules: webs and disruptors go on whoever they're fighting, in range, and the afterburner is lit while the pilot wants to boost (running, chasing, catching up with a leader); it costs flux and drops out when the flux runs out, as the player's does.
+//   why: the player asked for NPCs not to get a boost the player doesn't, but to boost with an afterburner when they have one.
+/// What an NPC wants switched on: webs and disruptors on what it's
+/// fighting, the afterburner while it wants to boost.
 fn npc_modules(w: &World, s: &Ship) -> Option<Vec<(Ability, Option<Target>)>> {
-    if s.is_player() || s.modules.iter().all(|m| !matches!(m, ModuleKind::StasisWebifier | ModuleKind::WarpDisruptor)) {
-        return None;
-    }
     let enemy = s.target.and_then(|id| w.ships.get(&id)).filter(|o| o.system == s.system && hostile(w, s, o));
-    let want: Vec<(Ability, Option<Target>)> = match enemy {
-        Some(o) => s
-            .modules
-            .iter()
-            .enumerate()
-            .filter_map(|(i, m)| match m.activation() {
-                Activation::Targeted { range, .. } if matches!(m, ModuleKind::StasisWebifier | ModuleKind::WarpDisruptor) && o.body.pos.distance(s.body.pos) < range => Some((Ability::Module(i as u8), Some(Target::Ship(o.id)))),
-                _ => None,
-            })
-            .collect(),
-        None => vec![],
-    };
-    (want != s.active).then_some(want)
+    let want: Vec<(Ability, Option<Target>)> = s
+        .modules
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| match (m, m.activation(), enemy) {
+            (ModuleKind::StasisWebifier | ModuleKind::WarpDisruptor, Activation::Targeted { range, .. }, Some(o)) if o.body.pos.distance(s.body.pos) < range => Some((Ability::Module(i as u8), Some(Target::Ship(o.id)))),
+            (ModuleKind::Afterburner, _, _) if s.controls.boost && s.overload <= 0.0 => Some((Ability::Module(i as u8), None)),
+            _ => None,
+        })
+        .collect();
+    (!s.is_player() && want != s.active).then_some(want)
 }
 
 /// Keep abilities running: drop those whose target is gone, out of range
