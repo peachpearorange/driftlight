@@ -38,7 +38,7 @@ pub fn build(w: World, station: Id, kind: FacilityKind) -> World {
     let t = crate::tweak::tweaks();
     let Tweaks { spiral_step, spiral_start, spiral_rise, spiral_radius, spiral_spacing, .. } = t.industry;
     let a = n * spiral_step + spiral_start;
-    let pos = st.pos + Vec3::new(a.cos(), spiral_rise * (n % 3.0 - 1.0), a.sin()) * (STATION_RADIUS * spiral_radius + n * spiral_spacing);
+    let pos = st.pos + Vec3::new(a.cos(), spiral_rise * (n % 3.0 - 1.0), a.sin()) * (crate::tweak::tweaks().world.station_radius * spiral_radius + n * spiral_spacing);
     let f = Facility { id, kind, system: st.system, station, pos, stock: 0.0, sold_total: 0, health: 1.0, defense: 0 };
     World { facilities: w.facilities.update(id, f), ..w }
         .credit(-cost)

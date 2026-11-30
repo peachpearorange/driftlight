@@ -128,7 +128,7 @@ pub fn offers(w: &World, station: Id) -> Vec<Offer> {
             let roll = g.f32();
             // DECISION mission-mix [inferred]: About a third of offers are bounties (never from pirates or independents), about a third courier runs to a station within 3 jumps, and the rest procurement of whatever this station is shortest of. All have 4 game days to complete. (tweaks: missions)
             let kind_is_bounty = roll < b.share && !st.faction.is_pirate() && st.faction != INDEPENDENT;
-            let deadline = w.time + DAY_LENGTH * deadline_days as f64;
+            let deadline = w.time + day_length() * deadline_days as f64;
             let m = if kind_is_bounty {
                 let sys = w.galaxy.systems.iter().filter(|s| w.galaxy.hops(st.system, s.id) <= b.hops).map(|s| s.id).collect::<Vec<_>>();
                 let target_sys = *g.pick(&sys);

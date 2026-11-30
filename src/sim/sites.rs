@@ -324,7 +324,7 @@ pub fn spawn_site(w: World, sys: SysId, kind: SiteKind, at: Option<Vec3>) -> Wor
             pocket: up * pocket_distance,
             spawned: 0,
             cleared: 0,
-            expires: now + DAY_LENGTH * life_days as f64 * g.range(life_min, life_max) as f64,
+            expires: now + day_length() * life_days as f64 * g.range(life_min, life_max) as f64,
         }
     });
     let w = World { sites: w.sites.update(id, site.clone()), ..w };
@@ -513,11 +513,11 @@ fn wake(w: World) -> World {
 pub fn gate_here(w: &World) -> Option<(Site, Option<u8>)> {
     let me = w.player_ship()?;
     w.sites.values().filter(|s| s.system == me.system && s.kind.rooms() > 0 && s.found()).find_map(|s| {
-        if s.pos.distance(me.body.pos) < ACCEL_RANGE {
+        if s.pos.distance(me.body.pos) < crate::tweak::tweaks().world.accel_range {
             return Some((s.clone(), None));
         }
         let k = s.room_at(me.body.pos)?;
-        (s.exit_gate(k).distance(me.body.pos) < ACCEL_RANGE).then(|| (s.clone(), Some(k)))
+        (s.exit_gate(k).distance(me.body.pos) < crate::tweak::tweaks().world.accel_range).then(|| (s.clone(), Some(k)))
     })
 }
 
@@ -565,7 +565,7 @@ pub fn accelerate(w: World, site: &Site, from: Option<u8>) -> World {
 /// The cache within reach of the player, if any.
 pub fn cache_here(w: &World) -> Option<&Cache> {
     let me = w.player_ship()?;
-    crate::fp::min_by_f32(w.caches.values().filter(|c| c.system == me.system && c.pos.distance(me.body.pos) < CACHE_RANGE + me.stats().radius), |c| c.pos.distance(me.body.pos))
+    crate::fp::min_by_f32(w.caches.values().filter(|c| c.system == me.system && c.pos.distance(me.body.pos) < crate::tweak::tweaks().world.cache_range + me.stats().radius), |c| c.pos.distance(me.body.pos))
 }
 
 pub fn start_cracking(w: World, id: Id) -> World {
@@ -632,7 +632,7 @@ fn crack(w: World, dt: f32) -> World {
     let Some(me) = w.player_ship().cloned() else { return w };
     let t = crate::tweak::tweaks();
     let CrackTweaks { range_slack, still_speed, engineer_bonus, hulk_time, strongbox_time, secure_time, secure_time_per_level, spike_rate, spike_min, spike_max, purge_size, spark_time, spark_size } = t.sites.crack;
-    if w.view.mode != Mode::Flight || me.system != c.system || c.pos.distance(me.body.pos) > CACHE_RANGE + me.stats().radius + range_slack {
+    if w.view.mode != Mode::Flight || me.system != c.system || c.pos.distance(me.body.pos) > crate::tweak::tweaks().world.cache_range + me.stats().radius + range_slack {
         return stop(w, "Cracking interrupted: out of range.");
     }
     // DECISION hold-still-to-crack [deliberate]: Cracking a cache needs you to stay within range and almost still. Relic and data caches throw security spikes that wear down integrity, and at zero the contents are destroyed. Analyzers and engineers crack faster and soften the spikes. (tweaks: sites.crack)
@@ -679,7 +679,7 @@ fn completion(w: World) -> World {
         .collect();
     let cleared_days = crate::tweak::tweaks().sites.cleared_days as f64;
     done.into_iter().fold(w, |w, s| {
-        let w = World { sites: crate::fp::update(w.sites, &s.id, |x| Site { cleared: 1, expires: x.expires.min(w.time + DAY_LENGTH * cleared_days), ..x }), ..w };
+        let w = World { sites: crate::fp::update(w.sites, &s.id, |x| Site { cleared: 1, expires: x.expires.min(w.time + day_length() * cleared_days), ..x }), ..w };
         let msg = match s.kind {
             SiteKind::Wrecks | SiteKind::Ruins => return w,
             _ => format!("{} is cleared. Crack the strongbox and claim the spoils.", s.name),

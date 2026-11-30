@@ -220,5 +220,5 @@ fn a_long_run_stays_sane() {
     let w = tick(w, 600.0);
     assert!(w.ships.len() < 400, "population runaway: {}", w.ships.len());
     assert!(w.ships.values().all(|s| s.body.pos.is_finite() && s.hull.is_finite()));
-    let _ = tacs::TACS_RANGE;
+    let _ = tacs::chance;
 }

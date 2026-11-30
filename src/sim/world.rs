@@ -14,7 +14,123 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 crate::tweaks! {
-    pub struct Tweaks {}
+    /// How hard each subsystem is to hit in TACS (multiplies the base chance).
+    pub struct ExposureTweaks {
+        /// Engines' share of the base hit chance.
+        engines: f32 = 0.85,
+        /// Weapons' share of the base hit chance.
+        weapons: f32 = 0.7,
+        /// Shields' share of the base hit chance.
+        shields: f32 = 0.9,
+        /// The reactor's share of the base hit chance.
+        reactor: f32 = 0.5,
+    }
+}
+
+crate::tweaks! {
+    /// What each workshop tune does to a weapon (multipliers).
+    pub struct TuneTweaks {
+        /// Long barrel: range (shot lifetime) multiplier.
+        long_barrel_range: f32 = 1.4,
+        /// Capacitor coils: damage multiplier.
+        capacitor_damage: f32 = 1.2,
+        /// Coolant jacket: flux-per-shot multiplier.
+        coolant_flux: f32 = 0.65,
+        /// Rapid loader: cycle-time multiplier.
+        loader_cooldown: f32 = 0.75,
+        /// Gyro mount: spread multiplier.
+        gyro_spread: f32 = 0.1,
+        /// Gyro mount: damage multiplier.
+        gyro_damage: f32 = 1.1,
+    }
+}
+
+crate::tweaks! {
+    /// Legendary effects that change the weapon's own numbers.
+    pub struct LegendTweaks {
+        /// Overcharged: damage multiplier.
+        overcharged_damage: f32 = 1.35,
+        /// Overcharged: flux-per-shot multiplier.
+        overcharged_flux: f32 = 1.3,
+        /// Rapid: cycle-time multiplier.
+        rapid_cooldown: f32 = 0.7,
+    }
+}
+
+crate::tweaks! {
+    /// Scenery rubble scattered through asteroid fields.
+    pub struct RubbleTweaks {
+        /// Rubble clusters per asteroid field.
+        per_field: usize = 40,
+        /// Vertical squash of the cluster cloud (1 = as tall as wide).
+        flatten: f32 = 0.3,
+        /// How far out clusters reach, in field radii.
+        spread: f32 = 1.15,
+        /// Fastest tumble of a cluster, radians per second.
+        spin: f32 = 0.004,
+        /// Largest random starting turn of a cluster, radians.
+        yaw: f32 = 3.0,
+    }
+}
+
+crate::tweaks! {
+    /// Where the system map's camera starts.
+    pub struct MapCamTweaks {
+        /// Starting yaw, radians.
+        yaw: f32 = 0.4,
+        /// Starting pitch, radians.
+        pitch: f32 = 0.65,
+        /// Starting distance, metres.
+        dist: f32 = 110_000.0,
+    }
+}
+
+crate::tweaks! {
+    pub struct Tweaks {
+        /// How far gun mounts swivel off the nose toward the aim, radians.
+        gimbal: f32 = 0.14,
+        /// A station's bulk, metres (keep-range and collision size).
+        station_radius: f32 = 110.0,
+        /// Shortest distance you can warp, metres.
+        warp_min: f32 = 2_500.0,
+        /// Docking reach from a station, metres.
+        dock_range: f32 = 420.0,
+        /// Jump reach from a gate, metres.
+        gate_range: f32 = 260.0,
+        /// A gate's bulk for keeping range, metres.
+        gate_radius: f32 = 90.0,
+        /// A facility's bulk for keeping range, metres.
+        facility_radius: f32 = 30.0,
+        /// Damage that wrecks a facility from full health.
+        facility_hp: f32 = 400.0,
+        /// Spacing between a site's deadspace pockets, metres.
+        pocket_gap: f32 = 30_000.0,
+        /// Reach of an acceleration gate, metres.
+        accel_range: f32 = 220.0,
+        /// How far ahead of a pocket's centre its exit gate sits, metres.
+        exit_gate_dist: f32 = 2_400.0,
+        /// How near a pocket's centre counts as inside it, metres.
+        room_radius: f32 = 12_000.0,
+        /// Reach for cracking a cache, metres (plus the ship's radius).
+        cache_range: f32 = 260.0,
+        /// Space beyond the star a system's extent always includes, metres.
+        extent_margin: f32 = 12_000.0,
+        /// Largest lift of a system off the galactic plane on the 3D map, map units.
+        map_lift: f32 = 7.0,
+        /// Command-camera turn per pixel dragged, radians.
+        look_drag: f32 = 0.005,
+        /// Seconds between economy ticks.
+        econ_tick: f32 = 3.0,
+        /// Length of a game day, seconds.
+        day_length: f32 = 300.0,
+        /// Notes the message log keeps.
+        log_length: usize = 40,
+        exposure: ExposureTweaks,
+        tune: TuneTweaks,
+        legend: LegendTweaks,
+        rubble: RubbleTweaks,
+        map_cam: MapCamTweaks,
+    }
 }
 
 pub type Id = u32;
@@ -69,15 +185,13 @@ pub struct Controls {
     /// Begin an active vent.
     pub vent: bool,
     /// Where the pilot wants the guns (world direction); zero = boresight.
-    /// Mounts gimbal toward it within `GIMBAL`.
+    /// Mounts gimbal toward it within the `world.gimbal` tweak.
     pub aim: Vec3,
 }
 
-// DECISION gimbal-8-degrees [deliberate]: Gun mounts and the mining beam swivel up to 0.14 rad (8 degrees) off the nose toward `Controls::aim`. Only the player sets an aim, from the cursor in pilot mode.
+// DECISION gimbal-8-degrees [deliberate]: Gun mounts and the mining beam swivel up to 0.14 rad (8 degrees) off the nose toward `Controls::aim` (tweak: world.gimbal). Only the player sets an aim, from the cursor in pilot mode.
 //   why: the hit lands where the cursor is rather than where the lagging nose is; 8 degrees is enough for that without making turning pointless.
 //   alt: gimbal NPC guns too (would change the combat balance).
-/// How far (radians) gun mounts swivel off the nose toward `Controls::aim`.
-pub const GIMBAL: f32 = 0.14;
 
 pub type Cargo = BTreeMap<Commodity, u32>;
 
@@ -202,29 +316,37 @@ pub enum WarpStage {
     Warp { from: Vec3, t: f32, dur: f32 },
 }
 
-// DECISION subsystem-exposure [inferred]: In TACS, engines are the easiest subsystem to hit after shields, weapons are harder, and the reactor hardest, at half the base chance.
+// DECISION subsystem-exposure [inferred]: In TACS, engines are the easiest subsystem to hit after shields, weapons are harder, and the reactor hardest, at half the base chance (tweak: world.exposure).
 //   why: the reactor is the high-value shot (1.5x damage taken), so it should be the hard one.
 /// Subsystems a targeting computer can single out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Assoc)]
 #[func(pub fn name(self) -> &'static str)]
-/// How hard it is to hit (multiplies the base chance).
-#[func(pub fn exposure(self) -> f32)]
 pub enum Subsystem {
-    #[assoc(name = "ENGINES", exposure = 0.85)]
+    #[assoc(name = "ENGINES")]
     Engines,
-    #[assoc(name = "WEAPONS", exposure = 0.7)]
+    #[assoc(name = "WEAPONS")]
     Weapons,
-    #[assoc(name = "SHIELDS", exposure = 0.9)]
+    #[assoc(name = "SHIELDS")]
     Shields,
-    #[assoc(name = "REACTOR", exposure = 0.5)]
+    #[assoc(name = "REACTOR")]
     Reactor,
 }
 
 impl Subsystem {
     pub const ALL: [Subsystem; 4] = [Subsystem::Engines, Subsystem::Weapons, Subsystem::Shields, Subsystem::Reactor];
+    /// How hard it is to hit (multiplies the base chance).
+    pub fn exposure(self) -> f32 {
+        let ExposureTweaks { engines, weapons, shields, reactor } = crate::tweak::tweaks().world.exposure;
+        match self {
+            Subsystem::Engines => engines,
+            Subsystem::Weapons => weapons,
+            Subsystem::Shields => shields,
+            Subsystem::Reactor => reactor,
+        }
+    }
 }
 
-// DECISION legendary-effect-pool [inferred]: Six legendary effects: Twinned, Vampiric, Explosive, Overcharged (+35% damage, +30% flux), Rapid (30% faster) and Lucky.
+// DECISION legendary-effect-pool [inferred]: Six legendary effects: Twinned, Vampiric, Explosive, Overcharged (+35% damage, +30% flux), Rapid (30% faster) and Lucky (tweaks: world.legend, combat.legend).
 /// What makes a legendary weapon legendary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Assoc)]
 #[func(pub fn name(self) -> &'static str)]
@@ -261,7 +383,7 @@ pub struct Legend {
     pub mutated: bool,
 }
 
-// DECISION weapon-tunes [inferred]: Each weapon takes one workshop tune: long barrel (+40% range), capacitor (+20% damage), coolant (-35% flux), loader (-25% cycle) or gyro (no spread, +10% damage), each built from salvaged components.
+// DECISION weapon-tunes [inferred]: Each weapon takes one workshop tune: long barrel (+40% range), capacitor (+20% damage), coolant (-35% flux), loader (-25% cycle) or gyro (no spread, +10% damage), each built from salvaged components (tweak: world.tune).
 //   why: one tune per gun keeps choices meaningful and stats readable.
 /// Workshop modifications, one per weapon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Assoc)]
@@ -359,24 +481,29 @@ impl Mount {
     /// The weapon's numbers with its workshop tune and legendary effect.
     pub fn stats(&self) -> WeaponStats {
         let mut s = self.kind.stats();
-        match self.tune {
-            Some(Tune::LongBarrel) => s.ttl *= 1.4,
-            Some(Tune::Capacitor) => s.damage *= 1.2,
-            Some(Tune::Coolant) => s.flux *= 0.65,
-            Some(Tune::Loader) => s.cooldown *= 0.75,
-            Some(Tune::Gyro) => {
-                s.spread *= 0.1;
-                s.damage *= 1.1;
+        // Most mounts are stock: only read the table when something bends the numbers.
+        if self.tune.is_some() || self.legend.is_some() {
+            let t = crate::tweak::tweaks();
+            let (tune, legend) = (&t.world.tune, &t.world.legend);
+            match self.tune {
+                Some(Tune::LongBarrel) => s.ttl *= tune.long_barrel_range,
+                Some(Tune::Capacitor) => s.damage *= tune.capacitor_damage,
+                Some(Tune::Coolant) => s.flux *= tune.coolant_flux,
+                Some(Tune::Loader) => s.cooldown *= tune.loader_cooldown,
+                Some(Tune::Gyro) => {
+                    s.spread *= tune.gyro_spread;
+                    s.damage *= tune.gyro_damage;
+                }
+                None => {}
             }
-            None => {}
-        }
-        match self.legend {
-            Some(LegendFx::Overcharged) => {
-                s.damage *= 1.35;
-                s.flux *= 1.3;
+            match self.legend {
+                Some(LegendFx::Overcharged) => {
+                    s.damage *= legend.overcharged_damage;
+                    s.flux *= legend.overcharged_flux;
+                }
+                Some(LegendFx::Rapid) => s.cooldown *= legend.rapid_cooldown,
+                _ => {}
             }
-            Some(LegendFx::Rapid) => s.cooldown *= 0.7,
-            _ => {}
         }
         s
     }
@@ -441,12 +568,8 @@ pub struct Station {
     pub stock: BTreeMap<Commodity, f32>,
 }
 
-// DECISION interaction-ranges [default]: You can dock within 420 m of a station and jump within 260 m of a gate.
-pub const STATION_RADIUS: f32 = 110.0;
-// DECISION warp-min [deliberate]: Warps must cover at least 2.5 km; shorter hops are flown.
-pub const WARP_MIN: f32 = 2_500.0;
-pub const DOCK_RANGE: f32 = 420.0;
-pub const GATE_RANGE: f32 = 260.0;
+// DECISION interaction-ranges [default]: You can dock within 420 m of a station and jump within 260 m of a gate (tweaks: world.dock_range, world.gate_range).
+// DECISION warp-min [deliberate]: Warps must cover at least 2.5 km; shorter hops are flown (tweak: world.warp_min).
 
 #[derive(Clone, Debug)]
 pub struct Gate {
@@ -478,16 +601,15 @@ impl Asteroid {
     }
 }
 
-/// Scenery rubble clusters scattered through each asteroid field.
-pub const RUBBLE_PER_FIELD: usize = 40;
-
 /// Where rubble cluster `k` of field `fi` sits and how it's turned at `time`
-/// (its rocks are `content::structures::debris_layout(k % 4)`).
+/// (its rocks are `content::structures::debris_layout(k % 4)`). A field has
+/// `world.rubble.per_field` clusters.
 pub fn rubble(f: &AsteroidField, fi: usize, k: usize, time: f64) -> (Vec3, Quat) {
+    let RubbleTweaks { flatten, spread, spin, yaw, .. } = crate::tweak::tweaks().world.rubble;
     let h = |axis: i64| crate::rng::hash01(0xdeb, fi as i64, k as i64, axis) * 2.0 - 1.0;
-    let off = Vec3::new(h(0), h(1) * 0.3, h(2));
-    let pos = f.center + off.normalize_or_zero() * f.radius * 1.15 * h(3).abs().sqrt();
-    (pos, Quat::from_rotation_y(time as f32 * 0.004 * h(4) + h(5) * 3.0))
+    let off = Vec3::new(h(0), h(1) * flatten, h(2));
+    let pos = f.center + off.normalize_or_zero() * f.radius * spread * h(3).abs().sqrt();
+    (pos, Quat::from_rotation_y(time as f32 * spin * h(4) + h(5) * yaw))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -525,8 +647,6 @@ pub struct Facility {
     /// Point-defence turrets built (0..=3).
     pub defense: u8,
 }
-
-pub const FACILITY_HP: f32 = 400.0;
 
 // ---- exploration ---------------------------------------------------------------
 
@@ -579,25 +699,24 @@ pub struct Site {
     pub expires: f64,
 }
 
-// DECISION deadspace-pockets [inferred]: A site's pockets lie far out in deadspace, 30 km apart, each reached by an acceleration gate from the last.
+// DECISION deadspace-pockets [inferred]: A site's pockets lie far out in deadspace, 30 km apart (tweak: world.pocket_gap), each reached by an acceleration gate from the last.
 //   why: pockets are separate arenas without needing separate systems.
-pub const POCKET_GAP: f32 = 30_000.0;
-pub const ACCEL_RANGE: f32 = 220.0;
 
 impl Site {
     pub fn found(&self) -> bool {
         self.scan >= 1.0
     }
     pub fn room_centre(&self, k: u8) -> Vec3 {
-        self.pocket + Vec3::Z * k as f32 * POCKET_GAP
+        self.pocket + Vec3::Z * k as f32 * crate::tweak::tweaks().world.pocket_gap
     }
     /// The acceleration gate out of pocket `k` (the last one leads home).
     pub fn exit_gate(&self, k: u8) -> Vec3 {
-        self.room_centre(k) + Vec3::new(0.0, 0.0, -2_400.0)
+        self.room_centre(k) + Vec3::new(0.0, 0.0, -crate::tweak::tweaks().world.exit_gate_dist)
     }
     /// Which pocket `p` is in, if any.
     pub fn room_at(&self, p: Vec3) -> Option<u8> {
-        (0..self.kind.rooms()).find(|&k| self.room_centre(k).distance(p) < 12_000.0)
+        let room_radius = crate::tweak::tweaks().world.room_radius;
+        (0..self.kind.rooms()).find(|&k| self.room_centre(k).distance(p) < room_radius)
     }
 }
 
@@ -639,8 +758,6 @@ pub struct Cache {
     /// Security left; spikes wear it down and at 0 the contents are lost.
     pub integrity: f32,
 }
-
-pub const CACHE_RANGE: f32 = 260.0;
 
 /// Two fleets meeting in anger.
 #[derive(Clone, Debug)]
@@ -959,12 +1076,12 @@ impl StarSystem {
     /// galactic plane, lifted a little above or below it.
     pub fn map3(&self) -> Vec3 {
         let h = ((self.map.x * 12.9898 + self.map.y * 78.233).sin() * 43758.547).fract();
-        Vec3::new(self.map.x - 50.0, h * 7.0, self.map.y - 30.0)
+        Vec3::new(self.map.x - 50.0, h * crate::tweak::tweaks().world.map_lift, self.map.y - 30.0)
     }
 
     /// Radius that holds every orbit, gate and station.
     pub fn extent(&self) -> f32 {
-        self.planets.iter().map(|p| p.orbit + p.radius).fold(self.star.radius + 12_000.0, f32::max)
+        self.planets.iter().map(|p| p.orbit + p.radius).fold(self.star.radius + crate::tweak::tweaks().world.extent_margin, f32::max)
     }
 }
 
@@ -1255,7 +1372,8 @@ pub struct MapView {
 
 impl MapView {
     pub fn new(sys: SysId) -> MapView {
-        let cam = MapCam { yaw: 0.4, pitch: 0.65, dist: 110_000.0, focus: Vec3::ZERO, roll: 0.0 };
+        let MapCamTweaks { yaw, pitch, dist } = crate::tweak::tweaks().world.map_cam;
+        let cam = MapCam { yaw, pitch, dist, focus: Vec3::ZERO, roll: 0.0 };
         MapView { scope: MapScope::System, sys, cam, shown: cam, sel: None, follow: false, closing: None }
     }
 }
@@ -1291,9 +1409,10 @@ pub fn look_rot(look: Vec3, up: Vec3, prev: Quat) -> Quat {
 /// round `up`, pitch toward or away from it, never quite over the pole.
 pub fn drag_look(look: Vec3, up: Vec3, prev: Quat, d: Vec2) -> Vec3 {
     let f = look.normalize_or(Vec3::NEG_Z);
-    let yawed = Quat::from_axis_angle(up, -d.x * 0.005) * f;
+    let k = crate::tweak::tweaks().world.look_drag;
+    let yawed = Quat::from_axis_angle(up, -d.x * k) * f;
     let right = yawed.cross(up).try_normalize().unwrap_or_else(|| prev * Vec3::X);
-    let pitched = Quat::from_axis_angle(right, -d.y * 0.005) * yawed;
+    let pitched = Quat::from_axis_angle(right, -d.y * k) * yawed;
     if pitched.dot(up).abs() < 0.995 { pitched } else { yawed }
 }
 
@@ -1357,12 +1476,8 @@ pub struct Tacs {
     pub queue: Vec<Subsystem>,
 }
 
-// DECISION tacs-cost [inferred]: TACS slows the sim to 6% speed, and each queued shot costs 25 of 100 action points, so a full bar buys four shots.
+// DECISION tacs-cost [inferred]: TACS slows the sim to 6% speed, and each queued shot costs 25 of 100 action points, so a full bar buys four shots (tweaks: tacs.time_scale, tacs.cost).
 //   why: VATS-like: a powerful burst you can't use constantly.
-/// Action points per queued TACS shot.
-pub const TACS_COST: f32 = 25.0;
-/// Sim speed while TACS is up.
-pub const TACS_TIME: f32 = 0.06;
 
 // ---- the world ---------------------------------------------------------------------
 
@@ -1404,18 +1519,20 @@ pub struct Timers {
     pub raid: f32,
 }
 
-// DECISION game-time [default]: The economy ticks every 3 s, and a game day is 5 real minutes.
-pub const ECON_TICK: f32 = 3.0;
-pub const DAY_LENGTH: f64 = 300.0;
+// DECISION game-time [default]: The economy ticks every 3 s, and a game day is 5 real minutes (tweaks: world.econ_tick, world.day_length).
+/// Length of a game day, seconds.
+pub fn day_length() -> f64 {
+    crate::tweak::tweaks().world.day_length as f64
+}
 
 impl World {
     /// Which generation of ship designs the bureaus are on.
     pub fn generation(&self) -> u32 {
-        self.day() / super::design::GENERATION_DAYS
+        self.day() / crate::tweak::tweaks().design.generation_days
     }
 
     pub fn day(&self) -> u32 {
-        (self.time / DAY_LENGTH) as u32
+        (self.time / day_length()) as u32
     }
 
     pub fn player_ship(&self) -> Option<&Ship> {
@@ -1446,8 +1563,9 @@ impl World {
     /// Append a message to the player's log.
     pub fn note(mut self, text: impl Into<Rc<str>>, color: Vec3) -> World {
         self.view.notes.push(Note { t: self.time, text: text.into(), color });
-        // DECISION log-length [default]: The message log keeps the last 40 notes.
-        while self.view.notes.len() > 40 {
+        // DECISION log-length [default]: The message log keeps the last 40 notes (tweak: world.log_length).
+        let keep = crate::tweak::tweaks().world.log_length;
+        while self.view.notes.len() > keep {
             self.view.notes.remove(0);
         }
         self
@@ -1531,13 +1649,14 @@ impl World {
 
     /// Rough size of a target (its bulk, for keeping range off its surface).
     pub fn target_radius(&self, t: Target) -> f32 {
+        let tw = crate::tweak::tweaks();
         match t {
             Target::Ship(id) => self.ships.get(&id).map_or(10.0, |s| s.stats().radius),
-            Target::Station(_) => STATION_RADIUS,
-            Target::Gate(_) => 90.0,
+            Target::Station(_) => tw.world.station_radius,
+            Target::Gate(_) => tw.world.gate_radius,
             Target::Asteroid(id) => self.asteroids.get(&id).map_or(20.0, |a| a.radius),
             Target::Planet(sys, i) => self.planet(sys, i).map_or(1_000.0, |p| p.radius),
-            Target::Facility(_) => 30.0,
+            Target::Facility(_) => tw.world.facility_radius,
             Target::Field(f) => self.galaxy.fields.get(f as usize).map_or(800.0, |f| f.radius),
             _ => 10.0,
         }

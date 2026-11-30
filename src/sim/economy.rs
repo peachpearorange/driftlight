@@ -79,10 +79,10 @@ pub fn produce(st: Station) -> Station {
 
 pub fn economy(w: World, dt: f32) -> World {
     let t = w.timers.economy + dt;
-    if t < ECON_TICK {
+    if t < crate::tweak::tweaks().world.econ_tick {
         return World { timers: Timers { economy: t, ..w.timers }, ..w };
     }
-    World { stations: map_vals(w.stations, |_, s| produce(s)), timers: Timers { economy: t - ECON_TICK, ..w.timers }, ..w }
+    World { stations: map_vals(w.stations, |_, s| produce(s)), timers: Timers { economy: t - crate::tweak::tweaks().world.econ_tick, ..w.timers }, ..w }
 }
 
 pub fn add_cargo(c: Cargo, item: Commodity, qty: i64) -> Cargo {

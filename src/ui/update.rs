@@ -33,12 +33,12 @@ pub fn may_dock(w: &World, st: &Station) -> Result<(), String> {
 
 pub fn nearest_station(w: &World) -> Option<&Station> {
     let s = w.player_ship()?;
-    min_by_f32(w.stations.values().filter(|st| st.system == s.system && st.pos.distance(s.body.pos) < DOCK_RANGE), |st| st.pos.distance(s.body.pos))
+    min_by_f32(w.stations.values().filter(|st| st.system == s.system && st.pos.distance(s.body.pos) < crate::tweak::tweaks().world.dock_range), |st| st.pos.distance(s.body.pos))
 }
 
 pub fn nearest_gate(w: &World) -> Option<&Gate> {
     let s = w.player_ship()?;
-    w.gates.values().find(|g| g.system == s.system && g.pos.distance(s.body.pos) < GATE_RANGE)
+    w.gates.values().find(|g| g.system == s.system && g.pos.distance(s.body.pos) < crate::tweak::tweaks().world.gate_range)
 }
 
 fn dock(w: World) -> World {

@@ -6,19 +6,31 @@ use crate::fp::Pipe;
 use glam::{Quat, Vec3};
 
 crate::tweaks! {
-    pub struct Tweaks {}
+    pub struct Tweaks {
+        /// How far inside the return gate a jump arrives, metres.
+        arrival: f32 = 380.0,
+        /// Speed on arrival, m/s.
+        arrival_speed: f32 = 40.0,
+        /// Arrival point when the system has no return gate, metres from the star.
+        no_gate_arrival: f32 = 4_000.0,
+        /// Jump flash: seconds.
+        flash_time: f32 = 0.8,
+        /// Jump flash: size, metres.
+        flash_size: f32 = 60.0,
+    }
 }
 
-// DECISION gate-arrival [inferred]: Jumping puts you 380 m inside the destination's return gate, facing in toward the star and moving slowly. Wingmen and escorts follow; the target is cleared and the route advances.
+// DECISION gate-arrival [inferred]: Jumping puts you 380 m inside the destination's return gate, facing in toward the star and moving slowly (tweak: nav). Wingmen and escorts follow; the target is cleared and the route advances.
 /// Arrival point: just inside the destination's return gate, facing in.
 pub fn arrival(w: &World, from: SysId, to: SysId) -> (Vec3, Quat) {
+    let k = crate::tweak::tweaks().nav.clone();
     match w.gate_between(to, from) {
         Some(g) => {
             let inward = (-g.pos).normalize_or(Vec3::Z);
-            let pos = g.pos + inward * 380.0;
+            let pos = g.pos + inward * k.arrival;
             (pos, Quat::from_rotation_arc(Vec3::NEG_Z, inward))
         }
-        None => (Vec3::new(4_000.0, 0.0, 0.0), Quat::IDENTITY),
+        None => (Vec3::new(k.no_gate_arrival, 0.0, 0.0), Quat::IDENTITY),
     }
 }
 
@@ -28,9 +40,10 @@ pub fn jump(w: World, ship: Id, gate: Id) -> World {
         return w;
     }
     let (pos, rot) = arrival(&w, g.system, g.to);
-    let flash = |sys, p| fx(sys, FxKind::Flash, p, Vec3::ZERO, 0.8, 60.0, glam::Vec3::new(0.6, 0.5, 1.0));
+    let k = crate::tweak::tweaks().nav.clone();
+    let flash = |sys, p| fx(sys, FxKind::Flash, p, Vec3::ZERO, k.flash_time, k.flash_size, glam::Vec3::new(0.6, 0.5, 1.0));
     let is_player = s.is_player();
-    let w = w.with_ship(ship, |s| Ship { system: g.to, body: Body { pos, rot, vel: rot * Vec3::NEG_Z * 40.0, spin: Vec3::ZERO }, ..s });
+    let w = w.with_ship(ship, |s| Ship { system: g.to, body: Body { pos, rot, vel: rot * Vec3::NEG_Z * k.arrival_speed, spin: Vec3::ZERO }, ..s });
     let w = events::apply_all(w, vec![flash(g.system, g.pos), flash(g.to, pos)]);
     if !is_player {
         return w;

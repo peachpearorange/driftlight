@@ -1587,7 +1587,7 @@ fn scene(w: &World, cam: &CamMats, sys: &StarSystem) -> Vec<Item> {
     let rubble = range.rubble;
     v.extend(sys.fields.iter().flat_map(|&fi| {
         let f = &w.galaxy.fields[fi];
-        (0..crate::sim::world::RUBBLE_PER_FIELD).filter_map(move |k| {
+        (0..crate::tweak::tweaks().world.rubble.per_field).filter_map(move |k| {
             let (pos, spin) = crate::sim::world::rubble(f, fi, k, w.time);
             visible(cam, pos, 200.0, rubble).then(|| item(ModelKey::Debris((k % 4) as u8), cam, pos, spin, 1.0))
         })
