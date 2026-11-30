@@ -2,26 +2,41 @@
 //! modules. Switching one on is `activate`; `tick` keeps them running
 //! (targets in range, flux paid) and applies their effects.
 
-use super::combat::{hostile, MINE_RANGE};
+use super::combat::hostile;
 use super::data::*;
 use super::design::Activation;
 use super::world::*;
 use glam::Vec3;
 
 crate::tweaks! {
-    pub struct Tweaks {}
+    pub struct Tweaks {
+        /// How far off the nose hotbar guns track a target, radians.
+        track: f32 = 0.6,
+        /// Hotbar reach of missiles, metres.
+        missile_range: f32 = 4_000.0,
+        /// Gun reach, share of how far a shot flies.
+        gun_reach: f32 = 0.95,
+        /// A targeted ability holds its lock out to this many times its range.
+        range_slack: f32 = 1.1,
+        /// How far the micro jump drive blinks the ship, metres.
+        micro_jump: f32 = 6_000.0,
+        /// Hull repairer: hull restored, share of maximum.
+        repair_hull: f32 = 0.25,
+        /// Hull repairer: each subsystem restored, share.
+        repair_subsys: f32 = 0.3,
+        /// Remote repairer: hull mended per second.
+        remote_repair: f32 = 7.0,
+        /// A stasis web's top-speed factor (webs multiply).
+        web: f32 = 0.5,
+    }
 }
 
 const WARN: Vec3 = Vec3::new(1.0, 0.55, 0.4);
 const INFO: Vec3 = Vec3::new(0.7, 0.9, 1.0);
 
-// DECISION turret-tracking [deliberate]: Guns switched on from the hotbar fire themselves at the target whenever it's within 0.6 rad (34 degrees) of the nose and in range, leading it. Under the cursor (direct control) they still swivel only `GIMBAL`.
+// DECISION turret-tracking [deliberate]: Guns switched on from the hotbar fire themselves at the target whenever it's within 0.6 rad (34 degrees) of the nose and in range, leading it (tweak: modules.track). Under the cursor (direct control) they still swivel only the gimbal.
 //   why: EVE-style targeted guns let you fight from an orbit or keep-at-range without flying every shot; the cone keeps facing the enemy worthwhile.
 //   alt: fully omnidirectional turrets (would make NPCs, who aim with the nose, far weaker).
-/// How far off the nose hotbar guns can track a target.
-pub const TRACK: f32 = 0.6;
-/// Missile reach for the hotbar: they chase for six seconds.
-pub const MISSILE_RANGE: f32 = 4_000.0;
 
 /// What's on a ship's hotbar, in order: guns, missiles, mining beam, then
 /// the active modules as fitted.
@@ -40,7 +55,8 @@ pub fn hotbar(s: &Ship) -> Vec<Ability> {
 
 /// Reach of the ship's direct-fire guns.
 pub fn gun_range(s: &Ship) -> f32 {
-    s.mounts.iter().map(|m| m.stats()).filter(|w| !w.guided()).map(|w| w.speed * w.ttl * 0.95).fold(0.0, f32::max)
+    let reach = crate::tweak::tweaks().modules.gun_reach;
+    s.mounts.iter().map(|m| m.stats()).filter(|w| !w.guided()).map(|w| w.speed * w.ttl * reach).fold(0.0, f32::max)
 }
 
 pub fn module_of(s: &Ship, a: Ability) -> Option<ModuleKind> {
@@ -53,8 +69,8 @@ pub fn module_of(s: &Ship, a: Ability) -> Option<ModuleKind> {
 pub fn activation(s: &Ship, a: Ability) -> Activation {
     match a {
         Ability::Guns => Activation::Targeted { range: gun_range(s), flux: 0.0 },
-        Ability::Missiles => Activation::Targeted { range: MISSILE_RANGE, flux: 0.0 },
-        Ability::Mining => Activation::Targeted { range: MINE_RANGE, flux: 0.0 },
+        Ability::Missiles => Activation::Targeted { range: crate::tweak::tweaks().modules.missile_range, flux: 0.0 },
+        Ability::Mining => Activation::Targeted { range: crate::tweak::tweaks().combat.mine_range, flux: 0.0 },
         Ability::Module(_) => module_of(s, a).map_or(Activation::Passive, |m| m.activation()),
     }
 }
@@ -161,18 +177,20 @@ pub fn activate(w: World, id: Id, a: Ability, t: Option<Target>) -> World {
             if s.flux + flux > st.flux_cap || s.overload > 0.0 {
                 return say(w, &s, format!("{name}: not enough flux."), WARN);
             }
+            let tw = crate::tweak::tweaks();
+            let k = &tw.modules;
             let fired = match module_of(&s, a) {
-                // DECISION micro-jump [deliberate]: The micro jump drive blinks the ship 6 km along its nose, keeping its speed; a warp disruptor stops it.
+                // DECISION micro-jump [deliberate]: The micro jump drive blinks the ship 6 km along its nose (tweak: modules.micro_jump), keeping its speed; a warp disruptor stops it.
                 //   why: a one-off escape or gap-closer, the EVE MJD without the spool-up.
                 Some(ModuleKind::MicroJumpDrive) if s.pinned => return say(w, &s, "Micro jump disrupted!".into(), WARN),
                 Some(ModuleKind::MicroJumpDrive) => {
-                    let to = s.body.pos + s.body.forward() * 6_000.0;
+                    let to = s.body.pos + s.body.forward() * k.micro_jump;
                     let w = super::events::apply(w, super::events::fx(s.system, FxKind::Flash, s.body.pos, Vec3::ZERO, 0.6, st.radius * 4.0, Vec3::new(0.5, 0.8, 1.0)));
                     let w = w.with_ship(id, |sh| Ship { body: Body { pos: to, ..sh.body }, ..sh });
                     super::events::apply(w, super::events::fx(s.system, FxKind::Flash, to, Vec3::ZERO, 0.6, st.radius * 4.0, Vec3::new(0.5, 0.8, 1.0)))
                 }
-                // DECISION hull-repairer [deliberate]: The hull repairer restores a quarter of the hull and 30% of each subsystem at once, every 30 s.
-                Some(ModuleKind::HullRepairer) => w.with_ship(id, |sh| Ship { hull: (sh.hull + st.hull * 0.25).min(st.hull), subsys: sh.subsys.map(|x| (x + 0.3).min(1.0)), ..sh }),
+                // DECISION hull-repairer [deliberate]: The hull repairer restores a quarter of the hull and 30% of each subsystem at once, every 30 s (tweaks: modules.repair_hull, modules.repair_subsys, design.activation.hull_repairer_cooldown).
+                Some(ModuleKind::HullRepairer) => w.with_ship(id, |sh| Ship { hull: (sh.hull + st.hull * k.repair_hull).min(st.hull), subsys: sh.subsys.map(|x| (x + k.repair_subsys).min(1.0)), ..sh }),
                 _ => return w,
             };
             fired.with_ship(id, |sh| Ship { flux: sh.flux + flux, cooldowns: sh.cooldowns.iter().copied().filter(|c| c.0 != a).chain([(a, cd)]).collect(), ..sh })
@@ -214,6 +232,8 @@ pub fn tick(w: World, dt: f32) -> World {
         return w;
     }
     let docked = !matches!(w.view.mode, Mode::Flight | Mode::Map);
+    let tw = crate::tweak::tweaks();
+    let k = &tw.modules;
     // Pass 1: each ship's own upkeep; collect what lands on others.
     let mut webs: Vec<Id> = vec![];
     let mut pins: Vec<Id> = vec![];
@@ -245,7 +265,7 @@ pub fn tick(w: World, dt: f32) -> World {
                 };
                 if let Some(t) = t {
                     match reach(&w, &s, t) {
-                        Some(d) if d <= range * 1.1 => {}
+                        Some(d) if d <= range * k.range_slack => {}
                         Some(_) => {
                             dropped.push((label(&s, a), "target out of range"));
                             return false;
@@ -269,7 +289,7 @@ pub fn tick(w: World, dt: f32) -> World {
             match module_of(&s, a) {
                 Some(ModuleKind::StasisWebifier) => webs.push(t),
                 Some(ModuleKind::WarpDisruptor) => pins.push(t),
-                Some(ModuleKind::RemoteRepairer) => heals.push((t, 7.0 * dt)),
+                Some(ModuleKind::RemoteRepairer) => heals.push((t, k.remote_repair * dt)),
                 _ => {}
             }
         }
@@ -285,12 +305,12 @@ pub fn tick(w: World, dt: f32) -> World {
     // Pass 2: effects on their targets. Everything touched last tick is
     // reset first.
     let touched: Vec<Id> = w.ships.values().filter(|s| s.webbed != 1.0 || s.pinned).map(|s| s.id).chain(webs.iter().copied()).chain(pins.iter().copied()).collect();
-    // DECISION stasis-web [deliberate]: A stasis web halves its target's top speed; two webs stack to a quarter. Remote repairers mend 7 hull a second.
+    // DECISION stasis-web [deliberate]: A stasis web halves its target's top speed; two webs stack to a quarter. Remote repairers mend 7 hull a second (tweaks: modules.web, modules.remote_repair).
     for id in touched {
         let n = webs.iter().filter(|&&x| x == id).count() as i32;
         let pinned = pins.contains(&id);
         let was = w.ships.get(&id).map(|s| (s.pinned, s.warp));
-        w = w.with_ship(id, |s| Ship { webbed: 0.5f32.powi(n), pinned, ..s });
+        w = w.with_ship(id, |s| Ship { webbed: k.web.powi(n), pinned, ..s });
         if let Some((false, Some(Warp { stage: WarpStage::Align, .. }))) = was {
             if pinned {
                 w = w.with_ship(id, |s| Ship { warp: None, ..s });

@@ -126,7 +126,7 @@ fn model_picks(w: &World, me: &Ship, cam: &CamMats, sc: &Screen, all: &[(Target,
             }
             let p = cam.project(pos, sc.size())?;
             let size = match t {
-                Target::Station(_) => STATION_RADIUS * 0.75,
+                Target::Station(_) => crate::tweak::tweaks().world.station_radius * 0.75,
                 Target::Gate(_) => 90.0,
                 Target::Creature(_) => 40.0,
                 _ => w.target_radius(t) * 0.9,
@@ -317,7 +317,7 @@ fn flight(w: &World, sc: &Screen, cam: &CamMats) -> Vec<Widget> {
         if matches!(t, Target::Gate(_)) && nearest_gate(w).is_some() {
             acts.push(("JUMP".into(), Msg::Jump, true));
         }
-        let far = w.target_system(t) == Some(me.system) && w.target_pos(t).is_some_and(|p| p.distance(me.body.pos) - w.target_radius(t) > WARP_MIN);
+        let far = w.target_system(t) == Some(me.system) && w.target_pos(t).is_some_and(|p| p.distance(me.body.pos) - w.target_radius(t) > crate::tweak::tweaks().world.warp_min);
         if far {
             acts.push(("WARP".into(), Msg::WarpTo(t, 0.0), me.warp.is_none()));
         }
@@ -649,11 +649,11 @@ fn tacs_panel(w: &World, me: &Ship, t: &Tacs, sc: &Screen, cam: &CamMats) -> Vec
         let p = tacs::chance(w, me, o, sub);
         let queued = t.queue.iter().filter(|&&q| q == sub).count();
         let label = format!("{} {:<8}{:>3.0}%{}", i + 1, sub.name(), p * 100.0, if queued > 0 { format!(" X{}", queued) } else { String::new() });
-        v.push(button(Rect::new(r.x + 3.0 * s, y - s, 112.0 * s, l - s), label, Msg::TacsQueue(sub), w.player.ap >= TACS_COST * (t.queue.len() + 1) as f32));
+        v.push(button(Rect::new(r.x + 3.0 * s, y - s, 112.0 * s, l - s), label, Msg::TacsQueue(sub), w.player.ap >= crate::tweak::tweaks().tacs.cost * (t.queue.len() + 1) as f32));
         v.extend(bar(Rect::new(r.x + 120.0 * s, y + s, 54.0 * s, 6.0 * s), o.subsys[i], if o.subsys[i] <= 0.0 { BAD } else { HULL_C }));
     }
     let y = r.y + 4.0 * s + l * 5.0;
-    let left = w.player.ap - TACS_COST * t.queue.len() as f32;
+    let left = w.player.ap - crate::tweak::tweaks().tacs.cost * t.queue.len() as f32;
     v.push(text(r.x + 4.0 * s, y, format!("AP {:.0}  QUEUED {}", left.max(0.0), t.queue.len()), AP_C));
     v.extend(bar(Rect::new(r.x + 100.0 * s, y + s, 74.0 * s, 6.0 * s), left.max(0.0) / 100.0, AP_C));
     v.push(button(Rect::new(r.x + 3.0 * s, y + l - s, 84.0 * s, l - s), "[V] EXECUTE", Msg::Tacs, !t.queue.is_empty()));
@@ -750,7 +750,7 @@ fn status(w: &World, me: &Ship, sc: &Screen) -> Vec<Widget> {
     };
     v.extend(labelled(x, y + 2.0 * l, s, Icon::Shield, shield_t, shield_c));
     // Weapons: one icon per mount, dimmed while reloading.
-    let ammo = held(me, Commodity::Munitions) * crate::sim::combat::SALVO_PER_MUNITION;
+    let ammo = held(me, Commodity::Munitions) * crate::tweak::tweaks().combat.salvo_per_munition;
     for (i, m) in me.mounts.iter().enumerate() {
         let ready = m.cooldown <= 0.0 && me.overload <= 0.0;
         let tint = if ready { Vec4::ONE } else { Vec4::new(0.5, 0.5, 0.55, 0.8) };

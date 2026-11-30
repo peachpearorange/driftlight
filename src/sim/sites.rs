@@ -33,7 +33,9 @@ const SITE_TICK: f32 = 20.0;
 // DECISION site-lifetime [inferred]: Sites last about three game days (give or take 30%), but never vanish while you're in or near them; a cleared site fades within half a day.
 //   why: the map refreshes, and sites don't disappear mid-run.
 /// How long a site lingers before the galaxy forgets it.
-const SITE_LIFE: f64 = DAY_LENGTH * 3.0;
+fn site_life() -> f64 {
+    day_length() * 3.0
+}
 
 const GOLD: Vec3 = Vec3::new(1.0, 0.85, 0.4);
 const INFO: Vec3 = Vec3::new(0.7, 0.9, 1.0);
@@ -73,7 +75,7 @@ pub fn spawn_site(w: World, sys: SysId, kind: SiteKind, at: Option<Vec3>) -> Wor
             pocket: up * 160_000.0,
             spawned: 0,
             cleared: 0,
-            expires: now + SITE_LIFE * g.range(0.7, 1.3) as f64,
+            expires: now + site_life() * g.range(0.7, 1.3) as f64,
         }
     });
     let w = World { sites: w.sites.update(id, site.clone()), ..w };
@@ -251,11 +253,11 @@ fn wake(w: World) -> World {
 pub fn gate_here(w: &World) -> Option<(Site, Option<u8>)> {
     let me = w.player_ship()?;
     w.sites.values().filter(|s| s.system == me.system && s.kind.rooms() > 0 && s.found()).find_map(|s| {
-        if s.pos.distance(me.body.pos) < ACCEL_RANGE {
+        if s.pos.distance(me.body.pos) < crate::tweak::tweaks().world.accel_range {
             return Some((s.clone(), None));
         }
         let k = s.room_at(me.body.pos)?;
-        (s.exit_gate(k).distance(me.body.pos) < ACCEL_RANGE).then(|| (s.clone(), Some(k)))
+        (s.exit_gate(k).distance(me.body.pos) < crate::tweak::tweaks().world.accel_range).then(|| (s.clone(), Some(k)))
     })
 }
 
@@ -301,7 +303,7 @@ pub fn accelerate(w: World, site: &Site, from: Option<u8>) -> World {
 /// The cache within reach of the player, if any.
 pub fn cache_here(w: &World) -> Option<&Cache> {
     let me = w.player_ship()?;
-    crate::fp::min_by_f32(w.caches.values().filter(|c| c.system == me.system && c.pos.distance(me.body.pos) < CACHE_RANGE + me.stats().radius), |c| c.pos.distance(me.body.pos))
+    crate::fp::min_by_f32(w.caches.values().filter(|c| c.system == me.system && c.pos.distance(me.body.pos) < crate::tweak::tweaks().world.cache_range + me.stats().radius), |c| c.pos.distance(me.body.pos))
 }
 
 pub fn start_cracking(w: World, id: Id) -> World {
@@ -364,7 +366,7 @@ fn crack(w: World, dt: f32) -> World {
     let stop = |w: World, why: &str| w.with_player(|p| Player { cracking: None, ..p }).note(why.to_string(), WARN);
     let Some(c) = w.caches.get(&id).cloned() else { return w.with_player(|p| Player { cracking: None, ..p }) };
     let Some(me) = w.player_ship().cloned() else { return w };
-    if w.view.mode != Mode::Flight || me.system != c.system || c.pos.distance(me.body.pos) > CACHE_RANGE + me.stats().radius + 40.0 {
+    if w.view.mode != Mode::Flight || me.system != c.system || c.pos.distance(me.body.pos) > crate::tweak::tweaks().world.cache_range + me.stats().radius + 40.0 {
         return stop(w, "Cracking interrupted: out of range.");
     }
     // DECISION hold-still-to-crack [deliberate]: Cracking a cache needs you to stay within range and almost still. Relic and data caches throw security spikes that wear down integrity, and at zero the contents are destroyed. Analyzers and engineers crack faster and soften the spikes.
@@ -410,7 +412,7 @@ fn completion(w: World) -> World {
         .cloned()
         .collect();
     done.into_iter().fold(w, |w, s| {
-        let w = World { sites: crate::fp::update(w.sites, &s.id, |x| Site { cleared: 1, expires: x.expires.min(w.time + DAY_LENGTH * 0.5), ..x }), ..w };
+        let w = World { sites: crate::fp::update(w.sites, &s.id, |x| Site { cleared: 1, expires: x.expires.min(w.time + day_length() * 0.5), ..x }), ..w };
         let msg = match s.kind {
             SiteKind::Wrecks | SiteKind::Ruins => return w,
             _ => format!("{} is cleared. Crack the strongbox and claim the spoils.", s.name),

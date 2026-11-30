@@ -230,7 +230,7 @@ pub fn on_ship_lost(w: World, s: &Ship, by: Id) -> World {
     let name = s.name.clone();
     // DECISION wingmen-eject [deliberate]: Wingmen never die: when their ship is destroyed they eject, and they relaunch beside you 0.4 game days later.
     //   why: companions you've built affinity with shouldn't be lost to one bad fight.
-    let wingmen = w.player.wingmen.iter().map(|m| if m.ship == Some(s.id) { Wingman { ship: None, down_until: t + DAY_LENGTH * 0.4, ..m.clone() } } else { m.clone() }).collect();
+    let wingmen = w.player.wingmen.iter().map(|m| if m.ship == Some(s.id) { Wingman { ship: None, down_until: t + day_length() * 0.4, ..m.clone() } } else { m.clone() }).collect();
     w.with_player(|p| Player { wingmen, ..p }).note(format!("{} ejects! They'll be back in the fight before long.", name), Vec3::new(1.0, 0.6, 0.4))
 }
 

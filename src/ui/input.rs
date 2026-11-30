@@ -228,7 +228,7 @@ pub fn aim_point(mouse: Vec2, screen: Vec2) -> Vec2 {
 /// How far the aim pip may stray from the centre, in screen heights.
 pub const AIM_CAP: f32 = 0.11;
 
-// DECISION cursor-aim [deliberate]: Under direct control the guns aim along the ray under the aim pip (the capped cursor), out to the target's range if the ray passes within about 14 degrees of it, else 900 m; mounts swivel up to `GIMBAL` toward that.
+// DECISION cursor-aim [deliberate]: Under direct control the guns aim along the ray under the aim pip (the capped cursor), out to the target's range if the ray passes within about 14 degrees of it, else 900 m; mounts swivel up to the gimbal (tweak: world.gimbal) toward that.
 //   why: what's under the cursor is what gets hit, so the aim never waits on the ship (or the camera) to finish turning.
 /// Where the pointer aims the guns under direct control: along the ray under the
 /// cursor, out to the target if the ray passes near it, else a set range.

@@ -20,7 +20,468 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 crate::tweaks! {
-    pub struct Tweaks {}
+    /// How the job bends a design's genome (gene shifts, each in 0..1 units).
+    pub struct BendTweaks {
+        /// Fighter: length.
+        fighter_elong: f32 = -0.1,
+        /// Fighter: blades rather than pods.
+        fighter_splay: f32 = 0.3,
+        /// Fighter: attachments.
+        fighter_branch: f32 = 0.15,
+        /// Fighter: attachment depth.
+        fighter_depth: f32 = -0.2,
+        /// Courier: length.
+        courier_elong: f32 = 0.12,
+        /// Courier: surface detail.
+        courier_detail: f32 = -0.1,
+        /// Courier: attachment depth.
+        courier_depth: f32 = -0.25,
+        /// Gunship: attachment depth.
+        gunship_depth: f32 = 0.05,
+        /// Hauler: length.
+        hauler_elong: f32 = 0.15,
+        /// Hauler: attachments.
+        hauler_branch: f32 = 0.3,
+        /// Hauler: blades rather than pods.
+        hauler_splay: f32 = -0.4,
+        /// Hauler: child size.
+        hauler_decay: f32 = 0.15,
+        /// Hauler: squareness.
+        hauler_square: f32 = 0.15,
+        /// Miner: squareness.
+        miner_square: f32 = 0.15,
+        /// Miner: surface detail.
+        miner_detail: f32 = 0.15,
+        /// Miner: attachments.
+        miner_branch: f32 = 0.1,
+        /// Capital: attachment depth.
+        capital_depth: f32 = 0.3,
+        /// Capital: length.
+        capital_elong: f32 = 0.1,
+        /// Capital: surface detail.
+        capital_detail: f32 = 0.2,
+        /// Capital: attachments.
+        capital_branch: f32 = 0.1,
+        /// Attachment depth added per tier.
+        tier_depth: f32 = 0.08,
+    }
+}
+
+crate::tweaks! {
+    /// Gene thresholds that decide which form a genome reads as (checked in this order).
+    pub struct FormRuleTweaks {
+        /// Disc: length below this.
+        disc_elong: f32 = 0.15,
+        /// Ring: ring gene above this...
+        ring_ring: f32 = 0.72,
+        /// ...and symmetry above this.
+        ring_sym: f32 = 0.6,
+        /// Spindle: strut spread above this...
+        spindle_spread: f32 = 0.6,
+        /// ...and attachments above this.
+        spindle_branch: f32 = 0.35,
+        /// Twin: attachments above this...
+        twin_branch: f32 = 0.6,
+        /// ...splay below this...
+        twin_splay: f32 = 0.4,
+        /// ...child size above this...
+        twin_decay: f32 = 0.55,
+        /// ...and symmetry below this.
+        twin_sym: f32 = 0.6,
+        /// Cluster: attachments above this...
+        cluster_branch: f32 = 0.55,
+        /// ...splay below this...
+        cluster_splay: f32 = 0.4,
+        /// ...and rounding above this.
+        cluster_round: f32 = 0.5,
+        /// Delta: height below this...
+        delta_flat: f32 = 0.35,
+        /// ...and nose width below this.
+        delta_nose: f32 = 0.35,
+        /// Block: squareness above this.
+        block_square: f32 = 0.7,
+    }
+}
+
+crate::tweaks! {
+    /// How strongly each motif scores from the genes it reads.
+    pub struct MotifScoreTweaks {
+        /// Attachments read as blades above this splay (else pods).
+        blade_splay: f32 = 0.4,
+        /// Attachments count only above this branch gene.
+        min_branch: f32 = 0.2,
+        /// Weight of the sleek (long, plain) score.
+        sleek: f32 = 1.3,
+        /// Weight of the armoured (square, sharp, tall) score.
+        armoured: f32 = 2.0,
+        /// Weight of the industrial (detailed, square) score.
+        industrial: f32 = 1.4,
+        /// Weight of the spined (swept blades, faceted) score.
+        spined: f32 = 1.6,
+        /// Weight of the winged (splayed blades) score.
+        winged: f32 = 0.95,
+        /// Weight of the podded (pods along the body) score.
+        podded: f32 = 0.9,
+        /// Weight of the ringed (the ring gene) score.
+        ringed: f32 = 1.2,
+        /// Subtracted from the ringed score.
+        ringed_offset: f32 = 0.3,
+        /// Weight of the organic (round, smooth) score.
+        organic: f32 = 1.4,
+        /// Weight of the monolithic (square, unbranched) score.
+        monolith: f32 = 1.4,
+        /// Weight of the chromed (the faction's metal) score.
+        chrome: f32 = 1.2,
+        /// Weight of the ceramic (plain, wide-nosed) score.
+        ceramic: f32 = 0.8,
+        /// Weight of the asymmetric (the asymmetry gene) score.
+        asymmetric: f32 = 1.1,
+        /// Subtracted from the asymmetric score.
+        asymmetric_offset: f32 = 0.3,
+        /// Weight of the stacked (deep, tall) score.
+        stacked: f32 = 1.2,
+        /// Weight of the trussed (strut spread) score.
+        trussed: f32 = 1.1,
+        /// Subtracted from the trussed score.
+        trussed_offset: f32 = 0.15,
+        /// Weight of the bulbous (round, big children) score.
+        bulbous: f32 = 1.6,
+        /// Weight of the hammerhead (wide square nose) score.
+        hammerhead: f32 = 1.3,
+        /// Weight of the crystalline (faceted, sharp, not square) score.
+        crystal: f32 = 2.2,
+        /// A motif shows when it scores above this.
+        threshold: f32 = 0.55,
+        /// Most motifs a design shows.
+        max: usize = 3,
+    }
+}
+
+crate::tweaks! {
+    /// One tier of a role's baseline hull.
+    pub struct HullTweaks {
+        /// Collision and gameplay radius, metres.
+        radius: f32,
+        /// Hull points.
+        hull: f32,
+        /// Flux capacity.
+        flux_cap: f32,
+        /// Flux dissipation per second.
+        flux_diss: f32,
+        /// Top speed, m/s.
+        speed: f32,
+        /// Acceleration, m/s².
+        accel: f32,
+        /// Turn rate, rad/s.
+        turn: f32,
+        /// Internal volume, m³.
+        hold: f32,
+        /// High slots.
+        high: u32,
+        /// Mid slots.
+        mid: u32,
+        /// Low slots.
+        low: u32,
+        /// Powergrid, MW.
+        power: f32,
+        /// CPU, tf.
+        cpu: f32,
+        /// Crew.
+        crew: u32,
+        /// Mining strength.
+        mining: f32,
+        /// Price, credits.
+        price: u32,
+        /// Standing needed to buy.
+        rep_req: f32,
+    }
+}
+
+crate::tweaks! {
+    /// A role's baseline hulls: light, standard and heavy.
+    pub struct RoleTweaks {
+        /// Shield efficiency (flux per point absorbed).
+        shield_eff: f32,
+        light: HullTweaks,
+        standard: HullTweaks,
+        heavy: HullTweaks,
+    }
+}
+
+/// One role's row of the baseline table: each stat by tier, as the table
+/// has always been written.
+type RoleRow = ([f32; 3], [f32; 3], [f32; 3], [f32; 3], f32, [f32; 3], [f32; 3], [f32; 3], [f32; 3], [[u32; 3]; 3], [f32; 3], [f32; 3], [u32; 3], [f32; 3], [u32; 3], [f32; 3]);
+
+fn role_row((r, hull, flux, diss, shield_eff, speed, accel, turn, hold, slots, power, cpu, crew, mining, price, rep): RoleRow) -> RoleTweaks {
+    let tier = |t: usize| HullTweaks { radius: r[t], hull: hull[t], flux_cap: flux[t], flux_diss: diss[t], speed: speed[t], accel: accel[t], turn: turn[t], hold: hold[t], high: slots[t][0], mid: slots[t][1], low: slots[t][2], power: power[t], cpu: cpu[t], crew: crew[t], mining: mining[t], price: price[t], rep_req: rep[t] };
+    RoleTweaks { shield_eff, light: tier(0), standard: tier(1), heavy: tier(2) }
+}
+
+crate::tweaks! {
+    /// Baseline hulls per role and tier, before form and motifs bend them.
+    pub struct HullTableTweaks {
+        courier: RoleTweaks = role_row(([5.0, 6.0, 7.5], [110.0, 150.0, 200.0], [180.0, 230.0, 300.0], [22.0, 28.0, 34.0], 0.9, [100.0, 95.0, 90.0], [75.0, 68.0, 60.0], [1.2, 1.1, 1.0], [24.0, 38.0, 60.0], [[1, 1, 1], [1, 2, 1], [2, 2, 2]], [40.0, 55.0, 75.0], [110.0, 140.0, 180.0], [1, 1, 2], [1.0, 1.0, 1.0], [9_000, 16_000, 26_000], [-100.0, -100.0, 0.0])),
+        fighter: RoleTweaks = role_row(([5.5, 6.5, 8.0], [130.0, 160.0, 220.0], [240.0, 280.0, 360.0], [34.0, 40.0, 48.0], 0.7, [160.0, 150.0, 138.0], [140.0, 130.0, 115.0], [2.7, 2.5, 2.2], [12.0, 16.0, 22.0], [[2, 1, 1], [2, 1, 2], [3, 2, 2]], [60.0, 75.0, 100.0], [130.0, 160.0, 200.0], [1, 1, 1], [0.5, 0.5, 0.5], [26_000, 36_000, 52_000], [0.0, 5.0, 10.0])),
+        gunship: RoleTweaks = role_row(([7.5, 10.0, 13.0], [220.0, 380.0, 560.0], [320.0, 520.0, 760.0], [36.0, 55.0, 75.0], 0.65, [122.0, 112.0, 102.0], [95.0, 85.0, 72.0], [2.0, 1.6, 1.25], [26.0, 40.0, 55.0], [[3, 2, 2], [4, 2, 3], [5, 3, 3]], [110.0, 160.0, 220.0], [200.0, 260.0, 330.0], [2, 3, 3], [0.5, 0.5, 0.6], [58_000, 95_000, 140_000], [10.0, 15.0, 20.0])),
+        hauler: RoleTweaks = role_row(([10.0, 14.0, 19.0], [320.0, 450.0, 650.0], [220.0, 270.0, 330.0], [24.0, 28.0, 32.0], 1.0, [75.0, 65.0, 56.0], [34.0, 28.0, 22.0], [0.85, 0.7, 0.55], [120.0, 200.0, 330.0], [[1, 1, 2], [1, 2, 3], [2, 2, 4]], [60.0, 80.0, 110.0], [140.0, 170.0, 210.0], [2, 2, 3], [0.6, 0.6, 0.6], [42_000, 80_000, 150_000], [0.0, 5.0, 15.0])),
+        miner: RoleTweaks = role_row(([8.0, 9.5, 12.0], [230.0, 280.0, 360.0], [200.0, 240.0, 300.0], [24.0, 28.0, 34.0], 0.9, [80.0, 76.0, 70.0], [44.0, 40.0, 34.0], [1.05, 0.95, 0.85], [80.0, 105.0, 150.0], [[1, 2, 1], [1, 2, 2], [2, 3, 2]], [70.0, 90.0, 120.0], [160.0, 200.0, 240.0], [2, 2, 3], [2.6, 3.0, 3.8], [38_000, 48_000, 72_000], [-100.0, 0.0, 5.0])),
+        capital: RoleTweaks = role_row(([18.0, 22.0, 27.0], [1100.0, 1400.0, 1900.0], [1300.0, 1600.0, 2100.0], [110.0, 140.0, 180.0], 0.5, [92.0, 88.0, 80.0], [50.0, 46.0, 40.0], [0.85, 0.75, 0.65], [150.0, 180.0, 230.0], [[5, 3, 3], [6, 3, 4], [7, 4, 5]], [420.0, 520.0, 680.0], [520.0, 620.0, 780.0], [4, 5, 6], [2.0, 2.0, 2.2], [320_000, 420_000, 580_000], [35.0, 45.0, 55.0])),
+    }
+}
+
+crate::tweaks! {
+    /// Multipliers a form or motif applies to a hull.
+    pub struct ModTweaks {
+        /// Hull points.
+        hull: f32 = 1.0,
+        /// Top speed.
+        speed: f32 = 1.0,
+        /// Acceleration.
+        accel: f32 = 1.0,
+        /// Turn rate.
+        turn: f32 = 1.0,
+        /// Internal volume.
+        hold: f32 = 1.0,
+        /// Flux capacity.
+        flux_cap: f32 = 1.0,
+        /// Flux dissipation.
+        flux_diss: f32 = 1.0,
+        /// Shield efficiency (lower absorbs better).
+        shield: f32 = 1.0,
+        /// Powergrid.
+        power: f32 = 1.0,
+        /// CPU.
+        cpu: f32 = 1.0,
+        /// Mass.
+        mass: f32 = 1.0,
+        /// Signature radius.
+        sig: f32 = 1.0,
+        /// Price.
+        price: f32 = 1.0,
+    }
+}
+
+crate::tweaks! {
+    /// What each hull form does to the stats.
+    pub struct FormModTweaks {
+        spine: ModTweaks,
+        twin: ModTweaks = ModTweaks { hold: 1.1, turn: 0.95, power: 1.05, ..ModTweaks::default() },
+        ring: ModTweaks = ModTweaks { flux_cap: 1.1, turn: 0.94, cpu: 1.05, ..ModTweaks::default() },
+        delta: ModTweaks = ModTweaks { speed: 1.05, turn: 1.06, hold: 0.88, sig: 0.9, ..ModTweaks::default() },
+        block: ModTweaks = ModTweaks { hull: 1.1, hold: 1.12, speed: 0.95, mass: 1.15, ..ModTweaks::default() },
+        spindle: ModTweaks = ModTweaks { speed: 1.08, hull: 0.92, mass: 0.85, sig: 0.85, ..ModTweaks::default() },
+        disc: ModTweaks = ModTweaks { shield: 0.92, turn: 1.08, speed: 0.96, sig: 1.15, ..ModTweaks::default() },
+        cluster: ModTweaks = ModTweaks { hull: 1.05, flux_diss: 1.08, accel: 0.95, ..ModTweaks::default() },
+    }
+}
+
+crate::tweaks! {
+    /// What each motif does to the stats.
+    pub struct MotifModTweaks {
+        sleek: ModTweaks = ModTweaks { speed: 1.1, accel: 1.08, hull: 0.9, hold: 0.9, sig: 0.9, price: 1.08, ..ModTweaks::default() },
+        armoured: ModTweaks = ModTweaks { hull: 1.3, speed: 0.92, accel: 0.9, mass: 1.25, price: 1.1, ..ModTweaks::default() },
+        industrial: ModTweaks = ModTweaks { hold: 1.25, hull: 1.05, speed: 0.95, price: 0.9, ..ModTweaks::default() },
+        spined: ModTweaks = ModTweaks { flux_diss: 1.05, sig: 1.1, price: 1.05, ..ModTweaks::default() },
+        winged: ModTweaks = ModTweaks { turn: 1.12, sig: 1.1, ..ModTweaks::default() },
+        podded: ModTweaks = ModTweaks { accel: 1.15, speed: 1.05, power: 0.95, ..ModTweaks::default() },
+        ringed: ModTweaks = ModTweaks { flux_cap: 1.15, power: 1.1, ..ModTweaks::default() },
+        organic: ModTweaks = ModTweaks { flux_diss: 1.15, hull: 0.95, ..ModTweaks::default() },
+        monolith: ModTweaks = ModTweaks { hull: 1.15, cpu: 1.1, turn: 0.9, mass: 1.2, ..ModTweaks::default() },
+        chrome: ModTweaks = ModTweaks { shield: 0.9, price: 1.15, ..ModTweaks::default() },
+        ceramic: ModTweaks = ModTweaks { flux_diss: 1.1, hull: 0.95, ..ModTweaks::default() },
+        asymmetric: ModTweaks = ModTweaks { turn: 1.05, price: 0.9, ..ModTweaks::default() },
+        stacked: ModTweaks = ModTweaks { hold: 1.15, speed: 0.94, mass: 1.1, ..ModTweaks::default() },
+        trussed: ModTweaks = ModTweaks { hold: 1.2, hull: 0.88, mass: 0.85, price: 0.88, ..ModTweaks::default() },
+        bulbous: ModTweaks = ModTweaks { flux_cap: 1.12, hold: 1.1, sig: 1.15, ..ModTweaks::default() },
+        hammerhead: ModTweaks = ModTweaks { hull: 1.1, turn: 0.94, ..ModTweaks::default() },
+        crystal: ModTweaks = ModTweaks { power: 1.15, cpu: 1.1, price: 1.2, ..ModTweaks::default() },
+    }
+}
+
+crate::tweaks! {
+    /// Chances and bonuses that bend a design's slot layout.
+    pub struct SlotTweaks {
+        /// Chance a spined warship gains a high slot.
+        spined_high: f32 = 0.6,
+        /// Powergrid multiplier that comes with it.
+        spined_power: f32 = 1.08,
+        /// Chance an industrial or stacked hull gains a low slot.
+        deck_low: f32 = 0.6,
+        /// Chance a monolithic hull gains a mid slot.
+        monolith_mid: f32 = 0.6,
+        /// Chance a hull trades a mid for a low or back.
+        lean: f32 = 0.25,
+        /// Of those, the chance it trades a mid away.
+        lean_to_low: f32 = 0.5,
+    }
+}
+
+crate::tweaks! {
+    /// Builders' price multipliers by temperament.
+    pub struct WealthTweaks {
+        /// Mercantile builders.
+        mercantile: f32 = 1.08,
+        /// Pirate builders.
+        pirate: f32 = 0.85,
+        /// Industrial builders.
+        industrial: f32 = 0.92,
+    }
+}
+
+crate::tweaks! {
+    /// What a module costs to fit.
+    pub struct FitTweaks {
+        /// Powergrid, MW.
+        power: f32,
+        /// CPU, tf.
+        cpu: f32,
+        /// Volume taken from the hold, m³.
+        volume: f32,
+        /// Price, credits.
+        price: u32,
+    }
+}
+
+crate::tweaks! {
+    /// Each module's fitting costs.
+    pub struct FittingTweaks {
+        shield_booster: FitTweaks = FitTweaks { power: 15.0, cpu: 30.0, volume: 1.5, price: 6_000 },
+        flux_capacitor: FitTweaks = FitTweaks { power: 5.0, cpu: 15.0, volume: 2.0, price: 4_500 },
+        afterburner: FitTweaks = FitTweaks { power: 20.0, cpu: 20.0, volume: 2.5, price: 5_000 },
+        mining_laser: FitTweaks = FitTweaks { power: 10.0, cpu: 25.0, volume: 2.0, price: 7_000 },
+        armor_plate: FitTweaks = FitTweaks { power: 2.0, cpu: 5.0, volume: 4.0, price: 4_000 },
+        heat_sink: FitTweaks = FitTweaks { power: 3.0, cpu: 10.0, volume: 1.5, price: 5_500 },
+        cargo_expander: FitTweaks = FitTweaks { power: 0.0, cpu: 5.0, volume: 0.0, price: 3_000 },
+        gyrostabilizer: FitTweaks = FitTweaks { power: 2.0, cpu: 15.0, volume: 1.0, price: 6_500 },
+        nanofiber: FitTweaks = FitTweaks { power: 0.0, cpu: 10.0, volume: 0.5, price: 4_000 },
+        power_relay: FitTweaks = FitTweaks { power: 0.0, cpu: 15.0, volume: 1.0, price: 5_000 },
+        survey_scanner: FitTweaks = FitTweaks { power: 6.0, cpu: 30.0, volume: 1.0, price: 5_500 },
+        analyzer: FitTweaks = FitTweaks { power: 4.0, cpu: 30.0, volume: 1.0, price: 6_000 },
+        stasis_webifier: FitTweaks = FitTweaks { power: 8.0, cpu: 20.0, volume: 1.0, price: 6_000 },
+        warp_disruptor: FitTweaks = FitTweaks { power: 6.0, cpu: 20.0, volume: 1.0, price: 5_500 },
+        micro_jump_drive: FitTweaks = FitTweaks { power: 18.0, cpu: 20.0, volume: 3.0, price: 9_000 },
+        remote_repairer: FitTweaks = FitTweaks { power: 12.0, cpu: 25.0, volume: 1.5, price: 7_500 },
+        hull_repairer: FitTweaks = FitTweaks { power: 5.0, cpu: 15.0, volume: 1.5, price: 6_500 },
+    }
+}
+
+crate::tweaks! {
+    /// Active modules' reach, upkeep and cooldowns.
+    pub struct ActivationTweaks {
+        /// Afterburner: flux per second while lit.
+        afterburner_flux: f32 = 5.0,
+        /// Stasis web: range, metres.
+        web_range: f32 = 2_500.0,
+        /// Stasis web: flux per second.
+        web_flux: f32 = 3.0,
+        /// Warp disruptor: range, metres.
+        disruptor_range: f32 = 4_000.0,
+        /// Warp disruptor: flux per second.
+        disruptor_flux: f32 = 2.5,
+        /// Remote repairer: range, metres.
+        remote_repair_range: f32 = 2_000.0,
+        /// Remote repairer: flux per second.
+        remote_repair_flux: f32 = 5.0,
+        /// Micro jump drive: cooldown, seconds.
+        micro_jump_cooldown: f32 = 45.0,
+        /// Micro jump drive: flux per jump.
+        micro_jump_flux: f32 = 25.0,
+        /// Hull repairer: cooldown, seconds.
+        hull_repairer_cooldown: f32 = 30.0,
+        /// Hull repairer: flux per use.
+        hull_repairer_flux: f32 = 20.0,
+    }
+}
+
+crate::tweaks! {
+    /// What one full-strength copy of each passive module does (shares).
+    pub struct EffectTweaks {
+        /// Shield booster: flux per point absorbed taken off.
+        shield_booster: f32 = 0.2,
+        /// Flux capacitor: flux capacity added.
+        flux_capacitor: f32 = 0.25,
+        /// Afterburner: acceleration added.
+        afterburner_accel: f32 = 0.1,
+        /// Mining laser: mining yield added.
+        mining_laser: f32 = 0.6,
+        /// Armour plate: base hull added.
+        armor_hull: f32 = 0.25,
+        /// Armour plate: top speed taken off.
+        armor_speed: f32 = 0.04,
+        /// Armour plate: base mass added per plate (no stacking penalty).
+        armor_mass: f32 = 0.08,
+        /// Heat sink: flux dissipation added.
+        heat_sink: f32 = 0.2,
+        /// Cargo expander: base hold added.
+        cargo_hold: f32 = 0.3,
+        /// Cargo expander: hull taken off.
+        cargo_hull: f32 = 0.08,
+        /// Gyrostabilizer: weapon damage added.
+        gyrostabilizer: f32 = 0.1,
+        /// Nanofiber frame: turn rate added.
+        nanofiber_turn: f32 = 0.12,
+        /// Nanofiber frame: acceleration added.
+        nanofiber_accel: f32 = 0.08,
+        /// Nanofiber frame: hull taken off.
+        nanofiber_hull: f32 = 0.05,
+        /// Power relay: powergrid added.
+        power_relay: f32 = 0.12,
+        /// Survey scanner: probe strength added.
+        survey_scanner: f32 = 1.0,
+        /// Relic analyzer: cracking speed added.
+        analyzer: f32 = 1.0,
+    }
+}
+
+crate::tweaks! {
+    /// What repeated copies of a module are worth (the first is worth 1).
+    pub struct StackingTweaks {
+        /// The second copy.
+        second: f32 = 0.87,
+        /// The third copy.
+        third: f32 = 0.57,
+        /// The fourth copy.
+        fourth: f32 = 0.28,
+        /// The fifth copy.
+        fifth: f32 = 0.1,
+        /// Every copy after the fifth.
+        rest: f32 = 0.05,
+    }
+}
+
+crate::tweaks! {
+    pub struct Tweaks {
+        /// How far each design's genome strays from its faction's.
+        mutation: f32 = 0.09,
+        /// Lowest random multiplier on a design's main stats.
+        jitter_min: f32 = 0.93,
+        /// Highest random multiplier on a design's main stats.
+        jitter_max: f32 = 1.07,
+        /// Lowest random multiplier on a design's radius.
+        radius_jitter_min: f32 = 0.95,
+        /// Highest random multiplier on a design's radius.
+        radius_jitter_max: f32 = 1.06,
+        /// Mass per cubic metre of radius, tonnes.
+        mass_per_r3: f32 = 4.0,
+        /// Signature radius per metre of radius.
+        sig_per_radius: f32 = 3.0,
+        /// Chance a model name is a role word rather than made-up syllables.
+        name_word: f32 = 0.55,
+        /// Game days per design generation.
+        generation_days: u32 = 4,
+        bend: BendTweaks,
+        forms: FormRuleTweaks,
+        motif_score: MotifScoreTweaks,
+        hulls: HullTableTweaks,
+        form_mods: FormModTweaks,
+        motif_mods: MotifModTweaks,
+        slots: SlotTweaks,
+        wealth: WealthTweaks,
+        fittings: FittingTweaks,
+        activation: ActivationTweaks,
+        effects: EffectTweaks,
+        stacking: StackingTweaks,
+    }
 }
 
 // DECISION roles-and-tiers [inferred]: Six hull roles (courier, fighter, gunship, hauler, miner, capital), each in three tiers (light, standard, heavy) with their own class names.
@@ -257,36 +718,38 @@ impl Genome {
         self.0[i] = (self.0[i] + d).clamp(0.0, 1.0);
         self
     }
-    // DECISION role-bends-genome [deliberate]: The role nudges a design's genome: fighters toward blades, haulers toward pods and boxes, capitals toward depth and detail, couriers toward long and plain. Higher tiers grow deeper.
+    // DECISION role-bends-genome [deliberate]: The role nudges a design's genome: fighters toward blades, haulers toward pods and boxes, capitals toward depth and detail, couriers toward long and plain. Higher tiers grow deeper (tweak: design.bend).
     //   why: a faction's hauler and fighter still look related, but each reads as its job.
     /// The job bends the shape: haulers grow pods, fighters blades, capitals depth.
     pub fn for_role(self, role: Role, tier: u8) -> Genome {
+        let k = crate::tweak::tweaks().design.bend.clone();
         let g = match role {
-            Role::Fighter => self.nudge(ELONG, -0.1).nudge(SPLAY, 0.3).nudge(BRANCH, 0.15).nudge(DEPTH, -0.2),
-            Role::Courier => self.nudge(ELONG, 0.12).nudge(DETAIL, -0.1).nudge(DEPTH, -0.25),
-            Role::Gunship => self.nudge(DEPTH, 0.05),
-            Role::Hauler => self.nudge(ELONG, 0.15).nudge(BRANCH, 0.3).nudge(SPLAY, -0.4).nudge(DECAY, 0.15).nudge(SQUARE, 0.15),
-            Role::Miner => self.nudge(SQUARE, 0.15).nudge(DETAIL, 0.15).nudge(BRANCH, 0.1),
-            Role::Capital => self.nudge(DEPTH, 0.3).nudge(ELONG, 0.1).nudge(DETAIL, 0.2).nudge(BRANCH, 0.1),
+            Role::Fighter => self.nudge(ELONG, k.fighter_elong).nudge(SPLAY, k.fighter_splay).nudge(BRANCH, k.fighter_branch).nudge(DEPTH, k.fighter_depth),
+            Role::Courier => self.nudge(ELONG, k.courier_elong).nudge(DETAIL, k.courier_detail).nudge(DEPTH, k.courier_depth),
+            Role::Gunship => self.nudge(DEPTH, k.gunship_depth),
+            Role::Hauler => self.nudge(ELONG, k.hauler_elong).nudge(BRANCH, k.hauler_branch).nudge(SPLAY, k.hauler_splay).nudge(DECAY, k.hauler_decay).nudge(SQUARE, k.hauler_square),
+            Role::Miner => self.nudge(SQUARE, k.miner_square).nudge(DETAIL, k.miner_detail).nudge(BRANCH, k.miner_branch),
+            Role::Capital => self.nudge(DEPTH, k.capital_depth).nudge(ELONG, k.capital_elong).nudge(DETAIL, k.capital_detail).nudge(BRANCH, k.capital_branch),
         };
-        g.nudge(DEPTH, 0.08 * tier as f32)
+        g.nudge(DEPTH, k.tier_depth * tier as f32)
     }
     /// The hull form this genome reads as.
     pub fn form(&self) -> Form {
         let x = |i| self.get(i);
-        if x(ELONG) < 0.15 {
+        let k = crate::tweak::tweaks().design.forms.clone();
+        if x(ELONG) < k.disc_elong {
             Form::Disc
-        } else if x(RING) > 0.72 && x(SYM) > 0.6 {
+        } else if x(RING) > k.ring_ring && x(SYM) > k.ring_sym {
             Form::Ring
-        } else if x(SPREAD) > 0.6 && x(BRANCH) > 0.35 {
+        } else if x(SPREAD) > k.spindle_spread && x(BRANCH) > k.spindle_branch {
             Form::Spindle
-        } else if x(BRANCH) > 0.6 && x(SPLAY) < 0.4 && x(DECAY) > 0.55 && x(SYM) < 0.6 {
+        } else if x(BRANCH) > k.twin_branch && x(SPLAY) < k.twin_splay && x(DECAY) > k.twin_decay && x(SYM) < k.twin_sym {
             Form::Twin
-        } else if x(BRANCH) > 0.55 && x(SPLAY) < 0.4 && x(ROUND) > 0.5 {
+        } else if x(BRANCH) > k.cluster_branch && x(SPLAY) < k.cluster_splay && x(ROUND) > k.cluster_round {
             Form::Cluster
-        } else if x(FLAT) < 0.35 && x(NOSE) < 0.35 {
+        } else if x(FLAT) < k.delta_flat && x(NOSE) < k.delta_nose {
             Form::Delta
-        } else if x(SQUARE) > 0.7 {
+        } else if x(SQUARE) > k.block_square {
             Form::Block
         } else {
             Form::Spine
@@ -295,30 +758,31 @@ impl Genome {
     /// The motifs this genome shows, strongest first (one to three).
     pub fn motifs(&self, metal: f32) -> Vec<Motif> {
         let x = |i| self.get(i);
-        let blades = x(SPLAY) > 0.4 && x(BRANCH) > 0.2;
-        let pods = x(SPLAY) <= 0.4 && x(BRANCH) > 0.2;
+        let k = crate::tweak::tweaks().design.motif_score.clone();
+        let blades = x(SPLAY) > k.blade_splay && x(BRANCH) > k.min_branch;
+        let pods = x(SPLAY) <= k.blade_splay && x(BRANCH) > k.min_branch;
         let mut scored = [
-            (Motif::Sleek, x(ELONG) * (1.0 - x(DETAIL)) * 1.3),
-            (Motif::Armoured, x(SQUARE) * (1.0 - x(ROUND)) * x(FLAT) * 2.0),
-            (Motif::Industrial, x(DETAIL) * x(SQUARE) * 1.4),
-            (Motif::Spined, if blades { x(SWEEP) * (1.0 - x(FACETS)) * 1.6 } else { 0.0 }),
-            (Motif::Winged, if blades { x(SPLAY) * 0.95 } else { 0.0 }),
-            (Motif::Podded, if pods { (1.0 - x(SPLAY)) * 0.9 } else { 0.0 }),
-            (Motif::Ringed, x(RING) * 1.2 - 0.3),
-            (Motif::Organic, x(ROUND) * x(FACETS) * 1.4),
-            (Motif::Monolith, x(SQUARE) * (1.0 - x(BRANCH)) * 1.4),
-            (Motif::Chrome, metal * 1.2),
-            (Motif::Ceramic, (1.0 - x(DETAIL)) * x(NOSE) * 0.8),
-            (Motif::Asymmetric, x(ASYM) * 1.1 - 0.3),
-            (Motif::Stacked, x(DEPTH) * x(FLAT) * 1.2),
-            (Motif::Trussed, x(SPREAD) * 1.1 - 0.15),
-            (Motif::Bulbous, x(ROUND) * x(DECAY) * 1.6),
-            (Motif::Hammerhead, x(NOSE) * x(SQUARE) * 1.3),
-            (Motif::Crystal, (1.0 - x(FACETS)) * (1.0 - x(ROUND)) * (1.0 - x(SQUARE)) * 2.2),
+            (Motif::Sleek, x(ELONG) * (1.0 - x(DETAIL)) * k.sleek),
+            (Motif::Armoured, x(SQUARE) * (1.0 - x(ROUND)) * x(FLAT) * k.armoured),
+            (Motif::Industrial, x(DETAIL) * x(SQUARE) * k.industrial),
+            (Motif::Spined, if blades { x(SWEEP) * (1.0 - x(FACETS)) * k.spined } else { 0.0 }),
+            (Motif::Winged, if blades { x(SPLAY) * k.winged } else { 0.0 }),
+            (Motif::Podded, if pods { (1.0 - x(SPLAY)) * k.podded } else { 0.0 }),
+            (Motif::Ringed, x(RING) * k.ringed - k.ringed_offset),
+            (Motif::Organic, x(ROUND) * x(FACETS) * k.organic),
+            (Motif::Monolith, x(SQUARE) * (1.0 - x(BRANCH)) * k.monolith),
+            (Motif::Chrome, metal * k.chrome),
+            (Motif::Ceramic, (1.0 - x(DETAIL)) * x(NOSE) * k.ceramic),
+            (Motif::Asymmetric, x(ASYM) * k.asymmetric - k.asymmetric_offset),
+            (Motif::Stacked, x(DEPTH) * x(FLAT) * k.stacked),
+            (Motif::Trussed, x(SPREAD) * k.trussed - k.trussed_offset),
+            (Motif::Bulbous, x(ROUND) * x(DECAY) * k.bulbous),
+            (Motif::Hammerhead, x(NOSE) * x(SQUARE) * k.hammerhead),
+            (Motif::Crystal, (1.0 - x(FACETS)) * (1.0 - x(ROUND)) * (1.0 - x(SQUARE)) * k.crystal),
         ];
         scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-        // DECISION motif-threshold [default]: A design shows up to three motifs scoring above 0.55, and always at least one.
-        let mut v: Vec<Motif> = scored.iter().take(3).filter(|m| m.1 > 0.55).map(|m| m.0).collect();
+        // DECISION motif-threshold [default]: A design shows up to three motifs scoring above 0.55, and always at least one (tweaks: design.motif_score.max, design.motif_score.threshold).
+        let mut v: Vec<Motif> = scored.iter().take(k.max).filter(|m| m.1 > k.threshold).map(|m| m.0).collect();
         if v.is_empty() {
             v.push(scored[0].0);
         }
@@ -399,7 +863,7 @@ const SYL_B: &[&str] = &["ar", "on", "is", "ae", "or", "un", "ix", "an", "el", "
 
 // DECISION model-names [inferred]: Model names are a role-flavoured word (Kestrel, Mule, Leviathan) or a made-up two-syllable name, sometimes with a mark ("Mk III") or a number ("-47").
 fn model_name(g: &mut Gen, role: Role) -> String {
-    let word = if g.chance(0.55) {
+    let word = if g.chance(crate::tweak::tweaks().design.name_word) {
         g.pick(WORDS[role as usize]).to_string()
     } else {
         format!("{}{}", g.pick(SYL_A), g.pick(SYL_B))
@@ -411,104 +875,65 @@ fn model_name(g: &mut Gen, role: Role) -> String {
     }
 }
 
-// DECISION courier-turn [deliberate]: Couriers (the starter hull among them) turn at 1.2 rad/s at tier 0, 1.1 and 1.0 above, before form and motif adjustments.
+// DECISION courier-turn [deliberate]: Couriers (the starter hull among them) turn at 1.2 rad/s at tier 0, 1.1 and 1.0 above, before form and motif adjustments (tweak: design.hulls.courier).
 //   why: the player found the starter ship turned too fast.
 //   alt: 1.9 / 1.75 / 1.6, the old rates.
-// DECISION role-baselines [default]: Every role and tier has a hand-set baseline (radius, hull, flux, speed, hold, slots, powergrid, CPU, crew, price and standing to buy) that the form and motifs then bend.
+// DECISION role-baselines [default]: Every role and tier has a hand-set baseline (radius, hull, flux, speed, hold, slots, powergrid, CPU, crew, price and standing to buy) that the form and motifs then bend (tweak: design.hulls).
 //   why: the tables are where balance lives; everything generated varies around them.
 /// Baseline per role and tier.
-fn baseline(role: Role, tier: u8) -> HullStats {
-    let t = tier.min(2) as usize;
-    #[rustfmt::skip]
-    let (r, hull, flux, diss, se, speed, accel, turn, hold, slots, power, cpu, crew, mining, price, rep): ([f32; 3], [f32; 3], [f32; 3], [f32; 3], f32, [f32; 3], [f32; 3], [f32; 3], [f32; 3], [[u32; 3]; 3], [f32; 3], [f32; 3], [u32; 3], [f32; 3], [i64; 3], [f32; 3]) = match role {
-        Role::Courier => ([5.0, 6.0, 7.5], [110.0, 150.0, 200.0], [180.0, 230.0, 300.0], [22.0, 28.0, 34.0], 0.9, [100.0, 95.0, 90.0], [75.0, 68.0, 60.0], [1.2, 1.1, 1.0], [24.0, 38.0, 60.0], [[1, 1, 1], [1, 2, 1], [2, 2, 2]], [40.0, 55.0, 75.0], [110.0, 140.0, 180.0], [1, 1, 2], [1.0, 1.0, 1.0], [9_000, 16_000, 26_000], [-100.0, -100.0, 0.0]),
-        Role::Fighter => ([5.5, 6.5, 8.0], [130.0, 160.0, 220.0], [240.0, 280.0, 360.0], [34.0, 40.0, 48.0], 0.7, [160.0, 150.0, 138.0], [140.0, 130.0, 115.0], [2.7, 2.5, 2.2], [12.0, 16.0, 22.0], [[2, 1, 1], [2, 1, 2], [3, 2, 2]], [60.0, 75.0, 100.0], [130.0, 160.0, 200.0], [1, 1, 1], [0.5, 0.5, 0.5], [26_000, 36_000, 52_000], [0.0, 5.0, 10.0]),
-        Role::Gunship => ([7.5, 10.0, 13.0], [220.0, 380.0, 560.0], [320.0, 520.0, 760.0], [36.0, 55.0, 75.0], 0.65, [122.0, 112.0, 102.0], [95.0, 85.0, 72.0], [2.0, 1.6, 1.25], [26.0, 40.0, 55.0], [[3, 2, 2], [4, 2, 3], [5, 3, 3]], [110.0, 160.0, 220.0], [200.0, 260.0, 330.0], [2, 3, 3], [0.5, 0.5, 0.6], [58_000, 95_000, 140_000], [10.0, 15.0, 20.0]),
-        Role::Hauler => ([10.0, 14.0, 19.0], [320.0, 450.0, 650.0], [220.0, 270.0, 330.0], [24.0, 28.0, 32.0], 1.0, [75.0, 65.0, 56.0], [34.0, 28.0, 22.0], [0.85, 0.7, 0.55], [120.0, 200.0, 330.0], [[1, 1, 2], [1, 2, 3], [2, 2, 4]], [60.0, 80.0, 110.0], [140.0, 170.0, 210.0], [2, 2, 3], [0.6, 0.6, 0.6], [42_000, 80_000, 150_000], [0.0, 5.0, 15.0]),
-        Role::Miner => ([8.0, 9.5, 12.0], [230.0, 280.0, 360.0], [200.0, 240.0, 300.0], [24.0, 28.0, 34.0], 0.9, [80.0, 76.0, 70.0], [44.0, 40.0, 34.0], [1.05, 0.95, 0.85], [80.0, 105.0, 150.0], [[1, 2, 1], [1, 2, 2], [2, 3, 2]], [70.0, 90.0, 120.0], [160.0, 200.0, 240.0], [2, 2, 3], [2.6, 3.0, 3.8], [38_000, 48_000, 72_000], [-100.0, 0.0, 5.0]),
-        Role::Capital => ([18.0, 22.0, 27.0], [1100.0, 1400.0, 1900.0], [1300.0, 1600.0, 2100.0], [110.0, 140.0, 180.0], 0.5, [92.0, 88.0, 80.0], [50.0, 46.0, 40.0], [0.85, 0.75, 0.65], [150.0, 180.0, 230.0], [[5, 3, 3], [6, 3, 4], [7, 4, 5]], [420.0, 520.0, 680.0], [520.0, 620.0, 780.0], [4, 5, 6], [2.0, 2.0, 2.2], [320_000, 420_000, 580_000], [35.0, 45.0, 55.0]),
+fn baseline(k: &Tweaks, role: Role, tier: u8) -> HullStats {
+    let r = match role {
+        Role::Courier => &k.hulls.courier,
+        Role::Fighter => &k.hulls.fighter,
+        Role::Gunship => &k.hulls.gunship,
+        Role::Hauler => &k.hulls.hauler,
+        Role::Miner => &k.hulls.miner,
+        Role::Capital => &k.hulls.capital,
     };
-    HullStats {
-        radius: r[t],
-        mass: 4.0 * r[t].powi(3),
-        sig: r[t] * 3.0,
-        hull: hull[t],
-        flux_cap: flux[t],
-        flux_diss: diss[t],
-        shield_eff: se,
-        speed: speed[t],
-        accel: accel[t],
-        turn: turn[t],
-        hold: hold[t],
-        high: slots[t][0],
-        mid: slots[t][1],
-        low: slots[t][2],
-        power: power[t],
-        cpu: cpu[t],
-        crew: crew[t],
-        mining: mining[t],
-        price: price[t],
-        rep_req: rep[t],
-    }
+    let &HullTweaks { radius, hull, flux_cap, flux_diss, speed, accel, turn, hold, high, mid, low, power, cpu, crew, mining, price, rep_req } = match tier.min(2) {
+        0 => &r.light,
+        1 => &r.standard,
+        _ => &r.heavy,
+    };
+    HullStats { radius, mass: k.mass_per_r3 * radius.powi(3), sig: radius * k.sig_per_radius, hull, flux_cap, flux_diss, shield_eff: r.shield_eff, speed, accel, turn, hold, high, mid, low, power, cpu, crew, mining, price: price as i64, rep_req }
 }
 
-/// Multipliers a form or motif applies to a hull.
-#[derive(Clone, Copy)]
-struct Mods {
-    hull: f32,
-    speed: f32,
-    accel: f32,
-    turn: f32,
-    hold: f32,
-    flux_cap: f32,
-    flux_diss: f32,
-    shield: f32,
-    power: f32,
-    cpu: f32,
-    mass: f32,
-    sig: f32,
-    price: f32,
-}
-
-const ONE: Mods = Mods { hull: 1.0, speed: 1.0, accel: 1.0, turn: 1.0, hold: 1.0, flux_cap: 1.0, flux_diss: 1.0, shield: 1.0, power: 1.0, cpu: 1.0, mass: 1.0, sig: 1.0, price: 1.0 };
-
-// DECISION shape-stat-mods [deliberate]: Forms and motifs multiply stats by a few percent each: armoured hulls are tough and slow, trussed ones roomy and fragile, winged ones turn, podded ones accelerate, ringed ones hold more flux, crystalline ones have more power.
+// DECISION shape-stat-mods [deliberate]: Forms and motifs multiply stats by a few percent each: armoured hulls are tough and slow, trussed ones roomy and fragile, winged ones turn, podded ones accelerate, ringed ones hold more flux, crystalline ones have more power (tweaks: design.form_mods, design.motif_mods).
 //   why: shape choices have consequences, and stacking several small effects gives each design a personality.
-fn form_mods(f: Form) -> Mods {
+fn form_mods(k: &FormModTweaks, f: Form) -> &ModTweaks {
     match f {
-        Form::Spine => ONE,
-        Form::Twin => Mods { hold: 1.1, turn: 0.95, power: 1.05, ..ONE },
-        Form::Ring => Mods { flux_cap: 1.1, turn: 0.94, cpu: 1.05, ..ONE },
-        Form::Delta => Mods { speed: 1.05, turn: 1.06, hold: 0.88, sig: 0.9, ..ONE },
-        Form::Block => Mods { hull: 1.1, hold: 1.12, speed: 0.95, mass: 1.15, ..ONE },
-        Form::Spindle => Mods { speed: 1.08, hull: 0.92, mass: 0.85, sig: 0.85, ..ONE },
-        Form::Disc => Mods { shield: 0.92, turn: 1.08, speed: 0.96, sig: 1.15, ..ONE },
-        Form::Cluster => Mods { hull: 1.05, flux_diss: 1.08, accel: 0.95, ..ONE },
+        Form::Spine => &k.spine,
+        Form::Twin => &k.twin,
+        Form::Ring => &k.ring,
+        Form::Delta => &k.delta,
+        Form::Block => &k.block,
+        Form::Spindle => &k.spindle,
+        Form::Disc => &k.disc,
+        Form::Cluster => &k.cluster,
     }
 }
 
-fn motif_mods(m: Motif) -> Mods {
+fn motif_mods(k: &MotifModTweaks, m: Motif) -> &ModTweaks {
     match m {
-        Motif::Sleek => Mods { speed: 1.1, accel: 1.08, hull: 0.9, hold: 0.9, sig: 0.9, price: 1.08, ..ONE },
-        Motif::Armoured => Mods { hull: 1.3, speed: 0.92, accel: 0.9, mass: 1.25, price: 1.1, ..ONE },
-        Motif::Industrial => Mods { hold: 1.25, hull: 1.05, speed: 0.95, price: 0.9, ..ONE },
-        Motif::Spined => Mods { flux_diss: 1.05, sig: 1.1, price: 1.05, ..ONE },
-        Motif::Winged => Mods { turn: 1.12, sig: 1.1, ..ONE },
-        Motif::Podded => Mods { accel: 1.15, speed: 1.05, power: 0.95, ..ONE },
-        Motif::Ringed => Mods { flux_cap: 1.15, power: 1.1, ..ONE },
-        Motif::Organic => Mods { flux_diss: 1.15, hull: 0.95, ..ONE },
-        Motif::Monolith => Mods { hull: 1.15, cpu: 1.1, turn: 0.9, mass: 1.2, ..ONE },
-        Motif::Chrome => Mods { shield: 0.9, price: 1.15, ..ONE },
-        Motif::Ceramic => Mods { flux_diss: 1.1, hull: 0.95, ..ONE },
-        Motif::Asymmetric => Mods { turn: 1.05, price: 0.9, ..ONE },
-        Motif::Stacked => Mods { hold: 1.15, speed: 0.94, mass: 1.1, ..ONE },
-        Motif::Trussed => Mods { hold: 1.2, hull: 0.88, mass: 0.85, price: 0.88, ..ONE },
-        Motif::Bulbous => Mods { flux_cap: 1.12, hold: 1.1, sig: 1.15, ..ONE },
-        Motif::Hammerhead => Mods { hull: 1.1, turn: 0.94, ..ONE },
-        Motif::Crystal => Mods { power: 1.15, cpu: 1.1, price: 1.2, ..ONE },
+        Motif::Sleek => &k.sleek,
+        Motif::Armoured => &k.armoured,
+        Motif::Industrial => &k.industrial,
+        Motif::Spined => &k.spined,
+        Motif::Winged => &k.winged,
+        Motif::Podded => &k.podded,
+        Motif::Ringed => &k.ringed,
+        Motif::Organic => &k.organic,
+        Motif::Monolith => &k.monolith,
+        Motif::Chrome => &k.chrome,
+        Motif::Ceramic => &k.ceramic,
+        Motif::Asymmetric => &k.asymmetric,
+        Motif::Stacked => &k.stacked,
+        Motif::Trussed => &k.trussed,
+        Motif::Bulbous => &k.bulbous,
+        Motif::Hammerhead => &k.hammerhead,
+        Motif::Crystal => &k.crystal,
     }
 }
-
 
 impl Design {
     /// The design behind `key`. Pure; memoized per thread.
@@ -521,15 +946,17 @@ impl Design {
 
     fn generate(key: DesignKey) -> Design {
         let f = Faction::of(key.faction);
+        let tw = crate::tweak::tweaks();
+        let k = &tw.design;
         let mut g = Gen::seeded(mix64(key.seed as u64 ^ (key.faction.0 as u64) << 32 ^ (key.role as u64) << 48 ^ (key.tier as u64) << 56));
         // The faction's genome, mutated a little, bent by the job.
-        let genome = f.language.genome.mutate(&mut g, 0.09).for_role(key.role, key.tier);
+        let genome = f.language.genome.mutate(&mut g, k.mutation).for_role(key.role, key.tier);
         let form = genome.form();
         let motifs = genome.motifs(f.language.metal);
 
-        let mut h = baseline(key.role, key.tier);
-        let jit = |g: &mut Gen| g.range(0.93, 1.07);
-        let mods = std::iter::once(form_mods(form)).chain(motifs.iter().map(|&m| motif_mods(m)));
+        let mut h = baseline(k, key.role, key.tier);
+        let jit = |g: &mut Gen| g.range(k.jitter_min, k.jitter_max);
+        let mods = std::iter::once(form_mods(&k.form_mods, form)).chain(motifs.iter().map(|&m| motif_mods(&k.motif_mods, m)));
         let mut price = 1.0;
         for m in mods {
             h.hull *= m.hull;
@@ -546,7 +973,7 @@ impl Design {
             h.sig *= m.sig;
             price *= m.price;
         }
-        // DECISION stat-jitter [default]: On top of shape, each design's main stats are jittered by up to 7%.
+        // DECISION stat-jitter [default]: On top of shape, each design's main stats are jittered by up to 7% (tweaks: design.jitter_min, design.jitter_max).
         h.hull *= jit(&mut g);
         h.speed *= jit(&mut g);
         h.accel *= jit(&mut g);
@@ -555,24 +982,25 @@ impl Design {
         h.flux_cap *= jit(&mut g);
         h.power = (h.power * jit(&mut g)).round();
         h.cpu = (h.cpu * jit(&mut g)).round();
-        h.radius *= g.range(0.95, 1.06);
-        // DECISION slot-bending [inferred]: Motifs can change the slot layout: spined warships may gain a high slot, industrial or stacked hulls a low, monolithic ones a mid, and a quarter of hulls trade a mid for a low or back.
+        h.radius *= g.range(k.radius_jitter_min, k.radius_jitter_max);
+        // DECISION slot-bending [inferred]: Motifs can change the slot layout: spined warships may gain a high slot, industrial or stacked hulls a low, monolithic ones a mid, and a quarter of hulls trade a mid for a low or back (tweak: design.slots).
         //   why: every hull has a lean, so fitting choices differ between designs of the same class.
         // Slot layout bends with the motifs.
+        let sl = &k.slots;
         let warlike = matches!(key.role, Role::Fighter | Role::Gunship | Role::Capital);
-        if motifs.contains(&Motif::Spined) && warlike && g.chance(0.6) {
+        if motifs.contains(&Motif::Spined) && warlike && g.chance(sl.spined_high) {
             h.high += 1;
-            h.power *= 1.08;
+            h.power *= sl.spined_power;
         }
-        if motifs.iter().any(|m| matches!(m, Motif::Industrial | Motif::Stacked)) && g.chance(0.6) {
+        if motifs.iter().any(|m| matches!(m, Motif::Industrial | Motif::Stacked)) && g.chance(sl.deck_low) {
             h.low += 1;
         }
-        if motifs.contains(&Motif::Monolith) && g.chance(0.6) {
+        if motifs.contains(&Motif::Monolith) && g.chance(sl.monolith_mid) {
             h.mid += 1;
         }
-        if g.chance(0.25) {
+        if g.chance(sl.lean) {
             // Trade a mid for a low or the reverse: every hull has a lean.
-            if h.mid > 1 && g.chance(0.5) {
+            if h.mid > 1 && g.chance(sl.lean_to_low) {
                 h.mid -= 1;
                 h.low += 1;
             } else if h.low > 1 {
@@ -580,12 +1008,12 @@ impl Design {
                 h.mid += 1;
             }
         }
-        // DECISION builder-pricing [inferred]: Mercantile factions charge 8% more for their ships, industrial ones 8% less and pirates 15% less.
+        // DECISION builder-pricing [inferred]: Mercantile factions charge 8% more for their ships, industrial ones 8% less and pirates 15% less (tweak: design.wealth).
         // Wealthy builders charge for it.
         let wealth = match f.ethos {
-            Ethos::Mercantile => 1.08,
-            Ethos::Pirate => 0.85,
-            Ethos::Industrial => 0.92,
+            Ethos::Mercantile => k.wealth.mercantile,
+            Ethos::Pirate => k.wealth.pirate,
+            Ethos::Industrial => k.wealth.industrial,
             _ => 1.0,
         };
         h.price = ((h.price as f32 * price * wealth * jit(&mut g)) / 100.0).round() as i64 * 100;
@@ -769,40 +1197,42 @@ impl ModuleKind {
     ];
     pub fn stats(self) -> ModuleStats {
         use Slot::*;
+        let tw = crate::tweak::tweaks();
+        let f = &tw.design.fittings;
         #[rustfmt::skip]
-        let s = |name, blurb, slot, power, cpu, volume, price| ModuleStats { name, blurb, slot, power, cpu, volume, price };
-        #[rustfmt::skip]
-        let st = match self {
-            ModuleKind::ShieldBooster => s("Shield Booster", "-20% flux per point absorbed.", Mid, 15.0, 30.0, 1.5, 6_000),
-            ModuleKind::FluxCapacitor => s("Flux Capacitor", "+25% flux capacity.", Mid, 5.0, 15.0, 2.0, 4_500),
-            ModuleKind::Afterburner => s("Afterburner", "Toggle: 2.2x top speed; burns flux.", Mid, 20.0, 20.0, 2.5, 5_000),
-            ModuleKind::MiningLaser => s("Mining Laser", "+60% mining yield.", Mid, 10.0, 25.0, 2.0, 7_000),
-            ModuleKind::ArmorPlate => s("Armor Plate", "+25% hull; heavier.", Low, 2.0, 5.0, 4.0, 4_000),
-            ModuleKind::HeatSink => s("Heat Sink", "+20% flux dissipation.", Low, 3.0, 10.0, 1.5, 5_500),
-            ModuleKind::CargoExpander => s("Cargo Expander", "+30% hold; -8% hull.", Low, 0.0, 5.0, 0.0, 3_000),
-            ModuleKind::Gyrostabilizer => s("Gyrostabilizer", "+10% weapon damage.", Low, 2.0, 15.0, 1.0, 6_500),
-            ModuleKind::Nanofiber => s("Nanofiber Frame", "+12% turn, +8% thrust; -5% hull.", Low, 0.0, 10.0, 0.5, 4_000),
-            ModuleKind::PowerRelay => s("Power Relay", "+12% powergrid.", Low, 0.0, 15.0, 1.0, 5_000),
-            ModuleKind::SurveyScanner => s("Survey Scanner", "Resolves signatures 2x faster.", Mid, 6.0, 30.0, 1.0, 5_500),
-            ModuleKind::Analyzer => s("Relic Analyzer", "Cracks caches 2x faster, safer.", Mid, 4.0, 30.0, 1.0, 6_000),
-            ModuleKind::StasisWebifier => s("Stasis Webifier", "Targeted: halves target's speed. 2.5 km.", Mid, 8.0, 20.0, 1.0, 6_000),
-            ModuleKind::WarpDisruptor => s("Warp Disruptor", "Targeted: no warp or jump. 4 km.", Mid, 6.0, 20.0, 1.0, 5_500),
-            ModuleKind::MicroJumpDrive => s("Micro Jump Drive", "One-off: blink 6 km ahead. 45 s.", Mid, 18.0, 20.0, 3.0, 9_000),
-            ModuleKind::RemoteRepairer => s("Remote Repairer", "Targeted: mends a friend's hull. 2 km.", Mid, 12.0, 25.0, 1.5, 7_500),
-            ModuleKind::HullRepairer => s("Hull Repairer", "One-off: +25% hull. 30 s.", Low, 5.0, 15.0, 1.5, 6_500),
+        let (name, blurb, slot, fit) = match self {
+            ModuleKind::ShieldBooster => ("Shield Booster", "-20% flux per point absorbed.", Mid, &f.shield_booster),
+            ModuleKind::FluxCapacitor => ("Flux Capacitor", "+25% flux capacity.", Mid, &f.flux_capacitor),
+            ModuleKind::Afterburner => ("Afterburner", "Toggle: 2.2x top speed; burns flux.", Mid, &f.afterburner),
+            ModuleKind::MiningLaser => ("Mining Laser", "+60% mining yield.", Mid, &f.mining_laser),
+            ModuleKind::ArmorPlate => ("Armor Plate", "+25% hull; heavier.", Low, &f.armor_plate),
+            ModuleKind::HeatSink => ("Heat Sink", "+20% flux dissipation.", Low, &f.heat_sink),
+            ModuleKind::CargoExpander => ("Cargo Expander", "+30% hold; -8% hull.", Low, &f.cargo_expander),
+            ModuleKind::Gyrostabilizer => ("Gyrostabilizer", "+10% weapon damage.", Low, &f.gyrostabilizer),
+            ModuleKind::Nanofiber => ("Nanofiber Frame", "+12% turn, +8% thrust; -5% hull.", Low, &f.nanofiber),
+            ModuleKind::PowerRelay => ("Power Relay", "+12% powergrid.", Low, &f.power_relay),
+            ModuleKind::SurveyScanner => ("Survey Scanner", "Resolves signatures 2x faster.", Mid, &f.survey_scanner),
+            ModuleKind::Analyzer => ("Relic Analyzer", "Cracks caches 2x faster, safer.", Mid, &f.analyzer),
+            ModuleKind::StasisWebifier => ("Stasis Webifier", "Targeted: halves target's speed. 2.5 km.", Mid, &f.stasis_webifier),
+            ModuleKind::WarpDisruptor => ("Warp Disruptor", "Targeted: no warp or jump. 4 km.", Mid, &f.warp_disruptor),
+            ModuleKind::MicroJumpDrive => ("Micro Jump Drive", "One-off: blink 6 km ahead. 45 s.", Mid, &f.micro_jump_drive),
+            ModuleKind::RemoteRepairer => ("Remote Repairer", "Targeted: mends a friend's hull. 2 km.", Mid, &f.remote_repairer),
+            ModuleKind::HullRepairer => ("Hull Repairer", "One-off: +25% hull. 30 s.", Low, &f.hull_repairer),
         };
-        st
+        let &FitTweaks { power, cpu, volume, price } = fit;
+        ModuleStats { name, blurb, slot, power, cpu, volume, price: price as i64 }
     }
     // DECISION module-activation [deliberate]: Modules are passive, toggled (afterburner), targeted (web, disruptor, remote repairer) or one-off with a cooldown (micro jump drive, hull repairer). Active ones sit on the numbered hotbar beside the gun group, missiles and the mining beam; toggles and targeted modules burn flux while on.
     //   why: the player asked for EVE-like modules used from a numbered hotbar: some toggles, some targeted, some one-off.
     pub fn activation(self) -> Activation {
+        let k = crate::tweak::tweaks().design.activation.clone();
         match self {
-            ModuleKind::Afterburner => Activation::Toggle { flux: 5.0 },
-            ModuleKind::StasisWebifier => Activation::Targeted { range: 2_500.0, flux: 3.0 },
-            ModuleKind::WarpDisruptor => Activation::Targeted { range: 4_000.0, flux: 2.5 },
-            ModuleKind::RemoteRepairer => Activation::Targeted { range: 2_000.0, flux: 5.0 },
-            ModuleKind::MicroJumpDrive => Activation::Pulse { cooldown: 45.0, flux: 25.0 },
-            ModuleKind::HullRepairer => Activation::Pulse { cooldown: 30.0, flux: 20.0 },
+            ModuleKind::Afterburner => Activation::Toggle { flux: k.afterburner_flux },
+            ModuleKind::StasisWebifier => Activation::Targeted { range: k.web_range, flux: k.web_flux },
+            ModuleKind::WarpDisruptor => Activation::Targeted { range: k.disruptor_range, flux: k.disruptor_flux },
+            ModuleKind::RemoteRepairer => Activation::Targeted { range: k.remote_repair_range, flux: k.remote_repair_flux },
+            ModuleKind::MicroJumpDrive => Activation::Pulse { cooldown: k.micro_jump_cooldown, flux: k.micro_jump_flux },
+            ModuleKind::HullRepairer => Activation::Pulse { cooldown: k.hull_repairer_cooldown, flux: k.hull_repairer_flux },
             _ => Activation::Passive,
         }
     }
@@ -820,12 +1250,11 @@ impl ModuleKind {
     }
 }
 
-
-// DECISION stacking-penalties [deliberate]: Repeated copies of a module are worth 100%, 87%, 57%, 28%, then 10%, as in EVE.
+// DECISION stacking-penalties [deliberate]: Repeated copies of a module are worth 100%, 87%, 57%, 28%, then 10%, as in EVE (tweak: design.stacking).
 //   why: stops a fit from stacking one module to absurd values.
 /// EVE-style diminishing returns for the `n`-th copy of a module (0-based).
-fn stacking(n: usize) -> f32 {
-    [1.0, 0.87, 0.57, 0.28, 0.1].get(n).copied().unwrap_or(0.05)
+fn stacking(k: &StackingTweaks, n: usize) -> f32 {
+    [1.0, k.second, k.third, k.fourth, k.fifth].get(n).copied().unwrap_or(k.rest)
 }
 
 /// Resource use of a fit against a hull.
@@ -849,7 +1278,8 @@ impl FitReport {
 
 pub fn fit_check(h: &HullStats, guns: &[WeaponKind], mods: &[ModuleKind]) -> FitReport {
     let relays = mods.iter().filter(|&&m| m == ModuleKind::PowerRelay).count();
-    let power_max = h.power * (0..relays).map(|i| 1.0 + 0.12 * stacking(i)).product::<f32>();
+    let tw = crate::tweak::tweaks();
+    let power_max = h.power * (0..relays).map(|i| 1.0 + tw.design.effects.power_relay * stacking(&tw.design.stacking, i)).product::<f32>();
     let (mut power, mut cpu, mut volume) = guns.iter().map(|&k| k.stats().fit).fold((0.0, 0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
     for m in mods {
         let s = m.stats();
@@ -934,32 +1364,34 @@ pub fn fitted(h: &HullStats, guns: &[WeaponKind], mods: &[ModuleKind]) -> ShipSt
             None => counts.push((m, 1)),
         }
     }
+    let tw = crate::tweak::tweaks();
+    let e = &tw.design.effects;
     for (m, n) in counts {
-        let k: f32 = (0..n).map(stacking).sum();
+        let k: f32 = (0..n).map(|i| stacking(&tw.design.stacking, i)).sum();
         match m {
-            ModuleKind::ShieldBooster => s.shield_eff *= 1.0 - 0.2 * k,
-            ModuleKind::FluxCapacitor => s.flux_cap *= 1.0 + 0.25 * k,
-            ModuleKind::Afterburner => s.accel *= 1.0 + 0.1 * k,
-            ModuleKind::MiningLaser => s.mining *= 1.0 + 0.6 * k,
+            ModuleKind::ShieldBooster => s.shield_eff *= 1.0 - e.shield_booster * k,
+            ModuleKind::FluxCapacitor => s.flux_cap *= 1.0 + e.flux_capacitor * k,
+            ModuleKind::Afterburner => s.accel *= 1.0 + e.afterburner_accel * k,
+            ModuleKind::MiningLaser => s.mining *= 1.0 + e.mining_laser * k,
             ModuleKind::ArmorPlate => {
-                s.hull += h.hull * 0.25 * k;
-                s.speed *= 1.0 - 0.04 * k;
-                s.mass += h.mass * 0.08 * n as f32;
+                s.hull += h.hull * e.armor_hull * k;
+                s.speed *= 1.0 - e.armor_speed * k;
+                s.mass += h.mass * e.armor_mass * n as f32;
             }
-            ModuleKind::HeatSink => s.flux_diss *= 1.0 + 0.2 * k,
+            ModuleKind::HeatSink => s.flux_diss *= 1.0 + e.heat_sink * k,
             ModuleKind::CargoExpander => {
-                hold += h.hold * 0.3 * k;
-                s.hull *= 1.0 - 0.08 * k;
+                hold += h.hold * e.cargo_hold * k;
+                s.hull *= 1.0 - e.cargo_hull * k;
             }
-            ModuleKind::Gyrostabilizer => s.gunnery *= 1.0 + 0.1 * k,
+            ModuleKind::Gyrostabilizer => s.gunnery *= 1.0 + e.gyrostabilizer * k,
             ModuleKind::Nanofiber => {
-                s.turn *= 1.0 + 0.12 * k;
-                s.accel *= 1.0 + 0.08 * k;
-                s.hull *= 1.0 - 0.05 * k;
+                s.turn *= 1.0 + e.nanofiber_turn * k;
+                s.accel *= 1.0 + e.nanofiber_accel * k;
+                s.hull *= 1.0 - e.nanofiber_hull * k;
             }
             ModuleKind::PowerRelay => {}
-            ModuleKind::SurveyScanner => s.scan *= 1.0 + k,
-            ModuleKind::Analyzer => s.hack *= 1.0 + k,
+            ModuleKind::SurveyScanner => s.scan *= 1.0 + e.survey_scanner * k,
+            ModuleKind::Analyzer => s.hack *= 1.0 + e.analyzer * k,
             ModuleKind::StasisWebifier | ModuleKind::WarpDisruptor | ModuleKind::MicroJumpDrive | ModuleKind::RemoteRepairer | ModuleKind::HullRepairer => {}
         }
     }
@@ -969,11 +1401,8 @@ pub fn fitted(h: &HullStats, guns: &[WeaponKind], mods: &[ModuleKind]) -> ShipSt
 
 // ---- catalogues ---------------------------------------------------------------------
 
-/// Game days per design generation: every few days each faction's bureaus
-/// release new hulls (older ones keep flying).
-// DECISION design-generations [deliberate]: Each faction keeps a few design lines per role and tier, and every 4 game days one line is renewed with a new design. Older models keep flying.
+// DECISION design-generations [deliberate]: Each faction keeps a few design lines per role and tier, and every 4 game days one line is renewed with a new design (tweak: design.generation_days). Older models keep flying.
 //   why: the yards and the traffic change over time, so there are always new ships to see.
-pub const GENERATION_DAYS: u32 = 4;
 
 /// The designs a faction currently builds for a role and tier.
 pub fn catalog(f: FactionId, role: Role, tier: u8, generation: u32, n: usize) -> Vec<DesignKey> {

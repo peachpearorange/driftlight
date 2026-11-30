@@ -117,7 +117,7 @@ fn target_items(w: &World, t: Target, on_map: bool) -> Vec<Item> {
         ring_of("ORBIT", Glyph::Orbit, rs.iter().map(|&r| item(&dist(r), Glyph::Orbit, vec![Msg::Orbit(t, r)])).collect(), 1),
         ring_of("KEEP AT RANGE", Glyph::Range, rs.iter().map(|&r| item(&dist(r), Glyph::Range, vec![Msg::KeepRange(t, r)])).collect(), 1),
     ];
-    let far = me.is_some_and(|m| w.target_system(t) == Some(m.system) && w.target_pos(t).is_some_and(|p| p.distance(m.body.pos) - w.target_radius(t) > WARP_MIN));
+    let far = me.is_some_and(|m| w.target_system(t) == Some(m.system) && w.target_pos(t).is_some_and(|p| p.distance(m.body.pos) - w.target_radius(t) > crate::tweak::tweaks().world.warp_min));
     if far {
         let label = |r: f32| if r == 0.0 { "AT 0".to_string() } else { dist(r) };
         v.push(ring_of("WARP TO", Glyph::Warp, warp_ranges(w, t).iter().map(|&r| item(&label(r), Glyph::Warp, vec![Msg::WarpTo(t, r)])).collect(), 0));

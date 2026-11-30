@@ -351,83 +351,83 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *NPC minds. `decide : (&World, &Ship) -> Decision` is pure; `think` maps it over every NPC and folds the results in.* ([src/sim/ai.rs](src/sim/ai.rs))
 
-- **arrive-braking** *(inferred)*: Autopilots (NPC and player) choose a speed that space friction alone can stop them from in the distance left, and only cruise when more than 2 km out, nose on target, with no threat around. [L44](src/sim/ai.rs#L44)
+- **arrive-braking** *(inferred)*: Autopilots (NPC and player) choose a speed that space friction alone can stop them from in the distance left, and only cruise when more than 2 km out, nose on target, with no threat around (tweak: ai.steer). [L276](src/sim/ai.rs#L276)
   - *why:* no overshooting, and no cruising into a fight.
-- **npc-dogfighting** *(deliberate)*: NPCs fight by the player's rules: they lead their target, close to between 150 and 450 m and strafe up close, fire only when lined up and under 85% flux, raise shields within 1.8 km, launch missiles at a damaged target, and back off to vent when the enemy is far or overloaded. [L98](src/sim/ai.rs#L98)
+- **npc-dogfighting** *(deliberate)*: NPCs fight by the player's rules: they lead their target, close to between 150 and 450 m and strafe up close, fire only when lined up and under 85% flux, raise shields within 1.8 km, launch missiles at a damaged target, and back off to vent when the enemy is far or overloaded (tweak: ai.dogfight). [L331](src/sim/ai.rs#L331)
   - *why:* Starsector-style flux discipline makes NPC fights readable and beatable.
-- **who-docks-where** *(inferred)*: Pirates dock only at dens (or their own stations), and lawful ships never do. [L141](src/sim/ai.rs#L141)
-- **npc-trade-planning** *(inferred)*: Traders search every buy-and-sell pair within one jump for the best profit after a cost per jump and per distance, and only take runs with a real margin. With nothing worth hauling they drift to a random market and look again. [L146](src/sim/ai.rs#L146)
+- **who-docks-where** *(inferred)*: Pirates dock only at dens (or their own stations), and lawful ships never do. [L378](src/sim/ai.rs#L378)
+- **npc-trade-planning** *(inferred)*: Traders search every buy-and-sell pair within one jump for the best profit after a cost per jump and per distance, and only take runs with a real margin (tweak: ai.trade). With nothing worth hauling they drift to a random market and look again. [L383](src/sim/ai.rs#L383)
   - *why:* NPC traders move goods along real price gradients, which is what keeps the economy flowing.
-- **civilians-flee** *(inferred)*: Traders and miners never fight back: when attacked they boost away with shields up and jink. [L180](src/sim/ai.rs#L180)
-- **npc-mining** *(inferred)*: NPC miners stay in their system, pick a rock by distance and ore value, mine until nearly full, and sell where the price is best locally. [L238](src/sim/ai.rs#L238)
-- **patrols** *(inferred)*: Patrols wander between the system's stations, gates and asteroid fields, attacking anything hostile within 2.2 km. [L283](src/sim/ai.rs#L283)
-- **pirates-prey-on-soft** *(inferred)*: Pirates lurk near stations, gates and fields, attack hostiles within 2.4 km preferring anything that isn't a patrol, and run below 30% hull. [L302](src/sim/ai.rs#L302)
+- **civilians-flee** *(inferred)*: Traders and miners never fight back: when attacked they boost away with shields up and jink. [L426](src/sim/ai.rs#L426)
+- **npc-mining** *(inferred)*: NPC miners stay in their system, pick a rock by distance and ore value, mine until nearly full, and sell where the price is best locally. [L486](src/sim/ai.rs#L486)
+- **patrols** *(inferred)*: Patrols wander between the system's stations, gates and asteroid fields, attacking anything hostile within 2.2 km (tweak: ai.patrol). [L532](src/sim/ai.rs#L532)
+- **pirates-prey-on-soft** *(inferred)*: Pirates lurk near stations, gates and fields, attack hostiles within 2.4 km preferring anything that isn't a patrol, and run below 30% hull (tweak: ai.pirate). [L553](src/sim/ai.rs#L553)
   - *why:* pirates threaten traders and the player more than they fight the law.
-- **formations** *(deliberate)*: Escorts hold a slot off their leader by matching its velocity and closing the gap, boosting or cruising with it, raising shields when it does, and following it through gates. [L324](src/sim/ai.rs#L324)
-- **escort-targeting** *(inferred)*: Escorts shoot, in order: the player's target (wingmen under Engage), the leader's target, whoever is shooting at them or the leader, then any nearby hostile. Wingmen on Form Up only fight back. [L342](src/sim/ai.rs#L342)
-- **leaderless-escorts** *(inferred)*: An escort that loses its leader becomes a patrol, or a pirate if it is one; a wingman waits to be found. [L358](src/sim/ai.rs#L358)
-- **site-guards** *(inferred)*: Site guards hold their post and engage anything hostile within 3.5 km. [L375](src/sim/ai.rs#L375)
-- **raiders** *(inferred)*: Raiders fly to their target facility and circle-strafe it from about 400 m, only turning on attackers who come within 2 km. [L395](src/sim/ai.rs#L395)
-- **npcs-vent-when-calm** *(inferred)*: NPCs not shooting or shielding vent whenever they hold more than 25% flux. [L431](src/sim/ai.rs#L431)
+- **formations** *(deliberate)*: Escorts hold a slot off their leader by matching its velocity and closing the gap, boosting or cruising with it, raising shields when it does, and following it through gates. [L575](src/sim/ai.rs#L575)
+- **escort-targeting** *(inferred)*: Escorts shoot, in order: the player's target (wingmen under Engage), the leader's target, whoever is shooting at them or the leader, then any nearby hostile. Wingmen on Form Up only fight back. [L595](src/sim/ai.rs#L595)
+- **leaderless-escorts** *(inferred)*: An escort that loses its leader becomes a patrol, or a pirate if it is one; a wingman waits to be found. [L612](src/sim/ai.rs#L612)
+- **site-guards** *(inferred)*: Site guards hold their post and engage anything hostile within 3.5 km (tweak: ai.guard). [L631](src/sim/ai.rs#L631)
+- **raiders** *(inferred)*: Raiders fly to their target facility and circle-strafe it from about 400 m, only turning on attackers who come within 2 km (tweak: ai.raider). [L653](src/sim/ai.rs#L653)
+- **npcs-vent-when-calm** *(inferred)*: NPCs not shooting or shielding vent whenever they hold more than 25% flux (tweak: ai.vent_calm). [L691](src/sim/ai.rs#L691)
 
 ### `sim::combat`
 
 *Guns, projectiles, mining beams, damage and death.* ([src/sim/combat.rs](src/sim/combat.rs))
 
-- **mining-beam** *(inferred)*: The mining beam locks onto the nearest asteroid within 320 m of its surface and within about 25 degrees of the nose. Ore arrives in whole units at 2.5x the ship's mining stat per second and stops when the hold is full. [L16](src/sim/combat.rs#L16)
+- **mining-beam** *(inferred)*: The mining beam locks onto the nearest asteroid within 320 m of its surface and within about 25 degrees of the nose. Ore arrives in whole units at 2.5x the ship's mining stat per second and stops when the hold is full (tweaks: combat.mine_range, combat.mining). [L192](src/sim/combat.rs#L192)
   - *why:* you have to point at a rock and get close, so mining is a bit of flying, not a menu action.
-- **overload** *(inferred)*: Filling the flux bar with shields up drops the shields and locks out firing for 4 s. [L19](src/sim/combat.rs#L19)
+- **overload** *(inferred)*: Filling the flux bar with shields up drops the shields and locks out firing for 4 s (tweak: combat.overload). [L194](src/sim/combat.rs#L194)
   - *why:* a hard, readable punishment for tanking too long, and a window for the attacker.
   - *alt:* a shorter or longer lockout; drop shields but keep guns; scale it by how far past the cap the hit went.
-- **munitions-ammo** *(inferred)*: Missiles are the only ammo-limited weapon. The player spends one Munitions cargo unit per 4 missiles; NPCs never run out. [L24](src/sim/combat.rs#L24)
+- **munitions-ammo** *(inferred)*: Missiles are the only ammo-limited weapon. The player spends one Munitions cargo unit per 4 missiles (tweak: combat.salvo_per_munition); NPCs never run out. [L197](src/sim/combat.rs#L197)
   - *why:* missiles cost money and hold space, so they're a choice; tracking NPC ammo is bookkeeping nobody sees.
   - *alt:* NPCs carry ammo too and can run dry in long fights; missiles use flux like everything else.
-- **no-fire-when** *(inferred)*: Guns are locked while cruising, overloaded, venting, with the weapons subsystem broken, or (for the player) while in any menu. [L125](src/sim/combat.rs#L125)
+- **no-fire-when** *(inferred)*: Guns are locked while cruising, overloaded, venting, with the weapons subsystem broken, or (for the player) while in any menu. [L300](src/sim/combat.rs#L300)
   - *why:* cruise is for travel, not fighting; venting and overload are the price of running out of flux.
-- **guided-on-fire2** *(default)*: Guided weapons fire on the secondary trigger, everything else on the primary. [L138](src/sim/combat.rs#L138)
-- **shared-flux** *(inferred)*: Firing and shield hits fill the same flux bar. A mount won't fire if its shot would overflow it. [L140](src/sim/combat.rs#L140)
+- **guided-on-fire2** *(default)*: Guided weapons fire on the secondary trigger, everything else on the primary. [L313](src/sim/combat.rs#L313)
+- **shared-flux** *(inferred)*: Firing and shield hits fill the same flux bar. A mount won't fire if its shot would overflow it. [L315](src/sim/combat.rs#L315)
   - *why:* one resource makes attack and defence trade off against each other.
   - *alt:* separate capacitors for guns and shields.
-- **legendary-weapon-fx** *(inferred)*: A legendary mount carries one effect: Lucky (1 shot in 6 does triple damage), Twin (two bolts per shot), Explosive (an extra 40% as explosive damage on hit), Vampiric (heals the shooter by 25% of damage dealt to ships). The last two apply in `projectiles`. [L152](src/sim/combat.rs#L152)
+- **legendary-weapon-fx** *(inferred)*: A legendary mount carries one effect: Lucky (1 shot in 6 does triple damage), Twin (two bolts per shot), Explosive (an extra 40% as explosive damage on hit), Vampiric (heals the shooter by 25% of damage dealt to ships) (tweak: combat.legend). The last two apply in `projectiles`. [L327](src/sim/combat.rs#L327)
   - *why:* simple effects you can feel and read, without new systems.
-- **missile-flight** *(default)*: Missiles launch at 40% speed with an upward kick (see `volley`), then accelerate at 260 m/s^2 up to 900 m/s, lead the target by up to 2 s and turn smoothly. They lose lock if the target leaves the system. [L259](src/sim/combat.rs#L259)
+- **missile-flight** *(default)*: Missiles launch at 40% speed with an upward kick (see `volley`), then accelerate at 260 m/s^2 up to 900 m/s, lead the target by up to 2 s and turn smoothly (tweak: combat.missile). They lose lock if the target leaves the system. [L434](src/sim/combat.rs#L434)
   - *why:* the slow launch and climb read as a missile rather than a bolt; leading makes them hard to outrun in a straight line.
-- **shield-bubble** *(inferred)*: Raised shields are a sphere 1.35x the hull radius, and shots hit the sphere, so a shielded ship is a bigger target. [L272](src/sim/combat.rs#L272)
+- **shield-bubble** *(inferred)*: Raised shields are a sphere 1.35x the hull radius (tweak: combat.shield_bubble), and shots hit the sphere, so a shielded ship is a bigger target. [L447](src/sim/combat.rs#L447)
   - *why:* shots visibly hit the bubble; the bigger hitbox is a small cost of keeping shields up.
   - *alt:* always hit-test the hull and only draw the bubble.
-- **shot-hits-first-found** *(default)*: A shot hits the first thing it touches, checked in this order: ships, creatures, asteroids, facilities. It is not necessarily the nearest along its path. Shots pass through the ship that fired them. [L284](src/sim/combat.rs#L284)
+- **shot-hits-first-found** *(default)*: A shot hits the first thing it touches, checked in this order: ships, creatures, asteroids, facilities. It is not necessarily the nearest along its path. Shots pass through the ship that fired them. [L461](src/sim/combat.rs#L461)
   - *why:* none recorded; it's cheap, and it rarely matters with short steps.
-- **facilities-no-friendly-fire** *(inferred)*: Only NPC shots can damage facilities; the player's and wingmen's shots pass through. [L294](src/sim/combat.rs#L294)
+- **facilities-no-friendly-fire** *(inferred)*: Only NPC shots can damage facilities; the player's and wingmen's shots pass through. [L471](src/sim/combat.rs#L471)
   - *why:* facilities are all the player's own, so you can't wreck one by accident.
-- **hostility-thresholds** *(inferred)*: A faction attacks the player below -25 standing. Pirates attack unless standing is at least 15. [L335](src/sim/combat.rs#L335)
+- **hostility-thresholds** *(inferred)*: A faction attacks the player below -25 standing. Pirates attack unless standing is at least 15 (tweak: combat.rep). [L512](src/sim/combat.rs#L512)
   - *why:* pirates are hostile by default but can be won over; ordinary factions need a real offence.
-- **hostility-precedence** *(inferred)*: Who fights whom, in priority order: anyone holding a grudge (see `grudge`); opposite sides of the same fleet battle, even if their factions are friends; the player and wingmen as one side, judged by standing; otherwise factions whose relation is below -0.5. [L343](src/sim/combat.rs#L343)
+- **hostility-precedence** *(inferred)*: Who fights whom, in priority order: anyone holding a grudge (see `grudge`); opposite sides of the same fleet battle, even if their factions are friends; the player and wingmen as one side, judged by standing; otherwise factions whose relation is below -0.5. [L521](src/sim/combat.rs#L521)
   - *why:* battle lines have to hold for fleet fights to read as two sides.
-- **rep-ripple** *(inferred)*: A standing change spreads to other factions in proportion to their relation with the affected one (times 0.4): its friends like you less, its enemies more. Independents and near-neutral factions are untouched. [L376](src/sim/combat.rs#L376)
+- **rep-ripple** *(inferred)*: A standing change spreads to other factions in proportion to their relation with the affected one (times 0.4, tweak: combat.rep.ripple): its friends like you less, its enemies more. Independents and near-neutral factions are untouched. [L555](src/sim/combat.rs#L555)
   - *why:* picking sides should matter beyond one faction.
-- **safe-in-menus** *(inferred)*: The player can't be damaged while in a menu (docked tabs and the like), only in flight or on the galaxy map. The map is not a safe place to pause. [L392](src/sim/combat.rs#L392)
-- **broken-reactor-vulnerable** *(default)*: A ship with a broken reactor takes 1.5x damage. [L398](src/sim/combat.rs#L398)
-- **persona-combat-perks** *(default)*: The Idealist persona deals 15% more damage to pirates; the Mercenary earns 25% more bounty (in `destroy`). [L399](src/sim/combat.rs#L399)
-- **shields-absorb-all** *(inferred)*: While shields are up the hull takes nothing: damage goes into flux instead, scaled by damage type and shield efficiency. The hit that overloads the shields is absorbed in full. [L401](src/sim/combat.rs#L401)
+- **safe-in-menus** *(inferred)*: The player can't be damaged while in a menu (docked tabs and the like), only in flight or on the galaxy map. The map is not a safe place to pause. [L574](src/sim/combat.rs#L574)
+- **broken-reactor-vulnerable** *(default)*: A ship with a broken reactor takes 1.5x damage (tweak: combat.broken_reactor). [L580](src/sim/combat.rs#L580)
+- **persona-combat-perks** *(default)*: The Idealist persona deals 15% more damage to pirates; the Mercenary earns 25% more bounty (in `destroy`) (tweaks: combat.idealist_damage, combat.bounty.mercenary_pct). [L581](src/sim/combat.rs#L581)
+- **shields-absorb-all** *(inferred)*: While shields are up the hull takes nothing: damage goes into flux instead, scaled by damage type and shield efficiency. The hit that overloads the shields is absorbed in full. [L583](src/sim/combat.rs#L583)
   - *why:* shields are a resource bar rather than damage reduction, which pairs with overload.
   - *alt:* shields soak a percentage; damage bleeds through at high flux.
-- **legendary-mutation** *(deliberate)*: The first time a legendary ship drops below 45% hull it mutates: +30% hull, flux and overload cleared, subsystems repaired. [L415](src/sim/combat.rs#L415)
+- **legendary-mutation** *(deliberate)*: The first time a legendary ship drops below 45% hull it mutates: +30% hull, flux and overload cleared, subsystems repaired (tweaks: combat.legend.mutate_below, combat.legend.mutate_heal). [L597](src/sim/combat.rs#L597)
   - *why:* a second phase makes legendary fights feel like boss fights.
-- **grudge** *(inferred)*: Any hit makes the victim hostile to the shooter for 40 s, whatever their factions think of each other. [L427](src/sim/combat.rs#L427)
+- **grudge** *(inferred)*: Any hit makes the victim hostile to the shooter for 40 s (tweak: combat.rep.grudge), whatever their factions think of each other. [L609](src/sim/combat.rs#L609)
   - *why:* ships fight back, so stray fire has consequences.
-- **rep-cost-of-attack** *(inferred)*: Opening fire on a ship that wasn't hostile costs 1.5 standing with its faction (rippled). The hit gives it a grudge, so further hits within 40 s cost nothing more. [L429](src/sim/combat.rs#L429)
+- **rep-cost-of-attack** *(inferred)*: Opening fire on a ship that wasn't hostile costs 1.5 standing with its faction (rippled) (tweak: combat.rep.attack_cost). The hit gives it a grudge, so further hits within 40 s cost nothing more. [L611](src/sim/combat.rs#L611)
   - *alt:* a cost on every hit; no cost until the kill.
-- **creature-loot** *(inferred)*: Hurt creatures flee. Killing one gives the player up to 6 biogel, limited by free cargo. [L445](src/sim/combat.rs#L445)
-- **shooting-rocks** *(inferred)*: Shooting an asteroid destroys ore (20% of the damage) without collecting any; only the mining beam yields ore. [L474](src/sim/combat.rs#L474)
+- **creature-loot** *(inferred)*: Hurt creatures flee. Killing one gives the player up to 6 biogel, limited by free cargo (tweaks: combat.creature_fear, combat.biogel). [L627](src/sim/combat.rs#L627)
+- **shooting-rocks** *(inferred)*: Shooting an asteroid destroys ore (20% of the damage, tweak: combat.mining.shot_loss) without collecting any; only the mining beam yields ore. [L656](src/sim/combat.rs#L656)
   - *why:* guns shouldn't be a faster way to mine.
-- **ship-death** *(deliberate)*: A destroyed ship doesn't vanish: its hulk tumbles on along its course for about a second (longer for big ships), small blasts popping across it, then it blows apart: a white flash, a fireball, a shock ring racing outwards, burning embers that cool from white to red as they fly, smoke, and pieces of hull tumbling away. The player's own ship blows apart at once. [L494](src/sim/combat.rs#L494)
+- **ship-death** *(deliberate)*: A destroyed ship doesn't vanish: its hulk tumbles on along its course for about a second (longer for big ships), small blasts popping across it, then it blows apart: a white flash, a fireball, a shock ring racing outwards, burning embers that cool from white to red as they fly, smoke, and pieces of hull tumbling away. The player's own ship blows apart at once. [L678](src/sim/combat.rs#L678)
   - *why:* the player asked for destroyed ships to explode; before, a ship just disappeared behind a puff of glow.
   - *alt:* blow apart at once; break the ship's own model into pieces.
-- **bounties** *(inferred)*: Only pirates carry bounties: 1/40 of the ship's price, at least 250 cr, times 4 for legendaries. [L577](src/sim/combat.rs#L577)
+- **bounties** *(inferred)*: Only pirates carry bounties: 1/40 of the ship's price, at least 250 cr, times 4 for legendaries (tweak: combat.bounty). [L765](src/sim/combat.rs#L765)
   - *why:* pirate hunting is the sanctioned way to make money from combat.
-- **kill-standing** *(default)*: Every player kill costs 12 standing with the victim's faction (rippled), pirates and ships already hostile included. [L579](src/sim/combat.rs#L579)
+- **kill-standing** *(default)*: Every player kill costs 12 standing with the victim's faction (rippled), pirates and ships already hostile included (tweak: combat.rep.kill_cost). [L767](src/sim/combat.rs#L767)
   - *alt:* no penalty for killing ships that were already hostile.
-- **asteroid-depletion** *(inferred)*: Mined asteroids shrink as they empty, to no less than 35% of their size, and burst when less than half a unit is left. [L637](src/sim/combat.rs#L637)
+- **asteroid-depletion** *(inferred)*: Mined asteroids shrink as they empty, to no less than 35% of their size, and burst when less than half a unit is left (tweak: combat.mining). [L828](src/sim/combat.rs#L828)
   - *why:* visible progress; a worked-out field looks worked out.
 
 ### `sim::crew`
@@ -471,35 +471,35 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *Ship designs, generated like everything else.* ([src/sim/design.rs](src/sim/design.rs))
 
-- **roles-and-tiers** *(inferred)*: Six hull roles (courier, fighter, gunship, hauler, miner, capital), each in three tiers (light, standard, heavy) with their own class names. [L26](src/sim/design.rs#L26)
+- **roles-and-tiers** *(inferred)*: Six hull roles (courier, fighter, gunship, hauler, miner, capital), each in three tiers (light, standard, heavy) with their own class names. [L487](src/sim/design.rs#L487)
   - *why:* covers the jobs the game has (travel, fight, trade, mine) with a size ladder to climb.
-- **form-and-motifs-describe** *(deliberate)*: A design's form (one of eight) and its one to three motifs (of seventeen) are read off its genome, not chosen. They describe the shape on the spec sheet and bend its stats, so what a ship looks like is what it does. [L64](src/sim/design.rs#L64)
+- **form-and-motifs-describe** *(deliberate)*: A design's form (one of eight) and its one to three motifs (of seventeen) are read off its genome, not chosen. They describe the shape on the spec sheet and bend its stats, so what a ship looks like is what it does. [L525](src/sim/design.rs#L525)
   - *why:* no mismatch between looks and numbers, and stats stay as varied as shapes.
-- **role-bends-genome** *(deliberate)*: The role nudges a design's genome: fighters toward blades, haulers toward pods and boxes, capitals toward depth and detail, couriers toward long and plain. Higher tiers grow deeper. [L260](src/sim/design.rs#L260)
+- **role-bends-genome** *(deliberate)*: The role nudges a design's genome: fighters toward blades, haulers toward pods and boxes, capitals toward depth and detail, couriers toward long and plain. Higher tiers grow deeper (tweak: design.bend). [L721](src/sim/design.rs#L721)
   - *why:* a faction's hauler and fighter still look related, but each reads as its job.
-- **motif-threshold** *(default)*: A design shows up to three motifs scoring above 0.55, and always at least one. [L320](src/sim/design.rs#L320)
-- **model-names** *(inferred)*: Model names are a role-flavoured word (Kestrel, Mule, Leviathan) or a made-up two-syllable name, sometimes with a mark ("Mk III") or a number ("-47"). [L400](src/sim/design.rs#L400)
-- **courier-turn** *(deliberate)*: Couriers (the starter hull among them) turn at 1.2 rad/s at tier 0, 1.1 and 1.0 above, before form and motif adjustments. [L414](src/sim/design.rs#L414)
+- **motif-threshold** *(default)*: A design shows up to three motifs scoring above 0.55, and always at least one (tweaks: design.motif_score.max, design.motif_score.threshold). [L784](src/sim/design.rs#L784)
+- **model-names** *(inferred)*: Model names are a role-flavoured word (Kestrel, Mule, Leviathan) or a made-up two-syllable name, sometimes with a mark ("Mk III") or a number ("-47"). [L864](src/sim/design.rs#L864)
+- **courier-turn** *(deliberate)*: Couriers (the starter hull among them) turn at 1.2 rad/s at tier 0, 1.1 and 1.0 above, before form and motif adjustments (tweak: design.hulls.courier). [L878](src/sim/design.rs#L878)
   - *why:* the player found the starter ship turned too fast.
   - *alt:* 1.9 / 1.75 / 1.6, the old rates.
-- **role-baselines** *(default)*: Every role and tier has a hand-set baseline (radius, hull, flux, speed, hold, slots, powergrid, CPU, crew, price and standing to buy) that the form and motifs then bend. [L417](src/sim/design.rs#L417)
+- **role-baselines** *(default)*: Every role and tier has a hand-set baseline (radius, hull, flux, speed, hold, slots, powergrid, CPU, crew, price and standing to buy) that the form and motifs then bend (tweak: design.hulls). [L881](src/sim/design.rs#L881)
   - *why:* the tables are where balance lives; everything generated varies around them.
-- **shape-stat-mods** *(deliberate)*: Forms and motifs multiply stats by a few percent each: armoured hulls are tough and slow, trussed ones roomy and fragile, winged ones turn, podded ones accelerate, ringed ones hold more flux, crystalline ones have more power. [L475](src/sim/design.rs#L475)
+- **shape-stat-mods** *(deliberate)*: Forms and motifs multiply stats by a few percent each: armoured hulls are tough and slow, trussed ones roomy and fragile, winged ones turn, podded ones accelerate, ringed ones hold more flux, crystalline ones have more power (tweaks: design.form_mods, design.motif_mods). [L901](src/sim/design.rs#L901)
   - *why:* shape choices have consequences, and stacking several small effects gives each design a personality.
-- **stat-jitter** *(default)*: On top of shape, each design's main stats are jittered by up to 7%. [L549](src/sim/design.rs#L549)
-- **slot-bending** *(inferred)*: Motifs can change the slot layout: spined warships may gain a high slot, industrial or stacked hulls a low, monolithic ones a mid, and a quarter of hulls trade a mid for a low or back. [L559](src/sim/design.rs#L559)
+- **stat-jitter** *(default)*: On top of shape, each design's main stats are jittered by up to 7% (tweaks: design.jitter_min, design.jitter_max). [L976](src/sim/design.rs#L976)
+- **slot-bending** *(inferred)*: Motifs can change the slot layout: spined warships may gain a high slot, industrial or stacked hulls a low, monolithic ones a mid, and a quarter of hulls trade a mid for a low or back (tweak: design.slots). [L986](src/sim/design.rs#L986)
   - *why:* every hull has a lean, so fitting choices differ between designs of the same class.
-- **builder-pricing** *(inferred)*: Mercantile factions charge 8% more for their ships, industrial ones 8% less and pirates 15% less. [L583](src/sim/design.rs#L583)
-- **stock-fits** *(inferred)*: Every new hull comes with a stock fit chosen for its role, with the faction's favourite gun up front, trimmed until it fits the grid. Which gun fills each slot is set by tags on the weapons themselves (`data::Stock`): today railguns for militaries, autocannons for pirates and industrials, beam lasers for collectives, pulse lasers otherwise, with capitals carrying a railgun first, missiles second and a beam laser third. [L621](src/sim/design.rs#L621)
+- **builder-pricing** *(inferred)*: Mercantile factions charge 8% more for their ships, industrial ones 8% less and pirates 15% less (tweak: design.wealth). [L1011](src/sim/design.rs#L1011)
+- **stock-fits** *(inferred)*: Every new hull comes with a stock fit chosen for its role, with the faction's favourite gun up front, trimmed until it fits the grid. Which gun fills each slot is set by tags on the weapons themselves (`data::Stock`): today railguns for militaries, autocannons for pirates and industrials, beam lasers for collectives, pulse lasers otherwise, with capitals carrying a railgun first, missiles second and a beam laser third. [L1049](src/sim/design.rs#L1049)
   - *why:* a bought ship flies straight out of the yard, and NPCs use the same fits.
-- **eve-fitting** *(deliberate)*: Fitting works as in EVE: hulls have powergrid, CPU, internal volume and high, mid and low slots. Weapons go in highs and utility modules in mids and lows; every fitting draws power and CPU, and its volume comes out of the cargo hold. [L688](src/sim/design.rs#L688)
+- **eve-fitting** *(deliberate)*: Fitting works as in EVE: hulls have powergrid, CPU, internal volume and high, mid and low slots. Weapons go in highs and utility modules in mids and lows; every fitting draws power and CPU, and its volume comes out of the cargo hold. [L1116](src/sim/design.rs#L1116)
   - *why:* a well-understood fitting puzzle where trade-offs come from the hull.
-- **module-roster** *(inferred)*: Twelve modules. Mids: shield booster, flux capacitor, afterburner, mining laser, survey scanner, relic analyzer. Lows: armour plate, heat sink, cargo expander, gyrostabilizer, nanofiber frame, power relay. [L696](src/sim/design.rs#L696)
-- **module-activation** *(deliberate)*: Modules are passive, toggled (afterburner), targeted (web, disruptor, remote repairer) or one-off with a cooldown (micro jump drive, hull repairer). Active ones sit on the numbered hotbar beside the gun group, missiles and the mining beam; toggles and targeted modules burn flux while on. [L796](src/sim/design.rs#L796)
+- **module-roster** *(inferred)*: Twelve modules. Mids: shield booster, flux capacitor, afterburner, mining laser, survey scanner, relic analyzer. Lows: armour plate, heat sink, cargo expander, gyrostabilizer, nanofiber frame, power relay. [L1124](src/sim/design.rs#L1124)
+- **module-activation** *(deliberate)*: Modules are passive, toggled (afterburner), targeted (web, disruptor, remote repairer) or one-off with a cooldown (micro jump drive, hull repairer). Active ones sit on the numbered hotbar beside the gun group, missiles and the mining beam; toggles and targeted modules burn flux while on. [L1225](src/sim/design.rs#L1225)
   - *why:* the player asked for EVE-like modules used from a numbered hotbar: some toggles, some targeted, some one-off.
-- **stacking-penalties** *(deliberate)*: Repeated copies of a module are worth 100%, 87%, 57%, 28%, then 10%, as in EVE. [L824](src/sim/design.rs#L824)
+- **stacking-penalties** *(deliberate)*: Repeated copies of a module are worth 100%, 87%, 57%, 28%, then 10%, as in EVE (tweak: design.stacking). [L1253](src/sim/design.rs#L1253)
   - *why:* stops a fit from stacking one module to absurd values.
-- **design-generations** *(deliberate)*: Each faction keeps a few design lines per role and tier, and every 4 game days one line is renewed with a new design. Older models keep flying. [L974](src/sim/design.rs#L974)
+- **design-generations** *(deliberate)*: Each faction keeps a few design lines per role and tier, and every 4 game days one line is renewed with a new design (tweak: design.generation_days). Older models keep flying. [L1404](src/sim/design.rs#L1404)
   - *why:* the yards and the traffic change over time, so there are always new ships to see.
 
 ### `sim::economy`
@@ -570,34 +570,34 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *Flight model: `Ship -> Ship`, with flight-assist that chases a desired velocity. Also crew-derived stat modifiers and collision push-out.* ([src/sim/flight.rs](src/sim/flight.rs))
 
-- **speed-modes** *(deliberate)*: NPCs have three speeds: normal, boost at 2.2x, and cruise at 9x with turning cut to 45%. The player has no cruise (long trips are warps) and boosts only with a lit afterburner module, at the same 2.2x. [L14](src/sim/flight.rs#L14)
+- **speed-modes** *(deliberate)*: NPCs have three speeds: normal, boost at 2.2x, and cruise at 9x with turning cut to 45% (tweaks: flight.boost_mult, flight.cruise_mult, flight.cruise_turn). The player has no cruise (long trips are warps) and boosts only with a lit afterburner module, at the same 2.2x. [L129](src/sim/flight.rs#L129)
   - *why:* the player asked to drop cruise for EVE-style warp, with speed boosts as hotbar modules; NPC traffic keeps its old travel speeds.
-- **crew-perks** *(inferred)*: Crew only serve the player. Each point of skill adds: pilot +4% speed, turn and acceleration; gunner +6% damage; engineer +10% flux dissipation and out-of-combat hull repair; prospector +12% mining. [L19](src/sim/flight.rs#L19)
+- **crew-perks** *(inferred)*: Crew only serve the player. Each point of skill adds: pilot +4% speed, turn and acceleration; gunner +6% damage; engineer +10% flux dissipation and out-of-combat hull repair; prospector +12% mining (tweak: flight.crew). [L132](src/sim/flight.rs#L132)
   - *why:* hiring crew is a player progression path; NPCs get their stats from the hull alone.
-- **space-friction** *(deliberate)*: Space here behaves a little like water: a ship with nothing pushing it slows by 0.4 m/s² + 3% of its speed a second + its speed squared over 300 m. Like a boat it sheds speed fast when fast and glides a long way when slow: from 100 m/s it halves in 2.6 s, is down to 10 m/s after 15 s and stops after about 32 s and 540 m; out of a 220 m/s boost it halves in 1.3 s. It's the same for every ship, and it's the only thing that slows one down. [L54](src/sim/flight.rs#L54)
+- **space-friction** *(deliberate)*: Space here behaves a little like water: a ship with nothing pushing it slows by 0.4 m/s² + 3% of its speed a second + its speed squared over 300 m (tweak: flight.drag). Like a boat it sheds speed fast when fast and glides a long way when slow: from 100 m/s it halves in 2.6 s, is down to 10 m/s after 15 s and stops after about 32 s and 540 m; out of a 220 m/s boost it halves in 1.3 s. It's the same for every ship, and it's the only thing that slows one down. [L169](src/sim/flight.rs#L169)
   - *why:* the player wanted braking to come from space friction, not the thrusters, and asked for it to be like a boat's drag but somewhat weaker.
   - *alt:* a single exponential rate (one speed-independent friction).
-- **warp-timing** *(deliberate)*: A warp takes 2.5 s plus 1.6 s per e-fold of distance over 2 km (about 4 s for 3 km, 7 s for 30 km, 10 s for 200 km), on a smootherstep curve. Before it the ship must point within 6 degrees of the destination at 75% of top speed; after it, it drops out at a quarter of top speed. [L96](src/sim/flight.rs#L96)
+- **warp-timing** *(deliberate)*: A warp takes 2.5 s plus 1.6 s per e-fold of distance over 2 km (about 4 s for 3 km, 7 s for 30 km, 10 s for 200 km), on a smootherstep curve. Before it the ship must point within 6 degrees of the destination at 75% of top speed; after it, it drops out at a quarter of top speed (tweak: flight.warp). [L217](src/sim/flight.rs#L217)
   - *why:* EVE's align-then-warp rhythm, scaled to this game's system sizes; long trips take seconds, not minutes, without a cruise mode.
-- **warp-charge** *(deliberate)*: The warp drive's light builds while the ship aligns (with how close its nose is to the line and how near it is to warp speed), peaks as it enters warp and dies away in the first moments of the jump; in warp itself the ship shows no glow or trails. [L98](src/sim/flight.rs#L98)
+- **warp-charge** *(deliberate)*: The warp drive's light builds while the ship aligns (with how close its nose is to the line and how near it is to warp speed), peaks as it enters warp and dies away in the first moments of the jump; in warp itself the ship shows no glow or trails. [L219](src/sim/flight.rs#L219)
   - *why:* the player wanted the warp light before the warp, as the drive spools up, not during it.
-- **crippled-drive** *(deliberate)*: A shot-out drive allows no boost or cruise and only 35% of normal speed. [L139](src/sim/flight.rs#L139)
+- **crippled-drive** *(deliberate)*: A shot-out drive allows no boost or cruise and only 35% of normal speed (tweak: flight.crippled_speed). [L261](src/sim/flight.rs#L261)
   - *why:* shooting out engines (via TACS) strands a ship, so it can't run.
-- **spin-coast** *(deliberate)*: The helm spins a ship up quickly (rate 10 a second for the player, 6 for NPCs), and stops it as quickly when you steer the other way; let go of an axis and the spin dies away slowly instead (rate 1.6, about 0.6 s), as a little rotational friction. [L151](src/sim/flight.rs#L151)
+- **spin-coast** *(deliberate)*: The helm spins a ship up quickly (rate 10 a second for the player, 6 for NPCs), and stops it as quickly when you steer the other way; let go of an axis and the spin dies away slowly instead (rate 1.6, about 0.6 s), as a little rotational friction (tweaks: flight.helm_player, flight.helm_npc, flight.spin_coast). [L273](src/sim/flight.rs#L273)
   - *why:* the player asked for less space friction, rotation included, so turns carry on a moment after you let go.
-- **flight-assist** *(deliberate)*: Ships thrust only forward along the keel (no strafing, no lift, no reverse) and their velocity follows the nose: sideslip, and any drift backwards, is bled off by the assist at 1.5x the drive's acceleration. With the throttle open, the drive pushes up to the commanded speed. Nothing pushes a ship slower: pulling back on the throttle, S, the throttle at zero and dropping out of a boost all leave it to space friction (see space-friction). [L162](src/sim/flight.rs#L162)
+- **flight-assist** *(deliberate)*: Ships thrust only forward along the keel (no strafing, no lift, no reverse) and their velocity follows the nose: sideslip, and any drift backwards, is bled off by the assist at 1.5x the drive's acceleration (tweak: flight.slip_grip). With the throttle open, the drive pushes up to the commanded speed. Nothing pushes a ship slower: pulling back on the throttle, S, the throttle at zero and dropping out of a boost all leave it to space friction (see space-friction). [L284](src/sim/flight.rs#L284)
   - *why:* EVE-like flight that carves turns; the player asked for no sideways, vertical or backwards movement, and said that braking isn't the thrusters' job but space friction's.
   - *alt:* brakes shedding speed at 2.5x the drive's acceleration (4x over top speed), with coasting losing 1.5% a second (the previous model).
-- **flux-dissipation** *(deliberate)*: Flux drains continuously: at 60% speed with shields up, and three times faster while venting, but a venting ship can't raise shields. [L196](src/sim/flight.rs#L196)
+- **flux-dissipation** *(deliberate)*: Flux drains continuously: at 60% speed with shields up, and three times faster while venting, but a venting ship can't raise shields (tweaks: flight.shield_diss, flight.vent_rate). [L318](src/sim/flight.rs#L318)
   - *why:* venting is a gamble that trades defence for recovery, as in Starsector.
-- **out-of-combat-repair** *(inferred)*: After 6 s without taking damage, the player's hull repairs itself only if there are engineers aboard. After 8 s, every ship's subsystems come back at 4% a second. [L210](src/sim/flight.rs#L210)
+- **out-of-combat-repair** *(inferred)*: After 6 s without taking damage, the player's hull repairs itself only if there are engineers aboard. After 8 s, every ship's subsystems come back at 4% a second (tweaks: flight.hull_repair_calm, flight.subsys_repair_calm, flight.subsys_repair_rate). [L332](src/sim/flight.rs#L332)
   - *why:* subsystem damage is a fight-local effect; hull damage is meant to persist unless you invest in crew.
-- **soft-collisions** *(deliberate)*: Collisions with big things are soft, EVE-style: anything overlapping a station, a planet, the star or another ship is pushed apart by a spring that grows with the overlap and eased out of it (and the closing speed is damped away), so ships bump and slide off rather than stop dead. Ships shove each other in proportion to their mass (radius cubed). A ship more than 40% of the way in (or 60 m, for big things) is put back on that line. No collision damage. [L222](src/sim/flight.rs#L222)
+- **soft-collisions** *(deliberate)*: Collisions with big things are soft, EVE-style: anything overlapping a station, a planet, the star or another ship is pushed apart by a spring that grows with the overlap and eased out of it (and the closing speed is damped away), so ships bump and slide off rather than stop dead. Ships shove each other in proportion to their mass (radius cubed). A ship more than 40% of the way in (or 60 m, for big things) is put back on that line (tweak: flight.collide). No collision damage. [L344](src/sim/flight.rs#L344)
   - *why:* the player asked for EVE-like soft collisions; bumps read as physical without ever trapping or killing you.
   - *alt:* hard push-out with a rebound and no ship-to-ship contact (the earlier model).
-- **rock-collisions** *(deliberate)*: Asteroids, and the rubble filling their fields, are hard: a ship touching one is put back on its surface (the rock's real shape, not a bounding ball) and loses the speed it had into it, keeping the rest, so it slides along. Ships, stations, planets and the star stay soft bumps. [L261](src/sim/flight.rs#L261)
+- **rock-collisions** *(deliberate)*: Asteroids, and the rubble filling their fields, are hard: a ship touching one is put back on its surface (the rock's real shape, not a bounding ball) and loses the speed it had into it, keeping the rest, so it slides along. Ships, stations, planets and the star stay soft bumps. [L383](src/sim/flight.rs#L383)
   - *why:* the player flew straight through rocks; a rock you can see should stop you.
-- **world-runs-while-docked** *(inferred)*: The universe keeps running while you're docked or in menus; only your own ship is frozen in place. [L392](src/sim/flight.rs#L392)
+- **world-runs-while-docked** *(inferred)*: The universe keeps running while you're docked or in menus; only your own ship is frozen in place. [L516](src/sim/flight.rs#L516)
   - *why:* the galaxy is meant to feel alive; you can't pause it by opening a menu.
 
 ### `sim::gen`
@@ -664,13 +664,13 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *Hotbar abilities: the gun group, missiles, the mining beam and active modules. Switching one on is `activate`; `tick` keeps them running (targets in range, flux paid) and applies their effects.* ([src/sim/modules.rs](src/sim/modules.rs))
 
-- **turret-tracking** *(deliberate)*: Guns switched on from the hotbar fire themselves at the target whenever it's within 0.6 rad (34 degrees) of the nose and in range, leading it. Under the cursor (direct control) they still swivel only `GIMBAL`. [L18](src/sim/modules.rs#L18)
+- **turret-tracking** *(deliberate)*: Guns switched on from the hotbar fire themselves at the target whenever it's within 0.6 rad (34 degrees) of the nose and in range, leading it (tweak: modules.track). Under the cursor (direct control) they still swivel only the gimbal. [L37](src/sim/modules.rs#L37)
   - *why:* EVE-style targeted guns let you fight from an orbit or keep-at-range without flying every shot; the cone keeps facing the enemy worthwhile.
   - *alt:* fully omnidirectional turrets (would make NPCs, who aim with the nose, far weaker).
-- **micro-jump** *(deliberate)*: The micro jump drive blinks the ship 6 km along its nose, keeping its speed; a warp disruptor stops it. [L165](src/sim/modules.rs#L165)
+- **micro-jump** *(deliberate)*: The micro jump drive blinks the ship 6 km along its nose (tweak: modules.micro_jump), keeping its speed; a warp disruptor stops it. [L183](src/sim/modules.rs#L183)
   - *why:* a one-off escape or gap-closer, the EVE MJD without the spool-up.
-- **hull-repairer** *(deliberate)*: The hull repairer restores a quarter of the hull and 30% of each subsystem at once, every 30 s. [L174](src/sim/modules.rs#L174)
-- **stasis-web** *(deliberate)*: A stasis web halves its target's top speed; two webs stack to a quarter. Remote repairers mend 7 hull a second. [L288](src/sim/modules.rs#L288)
+- **hull-repairer** *(deliberate)*: The hull repairer restores a quarter of the hull and 30% of each subsystem at once, every 30 s (tweaks: modules.repair_hull, modules.repair_subsys, design.activation.hull_repairer_cooldown). [L192](src/sim/modules.rs#L192)
+- **stasis-web** *(deliberate)*: A stasis web halves its target's top speed; two webs stack to a quarter. Remote repairers mend 7 hull a second (tweaks: modules.web, modules.remote_repair). [L308](src/sim/modules.rs#L308)
 
 ### `sim::names`
 
@@ -682,7 +682,7 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *Gates and jumps.* ([src/sim/nav.rs](src/sim/nav.rs))
 
-- **gate-arrival** *(inferred)*: Jumping puts you 380 m inside the destination's return gate, facing in toward the star and moving slowly. Wingmen and escorts follow; the target is cleared and the route advances. [L12](src/sim/nav.rs#L12)
+- **gate-arrival** *(inferred)*: Jumping puts you 380 m inside the destination's return gate, facing in toward the star and moving slowly (tweak: nav). Wingmen and escorts follow; the target is cleared and the route advances. [L23](src/sim/nav.rs#L23)
 
 ### `sim::salvage`
 
@@ -707,18 +707,18 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 - **site-lifetime** *(inferred)*: Sites last about three game days (give or take 30%), but never vanish while you're in or near them; a cleared site fades within half a day. [L33](src/sim/sites.rs#L33)
   - *why:* the map refreshes, and sites don't disappear mid-run.
-- **site-placement** *(inferred)*: Sites lie 12 to 40 km from the star, are held by whichever pirates raid that system, and have a level from 1 to 3. Their pockets lie 160 km off the ecliptic. [L54](src/sim/sites.rs#L54)
-- **sites-per-system** *(inferred)*: Every system always has one pirate base and one set of ruins; lawless systems (independent, pirate, or bordering pirate space) also have a hideout. Battle wreckage only appears after fleet battles. [L87](src/sim/sites.rs#L87)
-- **scanning** *(deliberate)*: Holding the scanner resolves every signature in the system at once, faster the closer you are. The HUD shows a fuzzy circle that starts up to 22 km off and shrinks as the scan converges, so you triangulate by flying toward it. [L125](src/sim/sites.rs#L125)
+- **site-placement** *(inferred)*: Sites lie 12 to 40 km from the star, are held by whichever pirates raid that system, and have a level from 1 to 3. Their pockets lie 160 km off the ecliptic. [L56](src/sim/sites.rs#L56)
+- **sites-per-system** *(inferred)*: Every system always has one pirate base and one set of ruins; lawless systems (independent, pirate, or bordering pirate space) also have a hideout. Battle wreckage only appears after fleet battles. [L89](src/sim/sites.rs#L89)
+- **scanning** *(deliberate)*: Holding the scanner resolves every signature in the system at once, faster the closer you are. The HUD shows a fuzzy circle that starts up to 22 km off and shrinks as the scan converges, so you triangulate by flying toward it. [L127](src/sim/sites.rs#L127)
   - *why:* scanning is a flying activity, not a minigame.
-- **legendary-ships** *(deliberate)*: Legendary ships have 2.5x hull and 1.5x flux capacity, and every gun carries the same legendary effect. [L179](src/sim/sites.rs#L179)
-- **site-contents** *(inferred)*: Hideouts hold 1 + level guards and a strongbox. Base pockets hold 2 + level + depth guards, getting heavier deeper in, and the last holds a legendary commander and his strongbox. Ruins hold a few guards and relic and data caches; battle wreckage holds 4 + level hulks. [L203](src/sim/sites.rs#L203)
-- **lazy-sites** *(inferred)*: A site's guards and caches only appear when the player comes within 9 km or enters its pocket. [L240](src/sim/sites.rs#L240)
+- **legendary-ships** *(deliberate)*: Legendary ships have 2.5x hull and 1.5x flux capacity, and every gun carries the same legendary effect. [L181](src/sim/sites.rs#L181)
+- **site-contents** *(inferred)*: Hideouts hold 1 + level guards and a strongbox. Base pockets hold 2 + level + depth guards, getting heavier deeper in, and the last holds a legendary commander and his strongbox. Ruins hold a few guards and relic and data caches; battle wreckage holds 4 + level hulks. [L205](src/sim/sites.rs#L205)
+- **lazy-sites** *(inferred)*: A site's guards and caches only appear when the player comes within 9 km or enters its pocket. [L242](src/sim/sites.rs#L242)
   - *why:* no cost for sites nobody visits.
-- **locked-pocket-gates** *(deliberate)*: An acceleration gate out of a pocket stays locked until every guard in that pocket is dead. The last pocket's gate leads home. [L262](src/sim/sites.rs#L262)
+- **locked-pocket-gates** *(deliberate)*: An acceleration gate out of a pocket stays locked until every guard in that pocket is dead. The last pocket's gate leads home. [L264](src/sim/sites.rs#L264)
   - *why:* each pocket is a fight you must win to go deeper.
-- **cache-loot** *(inferred)*: Relic caches yield exotics, optics, crystal and sometimes a legendary weapon (more likely at higher levels); data cores yield credits, circuits and electronics; strongboxes credits, munitions, components and a level-scaled chance of a legendary; hulks lots of components and rarely a legendary. [L318](src/sim/sites.rs#L318)
-- **hold-still-to-crack** *(deliberate)*: Cracking a cache needs you to stay within range and almost still. Relic and data caches throw security spikes that wear down integrity, and at zero the contents are destroyed. Analyzers and engineers crack faster and soften the spikes. [L370](src/sim/sites.rs#L370)
+- **cache-loot** *(inferred)*: Relic caches yield exotics, optics, crystal and sometimes a legendary weapon (more likely at higher levels); data cores yield credits, circuits and electronics; strongboxes credits, munitions, components and a level-scaled chance of a legendary; hulks lots of components and rarely a legendary. [L320](src/sim/sites.rs#L320)
+- **hold-still-to-crack** *(deliberate)*: Cracking a cache needs you to stay within range and almost still. Relic and data caches throw security spikes that wear down integrity, and at zero the contents are destroyed. Analyzers and engineers crack faster and soften the spikes. [L372](src/sim/sites.rs#L372)
   - *why:* cracking is a tense pause, best done once the area is clear.
 
 ### `sim::spawn`
@@ -741,24 +741,24 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *The heartbeat: a tick is a left fold of systems over the world.* ([src/sim/step.rs](src/sim/step.rs))
 
-- **system-order** *(deliberate)*: Each tick runs in a fixed order: autopilot, AI, modules, flight, guns, projectiles, mining, then salvage, economy, industry, population, sites, fleets, TACS, fauna, effects, contracts, wages, respawn, camera, clock. [L17](src/sim/step.rs#L17)
+- **system-order** *(deliberate)*: Each tick runs in a fixed order: autopilot, AI, modules, flight, guns, projectiles, mining, then salvage, economy, industry, population, sites, fleets, TACS, fauna, effects, contracts, wages, respawn, camera, clock. [L142](src/sim/step.rs#L142)
   - *why:* think, move, shoot, resolve, then the slow processes, so nothing acts on stale positions within a tick.
-- **autopilot-stops** *(inferred)*: The autopilot stops at a sensible distance for each target: half docking range for stations, flies straight into gates, 150 m from asteroids, 300 m outside the edge of asteroid fields, 120 m from caches, close to rooms of a site and 1.2 km off others. [L61](src/sim/step.rs#L61)
+- **autopilot-stops** *(inferred)*: The autopilot stops at a sensible distance for each target: half docking range for stations, flies straight into gates, 150 m from asteroids, 300 m outside the edge of asteroid fields, 120 m from caches, close to rooms of a site and 1.2 km off others (tweak: step.autopilot). [L188](src/sim/step.rs#L188)
   - *why:* it should leave you ready to act, not on top of the thing.
-- **autopilot-warps** *(deliberate)*: When the autopilot's next leg (to a target, an orbit or keep-range point, a fight or the next gate) is more than 8 km beyond where it means to stop, it warps there first, landing at that stopping distance on the near side. [L76](src/sim/step.rs#L76)
+- **autopilot-warps** *(deliberate)*: When the autopilot's next leg (to a target, an orbit or keep-range point, a fight or the next gate) is more than 8 km beyond where it means to stop (tweak: step.autopilot.warp_auto), it warps there first, landing at that stopping distance on the near side. [L203](src/sim/step.rs#L203)
   - *why:* with cruise gone, warp is how long trips happen; the player shouldn't have to sequence warp-then-approach by hand.
-- **autopilot-threat** *(inferred)*: The autopilot keeps your fire, mining, shield and vent controls in your hands. [L170](src/sim/step.rs#L170)
+- **autopilot-threat** *(inferred)*: The autopilot keeps your fire, mining, shield and vent controls in your hands. [L299](src/sim/step.rs#L299)
   - *why:* you can fight while it flies.
-- **orbit-and-keep-range** *(deliberate)*: Besides approaching, the autopilot can orbit a target or hold a range off it, EVE-style. Ranges count from the target's surface. Orbiting flies a circle in the plane of the target's horizon, steering in or out toward the range; keeping range closes, backs off (by turning away) or brakes to hold within 10%. [L192](src/sim/step.rs#L192)
+- **orbit-and-keep-range** *(deliberate)*: Besides approaching, the autopilot can orbit a target or hold a range off it, EVE-style. Ranges count from the target's surface. Orbiting flies a circle in the plane of the target's horizon, steering in or out toward the range; keeping range closes, backs off (by turning away) or brakes to hold within 10%. [L321](src/sim/step.rs#L321)
   - *why:* the radial menu offers EVE's ship commands; with keel-only thrust, orbiting is the natural way to fight or watch something.
-- **orbit-speed** *(deliberate)*: An orbit is flown no faster than the ship can hold it: at most 75% of the speed at which its turn rate just carries it round the circle, and slow enough that the flight assist's grip (1.5x its acceleration) can bend its path that hard; it backs off further while it's still outside the ring and closing. [L222](src/sim/step.rs#L222)
+- **orbit-speed** *(deliberate)*: An orbit is flown no faster than the ship can hold it: at most 75% of the speed at which its turn rate just carries it round the circle, and slow enough that the flight assist's grip (1.5x its acceleration) can bend its path that hard; it backs off further while it's still outside the ring and closing (tweak: step.keep). [L352](src/sim/step.rs#L352)
   - *why:* the player saw ships orbit at full speed and swing far wider than the range asked for.
-- **insured-respawn** *(inferred)*: Five seconds after death you wake at your home station in a fresh starter ship, the "Second Wind", for a fee of 10% of your credits. The lost ship, its fittings and its cargo are gone. [L234](src/sim/step.rs#L234)
+- **insured-respawn** *(inferred)*: Five seconds after death you wake at your home station in a fresh starter ship, the "Second Wind", for a fee of 10% of your credits (tweak: step.respawn). The lost ship, its fittings and its cargo are gone. [L364](src/sim/step.rs#L364)
   - *why:* death hurts but never ends a run.
   - *alt:* a heavier fee; insurance you buy per ship; permadeath.
-- **chase-camera** *(deliberate)*: The flight camera trails in rotation only, never in position. Docked, it slowly orbits the station. [L253](src/sim/step.rs#L253)
+- **chase-camera** *(deliberate)*: The flight camera trails in rotation only, never in position. Docked, it slowly orbits the station. [L384](src/sim/step.rs#L384)
   - *why:* positional lag feels awful at cruise speeds.
-- **rigid-camera** *(deliberate)*: The camera turns with the ship with no lag at all, in both control modes: only changes to where you're looking (a drag, a new look target) are eased, in the ship's own frame. [L277](src/sim/step.rs#L277)
+- **rigid-camera** *(deliberate)*: The camera turns with the ship with no lag at all, in both control modes: only changes to where you're looking (a drag, a new look target) are eased, in the ship's own frame. [L411](src/sim/step.rs#L411)
   - *why:* the player saw the camera trail the ship when turning with A/D and wanted no latency.
   - *alt:* the camera chasing the ship's rotation with a short ease (14 a second in command mode, 11 under direct control).
 
@@ -766,11 +766,11 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *TACS — the Targeting Assist and Combat System, a cockpit VATS.* ([src/sim/tacs.rs](src/sim/tacs.rs))
 
-- **tacs-range-and-ap** *(inferred)*: TACS works on a ship within 3 km, and action points regain 6 a second in sim time, so they barely refill while TACS slows time. [L22](src/sim/tacs.rs#L22)
+- **tacs-range-and-ap** *(inferred)*: TACS works on a ship within 3 km, and action points regain 6 a second in sim time, so they barely refill while TACS slows time (tweaks: tacs.range, tacs.ap_regen). [L60](src/sim/tacs.rs#L60)
   - *why:* you can't chain TACS turns back to back.
-- **tacs-hit-chance** *(deliberate)*: TACS hit chance falls with range and with the target's speed relative to you, rises with its size and your gunners' skill, and is scaled by the subsystem's exposure, always between 5% and 95%. [L28](src/sim/tacs.rs#L28)
+- **tacs-hit-chance** *(deliberate)*: TACS hit chance falls with range and with the target's speed relative to you, rises with its size and your gunners' skill, and is scaled by the subsystem's exposure, always between 5% and 95% (tweak: tacs). [L63](src/sim/tacs.rs#L63)
   - *why:* the numbers are shown before you commit, as in VATS, so the odds have to be legible.
-- **tacs-shots** *(inferred)*: A TACS hit is worth 60% of your guns' combined damage per second: it knocks a chunk off the subsystem and deals 80% of that as energy damage. Disabling shields drops them, and disabling the reactor overloads the ship. [L76](src/sim/tacs.rs#L76)
+- **tacs-shots** *(inferred)*: A TACS hit is worth 60% of your guns' combined damage per second: it knocks a chunk off the subsystem and deals 80% of that as energy damage (tweaks: tacs.punch, tacs.hull_damage). Disabling shields drops them, and disabling the reactor overloads the ship. [L115](src/sim/tacs.rs#L115)
 
 ### `sim::workshop`
 
@@ -785,44 +785,44 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *The world: one value, passed by ownership.* ([src/sim/world.rs](src/sim/world.rs))
 
-- **gimbal-8-degrees** *(deliberate)*: Gun mounts and the mining beam swivel up to 0.14 rad (8 degrees) off the nose toward `Controls::aim`. Only the player sets an aim, from the cursor in pilot mode. [L76](src/sim/world.rs#L76)
+- **gimbal-8-degrees** *(deliberate)*: Gun mounts and the mining beam swivel up to 0.14 rad (8 degrees) off the nose toward `Controls::aim` (tweak: world.gimbal). Only the player sets an aim, from the cursor in pilot mode. [L192](src/sim/world.rs#L192)
   - *why:* the hit lands where the cursor is rather than where the lagging nose is; 8 degrees is enough for that without making turning pointless.
   - *alt:* gimbal NPC guns too (would change the combat balance).
-- **brains-are-data** *(deliberate)*: An NPC's whole mind is a plain value stored in its ship: trader, miner, patrol, pirate, escort, guard, assault flagship or raider, each with its current stage. [L102](src/sim/world.rs#L102)
+- **brains-are-data** *(deliberate)*: An NPC's whole mind is a plain value stored in its ship: trader, miner, patrol, pirate, escort, guard, assault flagship or raider, each with its current stage. [L216](src/sim/world.rs#L216)
   - *why:* AI state can be inspected, saved and tested like anything else.
-- **subsystem-exposure** *(inferred)*: In TACS, engines are the easiest subsystem to hit after shields, weapons are harder, and the reactor hardest, at half the base chance. [L205](src/sim/world.rs#L205)
+- **subsystem-exposure** *(inferred)*: In TACS, engines are the easiest subsystem to hit after shields, weapons are harder, and the reactor hardest, at half the base chance (tweak: world.exposure). [L319](src/sim/world.rs#L319)
   - *why:* the reactor is the high-value shot (1.5x damage taken), so it should be the hard one.
-- **legendary-effect-pool** *(inferred)*: Six legendary effects: Twinned, Vampiric, Explosive, Overcharged (+35% damage, +30% flux), Rapid (30% faster) and Lucky. [L227](src/sim/world.rs#L227)
-- **weapon-tunes** *(inferred)*: Each weapon takes one workshop tune: long barrel (+40% range), capacitor (+20% damage), coolant (-35% flux), loader (-25% cycle) or gyro (no spread, +10% damage), each built from salvaged components. [L264](src/sim/world.rs#L264)
+- **legendary-effect-pool** *(inferred)*: Six legendary effects: Twinned, Vampiric, Explosive, Overcharged (+35% damage, +30% flux), Rapid (30% faster) and Lucky (tweaks: world.legend, combat.legend). [L349](src/sim/world.rs#L349)
+- **weapon-tunes** *(inferred)*: Each weapon takes one workshop tune: long barrel (+40% range), capacitor (+20% damage), coolant (-35% flux), loader (-25% cycle) or gyro (no spread, +10% damage), each built from salvaged components (tweak: world.tune). [L386](src/sim/world.rs#L386)
   - *why:* one tune per gun keeps choices meaningful and stats readable.
-- **components-weightless** *(inferred)*: Salvaged components are kept in the workshop's lockers and weigh nothing; they never compete with cargo for hold space. [L294](src/sim/world.rs#L294)
+- **components-weightless** *(inferred)*: Salvaged components are kept in the workshop's lockers and weigh nothing; they never compete with cargo for hold space. [L416](src/sim/world.rs#L416)
   - *why:* salvage shouldn't punish traders, and component counts are small.
-- **interaction-ranges** *(default)*: You can dock within 420 m of a station and jump within 260 m of a gate. [L444](src/sim/world.rs#L444)
-- **warp-min** *(deliberate)*: Warps must cover at least 2.5 km; shorter hops are flown. [L446](src/sim/world.rs#L446)
-- **facility-defence** *(inferred)*: A facility can be fortified with up to three point-defence turrets. [L524](src/sim/world.rs#L524)
-- **site-kinds** *(deliberate)*: Four kinds of site: pirate hideouts and battle wreckage are anomalies anyone can see; pirate bases and ancient ruins are signatures that must be scanned down. Bases have three deadspace pockets, ruins one. [L533](src/sim/world.rs#L533)
+- **interaction-ranges** *(default)*: You can dock within 420 m of a station and jump within 260 m of a gate (tweaks: world.dock_range, world.gate_range). [L571](src/sim/world.rs#L571)
+- **warp-min** *(deliberate)*: Warps must cover at least 2.5 km; shorter hops are flown (tweak: world.warp_min). [L572](src/sim/world.rs#L572)
+- **facility-defence** *(inferred)*: A facility can be fortified with up to three point-defence turrets. [L646](src/sim/world.rs#L646)
+- **site-kinds** *(deliberate)*: Four kinds of site: pirate hideouts and battle wreckage are anomalies anyone can see; pirate bases and ancient ruins are signatures that must be scanned down. Bases have three deadspace pockets, ruins one. [L653](src/sim/world.rs#L653)
   - *why:* an EVE-style exploration loop: see some content for free, earn the rest by scanning.
-- **deadspace-pockets** *(inferred)*: A site's pockets lie far out in deadspace, 30 km apart, each reached by an acceleration gate from the last. [L582](src/sim/world.rs#L582)
+- **deadspace-pockets** *(inferred)*: A site's pockets lie far out in deadspace, 30 km apart (tweak: world.pocket_gap), each reached by an acceleration gate from the last. [L702](src/sim/world.rs#L702)
   - *why:* pockets are separate arenas without needing separate systems.
-- **cache-kinds** *(inferred)*: Four kinds of container: relic caches (slow, yield exotics and legendaries), data cores (credits and circuits), pirate strongboxes, and derelict hulks to cut apart. Cracking wears down security, and if integrity hits zero the contents are lost. [L604](src/sim/world.rs#L604)
-- **wingman-personas** *(deliberate)*: Wingmen have one of three personas with opinions about how you play: the Mercenary likes bounties and pay, the Idealist likes standing by allies and hunting pirates, the Scavenger likes salvage and caches. At full affinity their perk wakes. [L674](src/sim/world.rs#L674)
+- **cache-kinds** *(inferred)*: Four kinds of container: relic caches (slow, yield exotics and legendaries), data cores (credits and circuits), pirate strongboxes, and derelict hulks to cut apart. Cracking wears down security, and if integrity hits zero the contents are lost. [L723](src/sim/world.rs#L723)
+- **wingman-personas** *(deliberate)*: Wingmen have one of three personas with opinions about how you play: the Mercenary likes bounties and pay, the Idealist likes standing by allies and hunting pirates, the Scavenger likes salvage and caches. At full affinity their perk wakes. [L791](src/sim/world.rs#L791)
   - *why:* borrowed from Fallout 4's companions: they react to your choices, which makes play style matter.
-- **wingman-orders** *(inferred)*: Wingmen take just two orders: form up (and fight back when you do) or engage your target. [L704](src/sim/world.rs#L704)
-- **planets-on-rails** *(deliberate)*: Planets orbit slowly on fixed rails; their position is a pure function of time. [L910](src/sim/world.rs#L910)
+- **wingman-orders** *(inferred)*: Wingmen take just two orders: form up (and fight back when you do) or engage your target. [L821](src/sim/world.rs#L821)
+- **planets-on-rails** *(deliberate)*: Planets orbit slowly on fixed rails; their position is a pure function of time. [L1027](src/sim/world.rs#L1027)
   - *why:* the sky moves, at no simulation cost.
-- **nearest-den-raids** *(inferred)*: The pirates who prey on a system are whichever faction owns the nearest den system on the map. [L985](src/sim/world.rs#L985)
-- **shortest-hop-routes** *(default)*: Routes take the fewest jumps, ignoring danger, faction ownership and distance within systems. [L1002](src/sim/world.rs#L1002)
+- **nearest-den-raids** *(inferred)*: The pirates who prey on a system are whichever faction owns the nearest den system on the map. [L1102](src/sim/world.rs#L1102)
+- **shortest-hop-routes** *(default)*: Routes take the fewest jumps, ignoring danger, faction ownership and distance within systems. [L1119](src/sim/world.rs#L1119)
   - *alt:* let the player prefer safe routes.
-- **mission-kinds** *(inferred)*: Three kinds of contract: deliver sealed cargo, procure goods yourself, or kill a marked ship. [L1039](src/sim/world.rs#L1039)
-- **ui-in-world** *(deliberate)*: UI state (mode, target, camera, log, toggles) is part of the `World` value too. [L1110](src/sim/world.rs#L1110)
+- **mission-kinds** *(inferred)*: Three kinds of contract: deliver sealed cargo, procure goods yourself, or kill a marked ship. [L1156](src/sim/world.rs#L1156)
+- **ui-in-world** *(deliberate)*: UI state (mode, target, camera, log, toggles) is part of the `World` value too. [L1227](src/sim/world.rs#L1227)
   - *why:* the whole frame is one value, so UI flows are tested the same way as gameplay.
-- **ship-up-camera** *(deliberate)*: Looking round in command mode, the camera is fixed to the ship: its look direction is kept in the ship's own frame and its up is the ship's, so it turns and rolls with the ship. Dragging sideways turns round the ship's up, dragging up and down tilts toward it. [L1277](src/sim/world.rs#L1277)
+- **ship-up-camera** *(deliberate)*: Looking round in command mode, the camera is fixed to the ship: its look direction is kept in the ship's own frame and its up is the ship's, so it turns and rolls with the ship. Dragging sideways turns round the ship's up, dragging up and down tilts toward it. [L1395](src/sim/world.rs#L1395)
   - *why:* the player asked for the ship's orientation to define up, then for the camera to stay put relative to the ship when rolling with Q/E (a world-fixed look with the ship's up swung about strangely as the ship rolled).
   - *alt:* a look fixed in world space with the ship's up (the previous scheme); world up, as in EVE.
-- **tacs-cost** *(inferred)*: TACS slows the sim to 6% speed, and each queued shot costs 25 of 100 action points, so a full bar buys four shots. [L1360](src/sim/world.rs#L1360)
+- **tacs-cost** *(inferred)*: TACS slows the sim to 6% speed, and each queued shot costs 25 of 100 action points, so a full bar buys four shots (tweaks: tacs.time_scale, tacs.cost). [L1479](src/sim/world.rs#L1479)
   - *why:* VATS-like: a powerful burst you can't use constantly.
-- **game-time** *(default)*: The economy ticks every 3 s, and a game day is 5 real minutes. [L1407](src/sim/world.rs#L1407)
-- **log-length** *(default)*: The message log keeps the last 40 notes. [L1449](src/sim/world.rs#L1449)
+- **game-time** *(default)*: The economy ticks every 3 s, and a game day is 5 real minutes (tweaks: world.econ_tick, world.day_length). [L1522](src/sim/world.rs#L1522)
+- **log-length** *(default)*: The message log keeps the last 40 notes (tweak: world.log_length). [L1566](src/sim/world.rs#L1566)
 
 ## `tweak`
 
@@ -859,7 +859,7 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
   - *alt:* a toggle between pilot and command modes, with pointer lock in pilot mode (the previous scheme).
 - **aim-cap** *(deliberate)*: Under direct control the green aim pip follows the cursor exactly out to 11% of the screen height from the centre (about the guns' swivel) and stops there; the guns aim through the pip, while the cursor beyond it only steers harder. [L220](src/ui/input.rs#L220)
   - *why:* the pip used to show the gimbal's true aim, which kept creeping outward past its limit as the chase camera lagged a hard turn; the player wanted a plain cap.
-- **cursor-aim** *(deliberate)*: Under direct control the guns aim along the ray under the aim pip (the capped cursor), out to the target's range if the ray passes within about 14 degrees of it, else 900 m; mounts swivel up to `GIMBAL` toward that. [L231](src/ui/input.rs#L231)
+- **cursor-aim** *(deliberate)*: Under direct control the guns aim along the ray under the aim pip (the capped cursor), out to the target's range if the ray passes within about 14 degrees of it, else 900 m; mounts swivel up to the gimbal (tweak: world.gimbal) toward that. [L231](src/ui/input.rs#L231)
   - *why:* what's under the cursor is what gets hit, so the aim never waits on the ship (or the camera) to finish turning.
 - **mouse-steering** *(deliberate)*: Under direct control the mouse steers like a virtual stick: the offset from screen centre sets the turn rate. Full rate is reached 45% of the screen height from centre, with no dead zone, along an expo curve (25% linear, 75% cubic). [L260](src/ui/input.rs#L260)
   - *why:* the player asked for no steering deadzone; the cubic part still gives fine aim near the centre while keeping full rate at the edge.
