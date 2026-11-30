@@ -417,8 +417,9 @@ uniform vec4 ring_n;
 uniform vec4 extra;
 "#;
 
-/// `params`: x time, y kind, z radians per screen pixel, w relief.
+/// `params`: x time, y cloud shadow darkness, z radians per screen pixel, w relief.
 /// `ring`: x inner, y outer (radii), z has rings, w cloud drift.
+/// `ring_n`: xyz ring plane normal, w air haze over the disc.
 /// `extra`: x radius, y 1 = star, z star brightness, w gas-band drift.
 pub const BODY_BODY: &str = r#"
 const float PI = 3.14159265;
@@ -554,7 +555,7 @@ void main() {
     float F = 0.02 + 0.98 * pow(1.0 - max(dot(H, V), 0.0), 5.0);
     float spec = D * F * 0.25 * mix(0.15, 1.0, water) / max(NdV, 0.2);
     vec3 sun = light_color.rgb * sh * term;
-    vec3 ground = (albedo / PI * max(NdL, 0.0) + spec * max(NdL, 0.0)) * sun * (1.0 - cshadow * 0.65);
+    vec3 ground = (albedo / PI * max(NdL, 0.0) + spec * max(NdL, 0.0)) * sun * (1.0 - cshadow * params.y);
     vec3 amb = texture2D(env_lo, equi(N)).rgb * albedo * 0.18;
     vec3 col = ground + amb;
 
@@ -574,7 +575,7 @@ void main() {
         float limb = pow(1.0 - mu, 3.0);
         float day = smoothstep(-0.25, 0.4, gl);
         vec3 sky = atmo.rgb * atmo.rgb;
-        col = col * (1.0 - limb * 0.5 * atmo.w * day) + sky * light_color.rgb * atmo.w * (0.004 + 0.12 * limb) * day * sh;
+        col = col * (1.0 - limb * 0.5 * atmo.w * day) + sky * light_color.rgb * atmo.w * (0.004 + ring_n.w * limb) * day * sh;
     }
     gl_FragColor = vec4(col, 1.0);
 }
@@ -593,7 +594,8 @@ uniform vec4 atmo;
 uniform vec4 extra;
 "#;
 
-/// `extra`: x planet radius, y shell radius (in planet radii).
+/// `extra`: x planet radius, y shell radius (in planet radii), z glow
+/// brightness, w density scale height (fraction of the shell's thickness).
 pub const ATMO_BODY: &str = r#"
 void main() {
     vec3 C = model[3].xyz;
@@ -607,13 +609,13 @@ void main() {
     float H = top - 1.0;
     // Path length through the shell, weighted by an exponential falloff.
     float chord = sqrt(max(top * top - b * b, 0.0));
-    float dens = exp(-max(b - 1.0, 0.0) / (H * 0.28));
+    float dens = exp(-max(b - 1.0, 0.0) / (H * extra.w));
     float depth = chord * dens;
     vec3 L = normalize(light_pos.xyz - C);
     float day = smoothstep(-0.35, 0.3, dot(normalize(closest), L));
     float phase = 1.0 + 2.5 * pow(max(dot(d, L), 0.0), 6.0);
     vec3 sky = atmo.rgb * atmo.rgb;
-    vec3 col = sky * light_color.rgb * depth * day * phase * atmo.w * 0.09;
+    vec3 col = sky * light_color.rgb * depth * day * phase * atmo.w * extra.z;
     gl_FragColor = vec4(col, 1.0);
 }
 "#;
@@ -633,6 +635,7 @@ uniform vec4 extra;
 
 /// Rings: many small ice and rock lanes. Lit from either face (the far face
 /// glows with forward-scattered light), shadowed by the planet.
+/// `ring`: x inner, y outer (annulus frame), z brightness. `extra`: x planet radius.
 pub const RING_BODY: &str = r#"
 void main() {
     float r = length(v_obj.xz);
@@ -658,7 +661,7 @@ void main() {
     vec3 alb = pow(T.rgb, vec3(2.2));
     float through = pow(max(dot(-V, L), 0.0), 4.0);
     float k = front ? (0.25 + 0.75 * abs(ndl)) : (a * (1.0 - a) * 1.6 + through * 0.8) * 0.6;
-    vec3 col = alb * light_color.rgb * k * lit * 0.18 + alb * 0.002;
+    vec3 col = alb * light_color.rgb * k * lit * ring.z + alb * 0.002;
     gl_FragColor = vec4(col * a, a);
 }
 "#;
