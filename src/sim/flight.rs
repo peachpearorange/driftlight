@@ -13,16 +13,16 @@ crate::tweaks! {
         /// Constant part, m/s².
         base: f32 = 0.4,
         /// Part proportional to speed, per second.
-        linear: f32 = 0.03,
+        linear: f32 = 0.073,
         /// Speed squared over this many metres.
-        square: f32 = 300.0,
+        square: f32 = 200.0,
     }
 }
 
 crate::tweaks! {
     /// What each point of crew skill adds (shares).
     pub struct CrewTweaks {
-        /// Pilot: speed, turn and acceleration per point.
+        /// Pilot: thrust, turn rate and torque per point.
         pilot: f32 = 0.04,
         /// Gunner: damage per point.
         gunner: f32 = 0.06,
@@ -93,10 +93,10 @@ crate::tweaks! {
 
 crate::tweaks! {
     pub struct Tweaks {
-        /// A lit afterburner: top speed multiplier.
-        boost_mult: f32 = 2.2,
-        /// A shot-out drive's top speed, share of normal.
-        crippled_speed: f32 = 0.35,
+        /// A lit afterburner: thrust multiplier.
+        boost_thrust: f32 = 2.5,
+        /// A shot-out drive's thrust, share of normal.
+        crippled_thrust: f32 = 0.15,
         /// Roll rate, in turn rates.
         roll_rate: f32 = 1.4,
         /// How fast spin dies away with the helm let go, per second.
@@ -120,10 +120,10 @@ crate::tweaks! {
     }
 }
 
-// DECISION speed-modes [deliberate]: Every ship, the player's included, has two speeds: normal, and boost at 2.2x while an afterburner module is lit (tweak: flight.boost_mult). There is no cruise; NPC pilots light their afterburner when they want to boost, if they have one fitted, and ships without one can't boost.
+// DECISION speed-modes [deliberate]: Every ship, the player's included, flies on its drive's thrust alone; a lit afterburner multiplies the thrust by 2.5 (about 1.6x top speed, and 2.5x the kick), and ships without one can't boost (tweak: flight.boost_thrust). There is no cruise; NPC pilots light their afterburner when they want to boost, if they have one fitted.
 //   why: the player asked to drop cruise for EVE-style warp, with speed boosts as hotbar modules, and then for NPCs to fly by the same rules as the player.
 
-// DECISION crew-perks [deliberate]: Each point of crew skill adds: pilot +4% speed, turn, torque and acceleration; gunner +6% damage; engineer +10% flux dissipation and out-of-combat hull repair; prospector +12% mining (tweak: flight.crew). Hired crew serve the player; every NPC ship has a pilot of its own, 0 to 5 points, most of them green and a few aces (tweaks: flight.crew.npc_pilot_max, flight.crew.npc_pilot_skew).
+// DECISION crew-perks [deliberate]: Each point of crew skill adds: pilot +4% thrust, turn rate and torque; gunner +6% damage; engineer +10% flux dissipation and out-of-combat hull repair; prospector +12% mining (tweak: flight.crew). Hired crew serve the player; every NPC ship has a pilot of its own, 0 to 5 points, most of them green and a few aces (tweaks: flight.crew.npc_pilot_max, flight.crew.npc_pilot_skew).
 //   why: hiring crew is a player progression path; the player asked for NPCs with good pilots to fly better too.
 /// An NPC pilot's skill, fixed per ship: most are green, a few are aces.
 fn npc_pilot(s: &Ship) -> f32 {
@@ -143,10 +143,9 @@ pub fn effective_stats(w: &World, s: &Ship) -> ShipStats {
     let crew = |role: CrewRole| if s.is_player() { w.player.crew_skill(role) } else { 0.0 };
     let pilot = 1.0 + pilot * pilot_skill(w, s);
     ShipStats {
-        speed: base.speed * pilot,
+        thrust: base.thrust * pilot,
         turn: base.turn * pilot,
         torque: base.torque * pilot,
-        accel: base.accel * pilot,
         gunnery: base.gunnery * (1.0 + gunner * crew(CrewRole::Gunner)),
         flux_diss: base.flux_diss * (1.0 + engineer * crew(CrewRole::Engineer)),
         mining: base.mining * (1.0 + prospector * crew(CrewRole::Prospector)),
@@ -159,23 +158,49 @@ pub fn burning(s: &Ship) -> bool {
     s.active.iter().any(|(a, _)| matches!(a, Ability::Module(i) if s.modules.get(*i as usize) == Some(&ModuleKind::Afterburner)))
 }
 
-/// The top speed the player's helm answers to right now: the drive's,
-/// raised by a lit afterburner, cut by a shot-out drive or a web. The
-/// throttle is a share of this.
-pub fn player_top(w: &World, s: &Ship) -> f32 {
-    let crippled = s.broken(Subsystem::Engines);
-    let boost = burning(s) && !crippled;
-    let tw = crate::tweak::tweaks();
-    effective_stats(w, s).speed * if boost { tw.flight.boost_mult } else { 1.0 } * if crippled { tw.flight.crippled_speed } else { 1.0 } * s.webbed
-}
 
-// DECISION space-friction [deliberate]: Space here behaves a little like water: a ship with nothing pushing it slows by 0.4 m/s² + 3% of its speed a second + its speed squared over 300 m (tweak: flight.drag). Like a boat it sheds speed fast when fast and glides a long way when slow: from 100 m/s it halves in 2.6 s, is down to 10 m/s after 15 s and stops after about 32 s and 540 m; out of a 220 m/s boost it halves in 1.3 s. It's the same for every ship, and it's the only thing that slows one down.
-//   why: the player wanted braking to come from space friction, not the thrusters, and asked for it to be like a boat's drag but somewhat weaker.
-//   alt: a single exponential rate (one speed-independent friction).
+// DECISION space-friction [deliberate]: Space here behaves a little like water: a moving ship is held back by 0.4 m/s² + 7.3% of its speed a second + its speed squared over 200 m (tweak: flight.drag). It's the same for every ship, it's the only thing that slows one down, and it's what sets a ship's top speed: the speed where friction matches the drive's push. The law was fitted so the hull table's top speeds hold, with acceleration from rest 77-100% of what it was under the old hard cap (couriers lose most, fighters and haulers about none). Like a boat a ship sheds speed fast when fast and glides when slow: from 100 m/s it halves in 1.6 s, is down to 10 m/s after 9 s and stops after about 22 s and 340 m.
+//   why: the player wanted braking to come from space friction, not the thrusters, like a boat's drag but somewhat weaker; then for there to be no hard speed cap, with thrust, friction and mass setting top speed, keeping the old top speeds and a little less acceleration.
+//   alt: a hard top speed per hull, the drive pushing at a set acceleration up to it (0.4 + 3%·v + v²/300 then only slowed ships down); a drag coefficient per hull, to keep both the old speeds and accelerations.
 /// Space friction's deceleration (m/s²) at speed `v`.
 pub fn drag(k: &DragTweaks, v: f32) -> f32 {
     let v = v.abs();
     k.base + k.linear * v + v * v / k.square
+}
+
+/// The speed at which space friction cancels a push of `a` m/s².
+pub fn terminal(k: &DragTweaks, a: f32) -> f32 {
+    // v²/square + linear·v + base = a
+    let c = (a - k.base).max(0.0);
+    0.5 * k.square * ((k.linear * k.linear + 4.0 * c / k.square).sqrt() - k.linear)
+}
+
+// DECISION crippled-drive [deliberate]: A shot-out drive allows no boost and only 15% of its thrust, a little over a third of normal top speed (tweak: flight.crippled_thrust).
+//   why: shooting out engines (via TACS) strands a ship, so it can't run.
+// DECISION web-drag [deliberate]: A stasis web multiplies a ship's thrust by the square of its web factor (0.5 for one web makes a quarter), which about halves its top speed against space friction.
+/// What the drive's thrust is multiplied by right now: raised by a lit
+/// afterburner, cut by a shot-out drive or a web.
+pub fn drive(s: &Ship) -> f32 {
+    let ft = &crate::tweak::tweaks().flight;
+    let crippled = s.broken(Subsystem::Engines);
+    let boost = burning(s) && !crippled;
+    (if boost { ft.boost_thrust } else { 1.0 }) * if crippled { ft.crippled_thrust } else { 1.0 } * s.webbed * s.webbed
+}
+
+/// How fast the drive can push this ship right now from rest, m/s².
+pub fn push(w: &World, s: &Ship) -> f32 {
+    effective_stats(w, s).accel() * drive(s)
+}
+
+/// The top speed the ship can reach right now, at full throttle.
+pub fn top_speed(w: &World, s: &Ship) -> f32 {
+    terminal(&crate::tweak::tweaks().flight.drag, push(w, s))
+}
+
+/// The throttle (share of thrust) that holds speed `v` against space
+/// friction, for a ship whose drive can push `push` m/s².
+pub fn hold_throttle(push: f32, v: f32) -> f32 {
+    if v <= 0.0 { 0.0 } else { (drag(&crate::tweak::tweaks().flight.drag, v) / push.max(1e-3)).min(1.0) }
 }
 
 /// The fastest a ship can be going and still have space friction stop it
@@ -229,7 +254,7 @@ pub fn warp_charge(s: &Ship) -> f32 {
             let st = s.stats();
             let dir = (to - s.body.pos).normalize_or_zero();
             let aim = ((s.body.forward().dot(dir) - k.charge_from) / (k.align_cos - k.charge_from)).clamp(0.0, 1.0);
-            let speed = (s.body.vel.dot(s.body.forward()) / (st.speed * k.align_speed)).clamp(0.0, 1.0);
+            let speed = (s.body.vel.dot(s.body.forward()) / (st.speed() * k.align_speed)).clamp(0.0, 1.0);
             (aim * speed).powf(k.charge_curve)
         }
         Some(Warp { stage: WarpStage::Warp { t, .. }, .. }) => (1.0 - t / crate::tweak::tweaks().flight.warp.charge_fade).max(0.0),
@@ -250,7 +275,7 @@ fn fly_ship(ft: &Tweaks, st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship 
         let rot = Quat::from_rotation_arc(Vec3::NEG_Z, dir);
         let rot = s.body.rot.slerp(rot, damp(ft.warp.turn_ease, dt)).normalize();
         if t >= dur {
-            let body = Body { pos: to, vel: dir * st.speed * ft.warp.exit_speed, rot, spin: Vec3::ZERO };
+            let body = Body { pos: to, vel: dir * st.speed() * ft.warp.exit_speed, rot, spin: Vec3::ZERO };
             return Ship { body, warp: None, throttle: 0.0, ..s };
         }
         let body = Body { pos: from + (to - from) * k, vel: (to - from) * rate / dur, rot, spin: Vec3::ZERO };
@@ -261,13 +286,7 @@ fn fly_ship(ft: &Tweaks, st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship 
         Some(Warp { to, .. }) if aligning => Controls { thrust: Vec3::NEG_Z, turn: super::ai::face(&s, to - s.body.pos), brake: false, ..s.controls },
         _ => s.controls,
     };
-    // DECISION crippled-drive [deliberate]: A shot-out drive allows no boost and only 35% of normal speed (tweak: flight.crippled_speed).
-    //   why: shooting out engines (via TACS) strands a ship, so it can't run.
-    // A shot-out drive limps: no boost, a third of the thrust.
-    let crippled = s.broken(Subsystem::Engines);
-    // Every ship boosts only with a lit afterburner.
-    let boost = burning(&s) && !crippled;
-    let speed_mult = if boost { ft.boost_mult } else { 1.0 } * if crippled { ft.crippled_speed } else { 1.0 } * s.webbed;
+    let mult = drive(&s);
 
     // Rotation: the helm twists toward the requested spin as fast as the
     // ship's torque can turn its mass.
@@ -280,7 +299,7 @@ fn fly_ship(ft: &Tweaks, st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship 
     let spin = Vec3::new(axis(s.body.spin.x, want_spin.x, a.x), axis(s.body.spin.y, want_spin.y, a.y), axis(s.body.spin.z, want_spin.z, a.z));
     let rot = (s.body.rot * Quat::from_euler(glam::EulerRot::YXZ, spin.y * dt, spin.x * dt, spin.z * dt)).normalize();
 
-    // DECISION flight-assist [deliberate]: Ships thrust only forward along the keel (no strafing, no lift, no reverse) and their velocity follows the nose: sideslip, and any drift backwards, is bled off by the assist at 1.5x the drive's acceleration (tweak: flight.slip_grip). With the throttle open, the drive pushes up to the commanded speed. Nothing pushes a ship slower: pulling back on the throttle, S, the throttle at zero and dropping out of a boost all leave it to space friction (see space-friction).
+    // DECISION flight-assist [deliberate]: Ships thrust only forward along the keel (no strafing, no lift, no reverse) and their velocity follows the nose: sideslip, and any drift backwards, is bled off by the assist at 1.5x the drive's acceleration from rest (tweak: flight.slip_grip). The throttle is a share of the drive's thrust, which is pushed against space friction; nothing caps the speed but that. Nothing pushes a ship slower: pulling back on the throttle, S, the throttle at zero and dropping out of a boost all leave it to space friction (see space-friction).
     //   why: EVE-like flight that carves turns; the player asked for no sideways, vertical or backwards movement, and said that braking isn't the thrusters' job but space friction's.
     //   alt: brakes shedding speed at 2.5x the drive's acceleration (4x over top speed), with coasting losing 1.5% a second (the previous model).
     // Translation: thrust along the keel only; velocity follows the nose.
@@ -288,22 +307,20 @@ fn fly_ship(ft: &Tweaks, st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship 
     let throttle = c.thrust.z.clamp(-1.0, 1.0);
     let brake = c.brake || throttle > 0.0;
     let thrust = Vec3::new(0.0, 0.0, throttle.min(0.0));
-    let accel = st.accel * speed_mult.sqrt();
+    let push = if brake { 0.0 } else { -thrust.z * st.accel() * mult };
     let along = s.body.vel.dot(fwd);
     // Sideslip bleeds off, so the velocity swings round with the nose.
     let slip = s.body.vel - fwd * along;
-    let slip = slip - slip.clamp_length_max(st.accel * ft.slip_grip * dt);
-    // Nor does a ship drift tail-first for long.
-    let along = if along < 0.0 { (along + st.accel * ft.slip_grip * dt).min(0.0) } else { along };
-    let top = st.speed * speed_mult;
-    let want = if brake { 0.0 } else { -thrust.z * top };
-    let along = if along > want { (along - drag(&ft.drag, along) * dt).max(want) } else { (along + accel * dt).min(want) };
+    let slip = slip - slip.clamp_length_max(st.accel() * ft.slip_grip * dt);
+    // Nor does a ship drift tail-first for long; going forward, the drive
+    // pushes and space friction holds it back.
+    let along = if along < 0.0 { (along + st.accel() * ft.slip_grip * dt).min(0.0) + push * dt } else { (along + (push - drag(&ft.drag, along)) * dt).max(0.0) };
     let vel = fwd * along + slip;
     // Aligned and up to speed: into warp.
     let warp = match s.warp {
         Some(Warp { to, .. }) if aligning && !s.pinned => {
             let dir = (to - s.body.pos).normalize_or_zero();
-            if fwd.dot(dir) > ft.warp.align_cos && along >= st.speed * ft.warp.align_speed * s.webbed.min(1.0) {
+            if fwd.dot(dir) > ft.warp.align_cos && along >= st.speed() * ft.warp.align_speed * s.webbed.min(1.0) {
                 let d = to.distance(s.body.pos);
                 Some(Warp { to, stage: WarpStage::Warp { from: s.body.pos, t: 0.0, dur: warp_time(&ft.warp, d) } })
             } else {
@@ -333,7 +350,7 @@ fn fly_ship(ft: &Tweaks, st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship 
         hull: if calm > ft.hull_repair_calm && !s.is_derelict() { (s.hull + repair * dt).min(st.hull) } else { s.hull },
         // Damage-control crews bring subsystems back once the shooting stops (unless derelict).
         subsys: if calm > ft.subsys_repair_calm && !s.is_derelict() { s.subsys.map(|x| (x + ft.subsys_repair_rate * dt).min(1.0)) } else { s.subsys },
-        throttle: if brake { 0.0 } else { (thrust.z.abs() * speed_mult).min(6.0) },
+        throttle: if brake { 0.0 } else { (thrust.z.abs() * mult).min(6.0) },
         calm,
         warp,
         ..s
@@ -549,7 +566,7 @@ mod tests {
         let st = s.stats();
         let ft = crate::tweak::tweaks().flight.clone();
         let s = (0..600).fold(s, |s, _| fly_ship(&ft, &st, 0.0, s, 1.0 / 60.0));
-        assert!((s.body.vel.length() - st.speed).abs() < 1.0);
+        assert!((s.body.vel.length() - st.speed()).abs() < 1.0);
         assert!(s.body.vel.normalize().dot(Vec3::NEG_Z) > 0.999);
     }
 }

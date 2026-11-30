@@ -83,7 +83,7 @@ fn autopilot_steer(w: &World, s: &Ship) -> Option<Controls> {
     if !w.view.autopilot || w.view.engage {
         return None;
     }
-    let speed = s.stats().speed;
+    let speed = s.stats().speed();
     if let Some(dir) = w.view.heading {
         let aligned = dir.dot(s.body.forward());
         return Some(Controls { thrust: glam::Vec3::new(0.0, 0.0, -aligned.max(0.0).powi(2)), turn: ai::face(s, dir), ..Controls::default() });
@@ -116,8 +116,7 @@ fn path_markers(w: &World, me: &Ship, cam: &CamMats, sc: &Screen) -> Vec<Widget>
     //   alt: the controls held as they are this instant (the previous behaviour).
     let fixed = (!w.view.autopilot || w.view.engage).then(|| {
         let st = crate::sim::flight::effective_stats(w, me);
-        let top = crate::sim::flight::player_top(w, me).max(1.0);
-        let set = w.view.set_speed.unwrap_or_else(|| (me.body.vel.dot(me.body.forward()) / top).clamp(0.0, 1.0));
+        let set = w.view.set_speed.unwrap_or_else(|| crate::sim::flight::hold_throttle(crate::sim::flight::push(w, me), me.body.vel.dot(me.body.forward())));
         let set = if set < 0.02 { 0.0 } else { set };
         let rates = glam::Vec3::new(st.turn, st.turn, st.turn * 1.4).max(glam::Vec3::splat(1e-3));
         // Held axes keep their present spin; released ones coast down.
@@ -806,9 +805,9 @@ fn status(w: &World, me: &Ship, sc: &Screen) -> Vec<Widget> {
         None => "",
     };
     let flags = [(!warp.is_empty(), warp), (crate::sim::flight::burning(me), "BURNER"), (w.view.autopilot, "AUTO"), (me.webbed < 1.0, "WEBBED"), (me.pinned, "PINNED")].iter().filter(|f| f.0).map(|f| f.1).collect::<Vec<_>>().join(" ");
-    // DECISION throttle-gauge [deliberate]: The ship panel shows the throttle as its own bar (THR, the share of top speed the helm is asked for) with a white tick at the speed you're actually making, beside the percentage. Under the autopilot it shows the autopilot's throttle.
+    // DECISION throttle-gauge [deliberate]: The ship panel shows the throttle as its own bar (THR, the share of the drive's thrust the helm is asked for) with a white tick at the speed you're actually making, beside the percentage. Under the autopilot it shows the autopilot's throttle.
     //   why: the player could see their speed but not where the throttle was set.
-    let top = crate::sim::flight::player_top(w, me).max(1.0);
+    let top = crate::sim::flight::top_speed(w, me).max(1.0);
     let helm = (-me.controls.thrust.z).clamp(0.0, 1.0);
     let thr = if me.controls.brake { 0.0 } else if w.view.autopilot { helm } else { w.view.set_speed.unwrap_or(helm) };
     let made = (me.body.vel.dot(me.body.forward()) / top).clamp(0.0, 1.0);
@@ -1003,7 +1002,7 @@ fn shipyard_tab(w: &World, sc: &Screen, st: &Station, b: Rect) -> Vec<Widget> {
         let fit = crate::sim::design::fitted(&h, &guns, &mods);
         let q = shipyard::quote(w, st.id, k);
         v.push(icon(b.x, y - s, Icon::Ship));
-        v.extend(row(sc, b.x + 11.0 * s, y, &COLS, &[clip(&d.title(), 26), h.price.to_string(), format!("{:.0}", fit.hull), format!("{:.0}", fit.speed), fit.cargo.to_string(), format!("{}/{}/{}", h.high, h.mid, h.low)], TEXT));
+        v.extend(row(sc, b.x + 11.0 * s, y, &COLS, &[clip(&d.title(), 26), h.price.to_string(), format!("{:.0}", fit.hull), format!("{:.0}", fit.speed()), fit.cargo.to_string(), format!("{}/{}/{}", h.high, h.mid, h.low)], TEXT));
         let motifs = d.motifs.iter().map(|m| m.name()).collect::<Vec<_>>().join(", ");
         v.push(text(b.x + 15.0 * s, y + l * 0.85, clip(&format!("PG {:.0}  CPU {:.0}  {} HULL: {}", h.power, h.cpu, d.form.name(), motifs), 64).to_uppercase(), DIM));
         let (label, ok) = match q {

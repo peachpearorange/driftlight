@@ -168,10 +168,9 @@ crate::tweaks! {
         flux_cap: f32,
         /// Flux dissipation per second.
         flux_diss: f32,
-        /// Top speed, m/s.
+        /// Top speed, m/s: the drive is sized to hold this against space
+        /// friction (its thrust is the base mass times friction at this speed).
         speed: f32,
-        /// Acceleration, m/s².
-        accel: f32,
         /// Turn rate, rad/s.
         turn: f32,
         /// Internal volume, m³.
@@ -210,22 +209,22 @@ crate::tweaks! {
 
 /// One role's row of the baseline table: each stat by tier, as the table
 /// has always been written.
-type RoleRow = ([f32; 3], [f32; 3], [f32; 3], [f32; 3], f32, [f32; 3], [f32; 3], [f32; 3], [f32; 3], [[u32; 3]; 3], [f32; 3], [f32; 3], [u32; 3], [f32; 3], [u32; 3], [f32; 3]);
+type RoleRow = ([f32; 3], [f32; 3], [f32; 3], [f32; 3], f32, [f32; 3], [f32; 3], [f32; 3], [[u32; 3]; 3], [f32; 3], [f32; 3], [u32; 3], [f32; 3], [u32; 3], [f32; 3]);
 
-fn role_row((r, hull, flux, diss, shield_eff, speed, accel, turn, hold, slots, power, cpu, crew, mining, price, rep): RoleRow) -> RoleTweaks {
-    let tier = |t: usize| HullTweaks { radius: r[t], hull: hull[t], flux_cap: flux[t], flux_diss: diss[t], speed: speed[t], accel: accel[t], turn: turn[t], hold: hold[t], high: slots[t][0], mid: slots[t][1], low: slots[t][2], power: power[t], cpu: cpu[t], crew: crew[t], mining: mining[t], price: price[t], rep_req: rep[t] };
+fn role_row((r, hull, flux, diss, shield_eff, speed, turn, hold, slots, power, cpu, crew, mining, price, rep): RoleRow) -> RoleTweaks {
+    let tier = |t: usize| HullTweaks { radius: r[t], hull: hull[t], flux_cap: flux[t], flux_diss: diss[t], speed: speed[t], turn: turn[t], hold: hold[t], high: slots[t][0], mid: slots[t][1], low: slots[t][2], power: power[t], cpu: cpu[t], crew: crew[t], mining: mining[t], price: price[t], rep_req: rep[t] };
     RoleTweaks { shield_eff, light: tier(0), standard: tier(1), heavy: tier(2) }
 }
 
 crate::tweaks! {
     /// Baseline hulls per role and tier, before form and motifs bend them.
     pub struct HullTableTweaks {
-        courier: RoleTweaks = role_row(([5.0, 6.0, 7.5], [110.0, 150.0, 200.0], [180.0, 230.0, 300.0], [22.0, 28.0, 34.0], 0.9, [100.0, 95.0, 90.0], [75.0, 68.0, 60.0], [0.484, 0.444, 0.404], [24.0, 38.0, 60.0], [[1, 1, 1], [1, 2, 1], [2, 2, 2]], [40.0, 55.0, 75.0], [110.0, 140.0, 180.0], [1, 1, 2], [1.0, 1.0, 1.0], [9_000, 16_000, 26_000], [-100.0, -100.0, 0.0])),
-        fighter: RoleTweaks = role_row(([5.5, 6.5, 8.0], [130.0, 160.0, 220.0], [240.0, 280.0, 360.0], [34.0, 40.0, 48.0], 0.7, [160.0, 150.0, 138.0], [140.0, 130.0, 115.0], [1.09, 1.01, 0.892], [12.0, 16.0, 22.0], [[2, 1, 1], [2, 1, 2], [3, 2, 2]], [60.0, 75.0, 100.0], [130.0, 160.0, 200.0], [1, 1, 1], [0.5, 0.5, 0.5], [26_000, 36_000, 52_000], [0.0, 5.0, 10.0])),
-        gunship: RoleTweaks = role_row(([7.5, 10.0, 13.0], [220.0, 380.0, 560.0], [320.0, 520.0, 760.0], [36.0, 55.0, 75.0], 0.65, [122.0, 112.0, 102.0], [95.0, 85.0, 72.0], [0.808, 0.644, 0.504], [26.0, 40.0, 55.0], [[3, 2, 2], [4, 2, 3], [5, 3, 3]], [110.0, 160.0, 220.0], [200.0, 260.0, 330.0], [2, 3, 3], [0.5, 0.5, 0.6], [58_000, 95_000, 140_000], [10.0, 15.0, 20.0])),
-        hauler: RoleTweaks = role_row(([10.0, 14.0, 19.0], [320.0, 450.0, 650.0], [220.0, 270.0, 330.0], [24.0, 28.0, 32.0], 1.0, [75.0, 65.0, 56.0], [34.0, 28.0, 22.0], [0.344, 0.282, 0.222], [120.0, 200.0, 330.0], [[1, 1, 2], [1, 2, 3], [2, 2, 4]], [60.0, 80.0, 110.0], [140.0, 170.0, 210.0], [2, 2, 3], [0.6, 0.6, 0.6], [42_000, 80_000, 150_000], [0.0, 5.0, 15.0])),
-        miner: RoleTweaks = role_row(([8.0, 9.5, 12.0], [230.0, 280.0, 360.0], [200.0, 240.0, 300.0], [24.0, 28.0, 34.0], 0.9, [80.0, 76.0, 70.0], [44.0, 40.0, 34.0], [0.424, 0.384, 0.344], [80.0, 105.0, 150.0], [[1, 2, 1], [1, 2, 2], [2, 3, 2]], [70.0, 90.0, 120.0], [160.0, 200.0, 240.0], [2, 2, 3], [2.6, 3.0, 3.8], [38_000, 48_000, 72_000], [-100.0, 0.0, 5.0])),
-        capital: RoleTweaks = role_row(([18.0, 22.0, 27.0], [1100.0, 1400.0, 1900.0], [1300.0, 1600.0, 2100.0], [110.0, 140.0, 180.0], 0.5, [92.0, 88.0, 80.0], [50.0, 46.0, 40.0], [0.344, 0.302, 0.262], [150.0, 180.0, 230.0], [[5, 3, 3], [6, 3, 4], [7, 4, 5]], [420.0, 520.0, 680.0], [520.0, 620.0, 780.0], [4, 5, 6], [2.0, 2.0, 2.2], [320_000, 420_000, 580_000], [35.0, 45.0, 55.0])),
+        courier: RoleTweaks = role_row(([5.0, 6.0, 7.5], [110.0, 150.0, 200.0], [180.0, 230.0, 300.0], [22.0, 28.0, 34.0], 0.9, [100.0, 95.0, 90.0], [0.484, 0.444, 0.404], [24.0, 38.0, 60.0], [[1, 1, 1], [1, 2, 1], [2, 2, 2]], [40.0, 55.0, 75.0], [110.0, 140.0, 180.0], [1, 1, 2], [1.0, 1.0, 1.0], [9_000, 16_000, 26_000], [-100.0, -100.0, 0.0])),
+        fighter: RoleTweaks = role_row(([5.5, 6.5, 8.0], [130.0, 160.0, 220.0], [240.0, 280.0, 360.0], [34.0, 40.0, 48.0], 0.7, [160.0, 150.0, 138.0], [1.09, 1.01, 0.892], [12.0, 16.0, 22.0], [[2, 1, 1], [2, 1, 2], [3, 2, 2]], [60.0, 75.0, 100.0], [130.0, 160.0, 200.0], [1, 1, 1], [0.5, 0.5, 0.5], [26_000, 36_000, 52_000], [0.0, 5.0, 10.0])),
+        gunship: RoleTweaks = role_row(([7.5, 10.0, 13.0], [220.0, 380.0, 560.0], [320.0, 520.0, 760.0], [36.0, 55.0, 75.0], 0.65, [122.0, 112.0, 102.0], [0.808, 0.644, 0.504], [26.0, 40.0, 55.0], [[3, 2, 2], [4, 2, 3], [5, 3, 3]], [110.0, 160.0, 220.0], [200.0, 260.0, 330.0], [2, 3, 3], [0.5, 0.5, 0.6], [58_000, 95_000, 140_000], [10.0, 15.0, 20.0])),
+        hauler: RoleTweaks = role_row(([10.0, 14.0, 19.0], [320.0, 450.0, 650.0], [220.0, 270.0, 330.0], [24.0, 28.0, 32.0], 1.0, [75.0, 65.0, 56.0], [0.344, 0.282, 0.222], [120.0, 200.0, 330.0], [[1, 1, 2], [1, 2, 3], [2, 2, 4]], [60.0, 80.0, 110.0], [140.0, 170.0, 210.0], [2, 2, 3], [0.6, 0.6, 0.6], [42_000, 80_000, 150_000], [0.0, 5.0, 15.0])),
+        miner: RoleTweaks = role_row(([8.0, 9.5, 12.0], [230.0, 280.0, 360.0], [200.0, 240.0, 300.0], [24.0, 28.0, 34.0], 0.9, [80.0, 76.0, 70.0], [0.424, 0.384, 0.344], [80.0, 105.0, 150.0], [[1, 2, 1], [1, 2, 2], [2, 3, 2]], [70.0, 90.0, 120.0], [160.0, 200.0, 240.0], [2, 2, 3], [2.6, 3.0, 3.8], [38_000, 48_000, 72_000], [-100.0, 0.0, 5.0])),
+        capital: RoleTweaks = role_row(([18.0, 22.0, 27.0], [1100.0, 1400.0, 1900.0], [1300.0, 1600.0, 2100.0], [110.0, 140.0, 180.0], 0.5, [92.0, 88.0, 80.0], [0.344, 0.302, 0.262], [150.0, 180.0, 230.0], [[5, 3, 3], [6, 3, 4], [7, 4, 5]], [420.0, 520.0, 680.0], [520.0, 620.0, 780.0], [4, 5, 6], [2.0, 2.0, 2.2], [320_000, 420_000, 580_000], [35.0, 45.0, 55.0])),
     }
 }
 
@@ -234,10 +233,8 @@ crate::tweaks! {
     pub struct ModTweaks {
         /// Hull points.
         hull: f32 = 1.0,
-        /// Top speed.
-        speed: f32 = 1.0,
-        /// Acceleration.
-        accel: f32 = 1.0,
+        /// Drive thrust.
+        thrust: f32 = 1.0,
         /// Turn rate.
         turn: f32 = 1.0,
         /// Internal volume.
@@ -267,30 +264,30 @@ crate::tweaks! {
         spine: ModTweaks,
         twin: ModTweaks = ModTweaks { hold: 1.1, turn: 0.95, power: 1.05, ..ModTweaks::default() },
         ring: ModTweaks = ModTweaks { flux_cap: 1.1, turn: 0.94, cpu: 1.05, ..ModTweaks::default() },
-        delta: ModTweaks = ModTweaks { speed: 1.05, turn: 1.06, hold: 0.88, sig: 0.9, ..ModTweaks::default() },
-        block: ModTweaks = ModTweaks { hull: 1.1, hold: 1.12, speed: 0.95, mass: 1.15, ..ModTweaks::default() },
-        spindle: ModTweaks = ModTweaks { speed: 1.08, hull: 0.92, mass: 0.85, sig: 0.85, ..ModTweaks::default() },
-        disc: ModTweaks = ModTweaks { shield: 0.92, turn: 1.08, speed: 0.96, sig: 1.15, ..ModTweaks::default() },
-        cluster: ModTweaks = ModTweaks { hull: 1.05, flux_diss: 1.08, accel: 0.95, ..ModTweaks::default() },
+        delta: ModTweaks = ModTweaks { thrust: 1.1, turn: 1.06, hold: 0.88, sig: 0.9, ..ModTweaks::default() },
+        block: ModTweaks = ModTweaks { hull: 1.1, hold: 1.12, mass: 1.15, ..ModTweaks::default() },
+        spindle: ModTweaks = ModTweaks { hull: 0.92, mass: 0.85, sig: 0.85, ..ModTweaks::default() },
+        disc: ModTweaks = ModTweaks { shield: 0.92, turn: 1.08, thrust: 0.92, sig: 1.15, ..ModTweaks::default() },
+        cluster: ModTweaks = ModTweaks { hull: 1.05, flux_diss: 1.08, thrust: 0.95, ..ModTweaks::default() },
     }
 }
 
 crate::tweaks! {
     /// What each motif does to the stats.
     pub struct MotifModTweaks {
-        sleek: ModTweaks = ModTweaks { speed: 1.1, accel: 1.08, hull: 0.9, hold: 0.9, sig: 0.9, price: 1.08, ..ModTweaks::default() },
-        armoured: ModTweaks = ModTweaks { hull: 1.3, speed: 0.92, accel: 0.9, mass: 1.25, price: 1.1, ..ModTweaks::default() },
-        industrial: ModTweaks = ModTweaks { hold: 1.25, hull: 1.05, speed: 0.95, price: 0.9, ..ModTweaks::default() },
+        sleek: ModTweaks = ModTweaks { thrust: 1.3, hull: 0.9, hold: 0.9, sig: 0.9, price: 1.08, ..ModTweaks::default() },
+        armoured: ModTweaks = ModTweaks { hull: 1.3, mass: 1.25, price: 1.1, ..ModTweaks::default() },
+        industrial: ModTweaks = ModTweaks { hold: 1.25, hull: 1.05, thrust: 0.9, price: 0.9, ..ModTweaks::default() },
         spined: ModTweaks = ModTweaks { flux_diss: 1.05, sig: 1.1, price: 1.05, ..ModTweaks::default() },
         winged: ModTweaks = ModTweaks { turn: 1.12, sig: 1.1, ..ModTweaks::default() },
-        podded: ModTweaks = ModTweaks { accel: 1.15, speed: 1.05, power: 0.95, ..ModTweaks::default() },
+        podded: ModTweaks = ModTweaks { thrust: 1.25, power: 0.95, ..ModTweaks::default() },
         ringed: ModTweaks = ModTweaks { flux_cap: 1.15, power: 1.1, ..ModTweaks::default() },
         organic: ModTweaks = ModTweaks { flux_diss: 1.15, hull: 0.95, ..ModTweaks::default() },
         monolith: ModTweaks = ModTweaks { hull: 1.15, cpu: 1.1, turn: 0.9, mass: 1.2, ..ModTweaks::default() },
         chrome: ModTweaks = ModTweaks { shield: 0.9, price: 1.15, ..ModTweaks::default() },
         ceramic: ModTweaks = ModTweaks { flux_diss: 1.1, hull: 0.95, ..ModTweaks::default() },
         asymmetric: ModTweaks = ModTweaks { turn: 1.05, price: 0.9, ..ModTweaks::default() },
-        stacked: ModTweaks = ModTweaks { hold: 1.15, speed: 0.94, mass: 1.1, ..ModTweaks::default() },
+        stacked: ModTweaks = ModTweaks { hold: 1.15, mass: 1.1, ..ModTweaks::default() },
         trussed: ModTweaks = ModTweaks { hold: 1.2, hull: 0.88, mass: 0.85, price: 0.88, ..ModTweaks::default() },
         bulbous: ModTweaks = ModTweaks { flux_cap: 1.12, hold: 1.1, sig: 1.15, ..ModTweaks::default() },
         hammerhead: ModTweaks = ModTweaks { hull: 1.1, turn: 0.94, ..ModTweaks::default() },
@@ -400,14 +397,12 @@ crate::tweaks! {
         shield_booster: f32 = 0.2,
         /// Flux capacitor: flux capacity added.
         flux_capacitor: f32 = 0.25,
-        /// Afterburner: acceleration added.
-        afterburner_accel: f32 = 0.1,
+        /// Afterburner: thrust added just by being fitted.
+        afterburner_thrust: f32 = 0.1,
         /// Mining laser: mining yield added.
         mining_laser: f32 = 0.6,
         /// Armour plate: base hull added.
         armor_hull: f32 = 0.25,
-        /// Armour plate: top speed taken off.
-        armor_speed: f32 = 0.04,
         /// Armour plate: base mass added per plate (no stacking penalty).
         armor_mass: f32 = 0.08,
         /// Heat sink: flux dissipation added.
@@ -422,8 +417,8 @@ crate::tweaks! {
         gyrostabilizer_torque: f32 = 0.2,
         /// Nanofiber frame: turn rate added.
         nanofiber_turn: f32 = 0.12,
-        /// Nanofiber frame: acceleration added.
-        nanofiber_accel: f32 = 0.08,
+        /// Nanofiber frame: thrust added.
+        nanofiber_thrust: f32 = 0.08,
         /// Nanofiber frame: torque added.
         nanofiber_torque: f32 = 0.1,
         /// Nanofiber frame: hull taken off.
@@ -834,8 +829,10 @@ pub struct HullStats {
     pub flux_cap: f32,
     pub flux_diss: f32,
     pub shield_eff: f32,
-    pub speed: f32,
-    pub accel: f32,
+    /// Drive thrust, kN (tonnes × m/s²): acceleration is this over mass,
+    /// less space friction, so heavier ships are slower off the mark and
+    /// top out lower.
+    pub thrust: f32,
     pub turn: f32,
     /// How hard the ship can twist itself, t·m²/s² (angular acceleration is
     /// this over mass × radius²).
@@ -914,7 +911,7 @@ fn baseline(k: &Tweaks, role: Role, tier: u8) -> HullStats {
         Role::Miner => &k.hulls.miner,
         Role::Capital => &k.hulls.capital,
     };
-    let &HullTweaks { radius, hull, flux_cap, flux_diss, speed, accel, turn, hold, high, mid, low, power, cpu, crew, mining, price, rep_req } = match tier.min(2) {
+    let &HullTweaks { radius, hull, flux_cap, flux_diss, speed, turn, hold, high, mid, low, power, cpu, crew, mining, price, rep_req } = match tier.min(2) {
         0 => &r.light,
         1 => &r.standard,
         _ => &r.heavy,
@@ -930,11 +927,13 @@ fn baseline(k: &Tweaks, role: Role, tier: u8) -> HullStats {
         Role::Capital => s.capital,
     } * s.per_tier.powi(tier.min(2) as i32);
     let torque = mass * radius * radius * turn / spin_up.max(0.01);
-    HullStats { radius, mass, sig: radius * k.sig_per_radius, hull, flux_cap, flux_diss, shield_eff: r.shield_eff, speed, accel, turn, torque, hold, high, mid, low, power, cpu, crew, mining, price: price as i64, rep_req }
+    let thrust = mass * crate::sim::flight::drag(&crate::tweak::tweaks().flight.drag, speed);
+    HullStats { radius, mass, sig: radius * k.sig_per_radius, hull, flux_cap, flux_diss, shield_eff: r.shield_eff, thrust, turn, torque, hold, high, mid, low, power, cpu, crew, mining, price: price as i64, rep_req }
 }
 
-// DECISION shape-stat-mods [deliberate]: Forms and motifs multiply stats by a few percent each: armoured hulls are tough and slow, trussed ones roomy and fragile, winged ones turn, podded ones accelerate, ringed ones hold more flux, crystalline ones have more power (tweaks: design.form_mods, design.motif_mods).
+// DECISION shape-stat-mods [deliberate]: Forms and motifs multiply stats by a few percent each: armoured hulls are tough and heavy, trussed ones roomy, light and fragile, winged ones turn, sleek and podded ones have more thrust, ringed ones hold more flux, crystalline ones have more power (tweaks: design.form_mods, design.motif_mods).
 //   why: shape choices have consequences, and stacking several small effects gives each design a personality.
+//   alt: speed and acceleration multipliers of their own; since ships got thrust and mass, the old speed penalties of heavy shapes (block, armoured, stacked) and bonus of the light spindle come from their mass instead.
 fn form_mods(k: &FormModTweaks, f: Form) -> &ModTweaks {
     match f {
         Form::Spine => &k.spine,
@@ -995,8 +994,7 @@ impl Design {
         let mut price = 1.0;
         for m in mods {
             h.hull *= m.hull;
-            h.speed *= m.speed;
-            h.accel *= m.accel;
+            h.thrust *= m.thrust;
             h.turn *= m.turn;
             h.hold *= m.hold;
             h.flux_cap *= m.flux_cap;
@@ -1010,8 +1008,7 @@ impl Design {
         }
         // DECISION stat-jitter [default]: On top of shape, each design's main stats are jittered by up to 7% (tweaks: design.jitter_min, design.jitter_max).
         h.hull *= jit(&mut g);
-        h.speed *= jit(&mut g);
-        h.accel *= jit(&mut g);
+        h.thrust *= jit(&mut g);
         h.turn *= jit(&mut g);
         h.hold = (h.hold * jit(&mut g)).round();
         h.flux_cap *= jit(&mut g);
@@ -1238,7 +1235,7 @@ impl ModuleKind {
         let (name, blurb, slot, fit) = match self {
             ModuleKind::ShieldBooster => ("Shield Booster", "-20% flux per point absorbed.", Mid, &f.shield_booster),
             ModuleKind::FluxCapacitor => ("Flux Capacitor", "+25% flux capacity.", Mid, &f.flux_capacitor),
-            ModuleKind::Afterburner => ("Afterburner", "Toggle: 2.2x top speed; burns flux.", Mid, &f.afterburner),
+            ModuleKind::Afterburner => ("Afterburner", "Toggle: 2.5x thrust (about 1.6x top speed); burns flux.", Mid, &f.afterburner),
             ModuleKind::MiningLaser => ("Mining Laser", "+60% mining yield.", Mid, &f.mining_laser),
             ModuleKind::ArmorPlate => ("Armor Plate", "+25% hull; heavier.", Low, &f.armor_plate),
             ModuleKind::HeatSink => ("Heat Sink", "+20% flux dissipation.", Low, &f.heat_sink),
@@ -1333,8 +1330,8 @@ pub struct ShipStats {
     pub flux_cap: f32,
     pub flux_diss: f32,
     pub shield_eff: f32,
-    pub speed: f32,
-    pub accel: f32,
+    /// Drive thrust (see `HullStats::thrust`).
+    pub thrust: f32,
     pub turn: f32,
     /// How hard the ship can twist itself (see `HullStats::torque`).
     pub torque: f32,
@@ -1368,6 +1365,16 @@ impl ShipStats {
     pub fn spin_accel(&self) -> f32 {
         self.torque / (self.mass * self.radius * self.radius).max(1e-3)
     }
+
+    /// The drive's push on this mass, m/s²: the acceleration from rest.
+    pub fn accel(&self) -> f32 {
+        self.thrust / self.mass.max(1e-3)
+    }
+
+    /// Top speed, m/s: where space friction matches the drive's push.
+    pub fn speed(&self) -> f32 {
+        crate::sim::flight::terminal(&crate::tweak::tweaks().flight.drag, self.accel())
+    }
 }
 
 /// Apply a fit to a hull.
@@ -1378,8 +1385,7 @@ pub fn fitted(h: &HullStats, guns: &[WeaponKind], mods: &[ModuleKind]) -> ShipSt
         flux_cap: h.flux_cap,
         flux_diss: h.flux_diss,
         shield_eff: h.shield_eff,
-        speed: h.speed,
-        accel: h.accel,
+        thrust: h.thrust,
         turn: h.turn,
         torque: h.torque,
         cargo: 0,
@@ -1417,11 +1423,10 @@ pub fn fitted(h: &HullStats, guns: &[WeaponKind], mods: &[ModuleKind]) -> ShipSt
         match m {
             ModuleKind::ShieldBooster => s.shield_eff *= 1.0 - e.shield_booster * k,
             ModuleKind::FluxCapacitor => s.flux_cap *= 1.0 + e.flux_capacitor * k,
-            ModuleKind::Afterburner => s.accel *= 1.0 + e.afterburner_accel * k,
+            ModuleKind::Afterburner => s.thrust *= 1.0 + e.afterburner_thrust * k,
             ModuleKind::MiningLaser => s.mining *= 1.0 + e.mining_laser * k,
             ModuleKind::ArmorPlate => {
                 s.hull += h.hull * e.armor_hull * k;
-                s.speed *= 1.0 - e.armor_speed * k;
                 s.mass += h.mass * e.armor_mass * n as f32;
             }
             ModuleKind::HeatSink => s.flux_diss *= 1.0 + e.heat_sink * k,
@@ -1436,7 +1441,7 @@ pub fn fitted(h: &HullStats, guns: &[WeaponKind], mods: &[ModuleKind]) -> ShipSt
             ModuleKind::Nanofiber => {
                 s.turn *= 1.0 + e.nanofiber_turn * k;
                 s.torque *= 1.0 + e.nanofiber_torque * k;
-                s.accel *= 1.0 + e.nanofiber_accel * k;
+                s.thrust *= 1.0 + e.nanofiber_thrust * k;
                 s.hull *= 1.0 - e.nanofiber_hull * k;
             }
             ModuleKind::PowerRelay => {}
@@ -1493,7 +1498,7 @@ mod tests {
             assert!(r.ok(), "{}: {r:?}", d.title());
             let s = fitted(&d.hull, &g, &m);
             assert!(s.cargo > 0 || d.key.role == Role::Fighter, "{} has no hold", d.title());
-            assert!(s.hull > 0.0 && s.speed > 0.0 && s.turn > 0.0);
+            assert!(s.hull > 0.0 && s.speed() > 0.0 && s.turn > 0.0);
         }
     }
 

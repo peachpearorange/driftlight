@@ -278,7 +278,7 @@ fn autopilot(w: World, _dt: f32) -> World {
             }
             Some(Target::Asteroid(id)) if w.asteroids.get(&id).is_some_and(|a| a.system == s.system) => {
                 let a = &w.asteroids[&id];
-                let c = ai::arrive(&s, s.stats().speed, a.pos, a.radius + ap.mine_standoff);
+                let c = ai::arrive(&s, s.stats().speed(), a.pos, a.radius + ap.mine_standoff);
                 let near = a.pos.distance(s.body.pos) - a.radius < tw.combat.mine_range * ap.mine_reach;
                 let full = s.free_cargo() == 0;
                 let c = Controls { mine: near && ai::facing(&s.body, a.pos) > ap.mine_aim && !full, ..c };
@@ -303,7 +303,7 @@ fn autopilot(w: World, _dt: f32) -> World {
         if pos.distance(s.body.pos) < tw.world.gate_range {
             (Controls::default(), vec![events::Event::Jump { ship: s.id, gate }])
         } else {
-            (ai::arrive(&s, s.stats().speed, pos, 0.0), vec![])
+            (ai::arrive(&s, s.stats().speed(), pos, 0.0), vec![])
         }
     } else {
         ai::travel(&w, &s, sys, pos, stop)
@@ -319,7 +319,7 @@ fn autopilot(w: World, _dt: f32) -> World {
 //   why: the radial menu offers EVE's ship commands; with keel-only thrust, orbiting is the natural way to fight or watch something.
 /// Autopilot controls to orbit `tp` or keep range from it.
 pub fn keep_station(s: &Ship, tp: Vec3, size: f32, k: Keep) -> Controls {
-    let speed = s.stats().speed;
+    let speed = s.stats().speed();
     let to = tp - s.body.pos;
     let d = to.length().max(1e-3);
     let out = -to / d;
@@ -349,9 +349,9 @@ pub fn keep_station(s: &Ship, tp: Vec3, size: f32, k: Keep) -> Controls {
             // DECISION orbit-speed [deliberate]: An orbit is flown no faster than the ship can hold it: at most 75% of the speed at which its turn rate just carries it round the circle, and slow enough that the flight assist's grip (1.5x its acceleration) can bend its path that hard; it backs off further while it's still outside the ring and closing (tweak: step.keep).
             //   why: the player saw ships orbit at full speed and swing far wider than the range asked for.
             let st = s.stats();
-            let hold = (st.turn * r * kt.orbit_turn_share).min((st.accel * kt.orbit_grip * r).sqrt()).min(speed);
+            let hold = (st.turn * r * kt.orbit_turn_share).min((st.accel() * kt.orbit_grip * r).sqrt()).min(speed);
             let want = if d > r * kt.orbit_outside { hold.max(speed * ((d - r) / r).min(1.0)) } else { hold };
-            Controls { thrust: Vec3::new(0.0, 0.0, -(want / speed) * (kt.orbit_thrust_min + kt.orbit_thrust_aligned * aligned.max(0.0))), turn: ai::face(s, dir), ..Controls::default() }
+            Controls { thrust: Vec3::new(0.0, 0.0, -crate::sim::flight::hold_throttle(st.accel() * crate::sim::flight::drive(s), want * (kt.orbit_thrust_min + kt.orbit_thrust_aligned * aligned.max(0.0)))), turn: ai::face(s, dir), ..Controls::default() }
         }
     }
 }

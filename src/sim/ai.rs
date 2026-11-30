@@ -291,7 +291,7 @@ pub fn arrive(s: &Ship, speed: f32, target: Vec3, stop: f32) -> Controls {
     // Only space friction slows a ship, so cut the drive in time to glide
     // to a stop (a little early, to be safe).
     let want = super::flight::stop_speed(remaining * stop_margin).min(speed);
-    let throttle = (want / speed) * aligned.max(0.0).powi(2);
+    let throttle = super::flight::hold_throttle(s.stats().accel() * super::flight::drive(s), want * aligned.max(0.0).powi(2));
     // Brake when there's no way left to go, or the nose is off and we're
     // carrying speed the wrong way (flight assist only coasts otherwise).
     let off = aligned < off_nose && body.vel.length() > want.max(brake_speed);
@@ -324,7 +324,7 @@ pub fn go(s: &Ship, point: Vec3, stop: f32) -> (Controls, Vec<Event>) {
     let ap = crate::tweak::tweaks().step.autopilot.clone();
     let far = s.warp.is_none() && !s.pinned && s.body.pos.distance(point) - stop > ap.warp_auto;
     let land = point + (s.body.pos - point).normalize_or(Vec3::Z) * stop;
-    (arrive(s, s.stats().speed, point, stop), far.then_some(Event::Warp { ship: s.id, to: land }).into_iter().collect())
+    (arrive(s, s.stats().speed(), point, stop), far.then_some(Event::Warp { ship: s.id, to: land }).into_iter().collect())
 }
 
 /// Head for a destination anywhere in the galaxy; jump when at the gate.
@@ -335,7 +335,7 @@ pub fn travel(w: &World, s: &Ship, dest_sys: SysId, dest: Vec3, stop: f32) -> (C
         Some(g) if point.distance(s.body.pos) < tw.world.gate_range => (Controls::default(), vec![Event::Jump { ship: s.id, gate: g }]),
         // Warp in to land inside jump range, then fly into the ring.
         Some(_) if s.body.pos.distance(point) > tw.world.gate_range * tw.step.autopilot.gate_landing + tw.step.autopilot.warp_auto => go(s, point, tw.world.gate_range * tw.step.autopilot.gate_landing),
-        Some(_) => (arrive(s, s.stats().speed, point, 0.0), vec![]),
+        Some(_) => (arrive(s, s.stats().speed(), point, 0.0), vec![]),
         None => go(s, point, stop),
     }
 }
@@ -598,11 +598,11 @@ pub fn formation(s: &Ship, leader: &Ship, slot: Vec3) -> Controls {
     let to = goal - s.body.pos;
     let gap = to.length();
     let boost = gap > k.boost_gap;
-    let mult = if super::flight::burning(s) { tw.flight.boost_mult } else { 1.0 };
-    let speed = s.stats().speed * mult;
+    let push = s.stats().accel() * super::flight::drive(s);
+    let speed = super::flight::terminal(&tw.flight.drag, push);
     let want = (leader.body.vel + to * k.close_gain).clamp_length_max(speed);
-    let local = s.body.rot.inverse() * want / speed.max(1.0);
-    let thrust = Vec3::new(local.x * k.side_gain, local.y * k.side_gain, local.z).clamp(Vec3::splat(-1.0), Vec3::splat(1.0));
+    let local = s.body.rot.inverse() * want;
+    let thrust = Vec3::new(local.x * k.side_gain / speed.max(1.0), local.y * k.side_gain / speed.max(1.0), -super::flight::hold_throttle(push, -local.z)).clamp(Vec3::splat(-1.0), Vec3::splat(1.0));
     let heading = if gap > k.face_gap { to } else { leader.body.forward() };
     Controls { thrust, turn: face(s, heading), boost, shield: leader.controls.shield, ..Controls::default() }
 }

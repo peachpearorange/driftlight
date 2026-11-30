@@ -119,8 +119,8 @@ fn hiring_crew_improves_the_ship() {
     let me = w.player_ship().unwrap();
     let eff = driftlight::sim::flight::effective_stats(&w, me);
     let base = me.stats();
-    assert!(eff.speed >= base.speed && eff.gunnery >= base.gunnery && eff.mining >= base.mining);
-    assert!(eff.speed > base.speed || eff.gunnery > base.gunnery || eff.mining > base.mining || eff.flux_diss > base.flux_diss);
+    assert!(eff.speed() >= base.speed() && eff.gunnery >= base.gunnery && eff.mining >= base.mining);
+    assert!(eff.speed() > base.speed() || eff.gunnery > base.gunnery || eff.mining > base.mining || eff.flux_diss > base.flux_diss);
 }
 
 #[test]

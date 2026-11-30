@@ -148,16 +148,16 @@ fn space_friction_slows_a_ship_like_a_boat() {
         me(&w).body.vel.length()
     };
     // Quick to shed speed while fast...
-    let v = speed_after(&w, 2.6);
-    assert!((v - 50.0).abs() < 4.0, "should halve in about 2.6 s: {v:.1}");
+    let v = speed_after(&w, 1.6);
+    assert!((v - 50.0).abs() < 4.0, "should halve in about 1.6 s: {v:.1}");
     // ...then a long glide, but it does stop.
-    let v = speed_after(&w, 15.0);
+    let v = speed_after(&w, 9.4);
     assert!(v > 5.0 && v < 15.0, "should glide on slowly: {v:.1}");
-    assert!(speed_after(&w, 35.0) < 0.5, "it should stop in the end");
+    assert!(speed_after(&w, 25.0) < 0.5, "it should stop in the end");
     // The brake is no stronger than letting go.
     let braked = w.clone().with_ship(pid, |s| Ship { controls: Controls { brake: true, ..Controls::default() }, ..s });
-    let b = speed_after(&braked, 2.6);
-    assert!((b - speed_after(&w, 2.6)).abs() < 0.5, "braking should just be friction");
+    let b = speed_after(&braked, 1.6);
+    assert!((b - speed_after(&w, 1.6)).abs() < 0.5, "braking should just be friction");
 }
 
 #[test]
@@ -335,7 +335,7 @@ fn hotbar_afterburner_and_web() {
     let pid = w.player.ship;
     let bar = modules::hotbar(me(&w));
     let burner = bar.iter().position(|&a| modules::module_of(me(&w), a) == Some(ModuleKind::Afterburner)).expect("the starter has an afterburner");
-    let top = me(&w).stats().speed;
+    let top = me(&w).stats().speed();
     let fly = |w: World| w.with_ship(pid, |s| Ship { controls: Controls { thrust: Vec3::NEG_Z, ..Controls::default() }, ..s });
     let w = update(w, Msg::Activate(burner as u8));
     assert!(modules::is_on(me(&w), bar[burner]));
@@ -523,7 +523,7 @@ fn w_reaches_full_throttle_against_an_obstacle() {
     held.held.insert(KeyCode::W);
     let w = (0..60).fold(w, |w, _| frame(w, &held, vec![], 1, 1.0 / 30.0));
     // The rock holds the ship well under the speed full throttle means.
-    let along = me(&w).body.vel.dot(me(&w).body.forward()) / me(&w).stats().speed;
+    let along = me(&w).body.vel.dot(me(&w).body.forward()) / me(&w).stats().speed();
     assert!(along < 0.6, "the rock should be in the way: {along:.2}");
     let w = (0..30).fold(w, |w, _| frame(w, &off, vec![], 1, 1.0 / 30.0));
     assert_eq!(w.view.set_speed, Some(1.0), "2 s of W should set full throttle");

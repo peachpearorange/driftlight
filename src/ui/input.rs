@@ -21,9 +21,9 @@ crate::tweaks! {
         steer_linear: f32 = 0.25,
         /// Taking direct control: how hard the ship turns toward the camera's aim (turn rate per radian off).
         catchup_gain: f32 = 3.0,
-        /// The lowest throttle-setting drop rate while holding S, share of top speed per second.
+        /// The slowest the throttle setting moves while holding W or S, share of thrust per second.
         throttle_cut: f32 = 1.0,
-        /// A throttle setting under this share of top speed snaps to zero once you let go.
+        /// A throttle setting under this share of thrust snaps to zero once you let go.
         throttle_snap: f32 = 0.02,
         /// Chase camera zoom per wheel notch (share of the distance).
         zoom_step: f32 = 0.12,
@@ -332,19 +332,19 @@ pub fn pilot(w: World, input: &Input, dt: f32) -> World {
         }
         return w.with_ship(pid, |s| Ship { controls: Controls { fire, fire2, mine, shield, vent, aim, ..s.controls }, ..s });
     }
-    // DECISION hold-speed [deliberate]: The throttle is a setting, a share of the top speed you have right now (a lit afterburner raises it). Holding W burns at full and raises the setting as fast as the drive could gain speed in clear space; holding S lowers it as fast as space friction sheds speed (the ship coasts down to it); let go and the helm holds the setting, in either control mode, until W or S (or an all stop) changes it. Bumping into something or carving a turn doesn't change it, so the engines keep burning to get back up to it.
-    //   why: the player asked why the ship crept to a halt after letting go of W, then for the thrusters not to die when the ship hit something, then for W to reach full throttle against an obstacle and for the throttle to stay where they put it with the afterburner lit.
+    // DECISION hold-speed [deliberate]: The throttle is a setting, a share of the drive's thrust (a lit afterburner multiplies the thrust, not the setting); there's no speed limit, so the ship speeds up until space friction matches the push, and half throttle makes about 70% of top speed. Holding W raises the setting, and S lowers it, about as fast as the drive could gain speed in clear space but never slower than full in a second (tweak: input.throttle_cut); with S the ship coasts down; let go and the helm holds the setting, in either control mode, until W or S (or an all stop) changes it. Bumping into something or carving a turn doesn't change it, so the engines keep burning to get back up to speed.
+    //   why: the player asked for no hard speed cap, top speed coming from thrust, mass and friction, and for the throttle to be a share of thrust; before that, why the ship crept to a halt after letting go of W, then for the thrusters not to die when the ship hit something, then for W to reach full throttle against an obstacle and for the throttle to stay where they put it with the afterburner lit.
     //   alt: the setting read off the speed when W or S is let go (the previous version: against an obstacle that read near zero, and with the afterburner lit anything over normal top speed read as full).
-    let top = crate::sim::flight::player_top(&w, &me).max(1.0);
-    let st = crate::sim::flight::effective_stats(&w, &me);
-    let set = w.view.set_speed.unwrap_or_else(|| (me.body.vel.dot(me.body.forward()) / top).clamp(0.0, 1.0));
-    // The drive's push grows with the root of its speed boost, as in flight.
-    // Cutting thrust with S lowers the throttle setting at a crisp constant rate
-    // (never slowing to a crawl at low throttle); the ship itself still coasts via space friction.
-    let gain = st.accel * (top / st.speed.max(1.0)).sqrt() / top;
+    let push = crate::sim::flight::push(&w, &me);
+    let top = crate::sim::flight::top_speed(&w, &me).max(1.0);
+    let set = w.view.set_speed.unwrap_or_else(|| crate::sim::flight::hold_throttle(push, me.body.vel.dot(me.body.forward())));
+    // W and S move the throttle about as fast as the drive could gain speed
+    // in clear space, but never slower than a crisp floor; with S the ship
+    // itself still coasts via space friction.
+    let gain = push / top;
     let cut = gain.max(k.throttle_cut);
     let set = if thrust.z < 0.0 {
-        (set + dt * gain).min(1.0)
+        (set + dt * cut).min(1.0)
     } else if thrust.z > 0.0 {
         (set - dt * cut).max(0.0)
     } else {
