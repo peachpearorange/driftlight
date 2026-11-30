@@ -32,6 +32,10 @@ crate::tweaks! {
         prospector: f32 = 0.12,
         /// Engineer: out-of-combat hull repair per point, hull per second.
         engineer_repair: f32 = 0.5,
+        /// The best NPC pilot's skill, in points.
+        npc_pilot_max: f32 = 5.0,
+        /// How rare good NPC pilots are (higher: rarer).
+        npc_pilot_skew: f32 = 3.0,
     }
 }
 
@@ -95,10 +99,6 @@ crate::tweaks! {
         crippled_speed: f32 = 0.35,
         /// Roll rate, in turn rates.
         roll_rate: f32 = 1.4,
-        /// How fast the player's helm spins the ship up, per second.
-        helm_player: f32 = 10.0,
-        /// How fast an NPC's helm spins the ship up, per second.
-        helm_npc: f32 = 6.0,
         /// How fast spin dies away with the helm let go, per second.
         spin_coast: f32 = 1.6,
         /// The assist's grip on sideslip and backward drift, in accelerations.
@@ -123,24 +123,33 @@ crate::tweaks! {
 // DECISION speed-modes [deliberate]: Every ship, the player's included, has two speeds: normal, and boost at 2.2x while an afterburner module is lit (tweak: flight.boost_mult). There is no cruise; NPC pilots light their afterburner when they want to boost, if they have one fitted, and ships without one can't boost.
 //   why: the player asked to drop cruise for EVE-style warp, with speed boosts as hotbar modules, and then for NPCs to fly by the same rules as the player.
 
-// DECISION crew-perks [inferred]: Crew only serve the player. Each point of skill adds: pilot +4% speed, turn and acceleration; gunner +6% damage; engineer +10% flux dissipation and out-of-combat hull repair; prospector +12% mining (tweak: flight.crew).
-//   why: hiring crew is a player progression path; NPCs get their stats from the hull alone.
-/// Stats after crew perks (crew only serve the player).
+// DECISION crew-perks [deliberate]: Each point of crew skill adds: pilot +4% speed, turn, torque and acceleration; gunner +6% damage; engineer +10% flux dissipation and out-of-combat hull repair; prospector +12% mining (tweak: flight.crew). Hired crew serve the player; every NPC ship has a pilot of its own, 0 to 5 points, most of them green and a few aces (tweaks: flight.crew.npc_pilot_max, flight.crew.npc_pilot_skew).
+//   why: hiring crew is a player progression path; the player asked for NPCs with good pilots to fly better too.
+/// An NPC pilot's skill, fixed per ship: most are green, a few are aces.
+fn npc_pilot(s: &Ship) -> f32 {
+    let k = &crate::tweak::tweaks().flight.crew;
+    (crate::rng::hash01(s.id as u64, 0x9170, 0, 0).powf(k.npc_pilot_skew) * (k.npc_pilot_max + 1.0)).floor().min(k.npc_pilot_max)
+}
+
+/// The skill of whoever flies `s`: the player's pilot crew, or the NPC's own.
+pub fn pilot_skill(w: &World, s: &Ship) -> f32 {
+    if s.is_player() { w.player.crew_skill(CrewRole::Pilot) } else { npc_pilot(s) }
+}
+
+/// Stats after the pilot's skill and (the player's) other crew.
 pub fn effective_stats(w: &World, s: &Ship) -> ShipStats {
     let base = s.stats();
-    if !s.is_player() {
-        return base;
-    }
     let CrewTweaks { pilot, gunner, engineer, prospector, .. } = crate::tweak::tweaks().flight.crew;
-    let p = &w.player;
-    let pilot = 1.0 + pilot * p.crew_skill(CrewRole::Pilot);
+    let crew = |role: CrewRole| if s.is_player() { w.player.crew_skill(role) } else { 0.0 };
+    let pilot = 1.0 + pilot * pilot_skill(w, s);
     ShipStats {
         speed: base.speed * pilot,
         turn: base.turn * pilot,
+        torque: base.torque * pilot,
         accel: base.accel * pilot,
-        gunnery: base.gunnery * (1.0 + gunner * p.crew_skill(CrewRole::Gunner)),
-        flux_diss: base.flux_diss * (1.0 + engineer * p.crew_skill(CrewRole::Engineer)),
-        mining: base.mining * (1.0 + prospector * p.crew_skill(CrewRole::Prospector)),
+        gunnery: base.gunnery * (1.0 + gunner * crew(CrewRole::Gunner)),
+        flux_diss: base.flux_diss * (1.0 + engineer * crew(CrewRole::Engineer)),
+        mining: base.mining * (1.0 + prospector * crew(CrewRole::Prospector)),
         ..base
     }
 }
@@ -249,7 +258,7 @@ fn fly_ship(ft: &Tweaks, st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship 
     }
     let aligning = matches!(s.warp, Some(Warp { stage: WarpStage::Align, .. }));
     let c = match s.warp {
-        Some(Warp { to, .. }) if aligning => Controls { thrust: Vec3::NEG_Z, turn: super::ai::face(&s.body, to - s.body.pos), brake: false, ..s.controls },
+        Some(Warp { to, .. }) if aligning => Controls { thrust: Vec3::NEG_Z, turn: super::ai::face(&s, to - s.body.pos), brake: false, ..s.controls },
         _ => s.controls,
     };
     // DECISION crippled-drive [deliberate]: A shot-out drive allows no boost and only 35% of normal speed (tweak: flight.crippled_speed).
@@ -260,17 +269,15 @@ fn fly_ship(ft: &Tweaks, st: &ShipStats, repair: f32, s: Ship, dt: f32) -> Ship 
     let boost = burning(&s) && !crippled;
     let speed_mult = if boost { ft.boost_mult } else { 1.0 } * if crippled { ft.crippled_speed } else { 1.0 } * s.webbed;
 
-    // Rotation: spin eases toward the requested rate.
+    // Rotation: the helm twists toward the requested spin as fast as the
+    // ship's torque can turn its mass.
     let want_spin = c.turn.clamp(Vec3::splat(-1.0), Vec3::splat(1.0)) * Vec3::new(st.turn, st.turn, st.turn * ft.roll_rate);
-    // DECISION spin-coast [deliberate]: The helm spins a ship up quickly (rate 10 a second for the player, 6 for NPCs), and stops it as quickly when you steer the other way; let go of an axis and the spin dies away slowly instead (rate 1.6, about 0.6 s), as a little rotational friction (tweaks: flight.helm_player, flight.helm_npc, flight.spin_coast).
-    //   why: the player asked for less space friction, rotation included, so turns carry on a moment after you let go.
-    // The player's helm answers a little quicker than an NPC's.
-    let helm = if s.is_player() { ft.helm_player } else { ft.helm_npc };
-    let axis = |have: f32, want: f32| {
-        let k = if want == 0.0 { ft.spin_coast } else { helm };
-        have + (want - have) * damp(k, dt)
-    };
-    let spin = Vec3::new(axis(s.body.spin.x, want_spin.x), axis(s.body.spin.y, want_spin.y), axis(s.body.spin.z, want_spin.z));
+    // DECISION rotational-inertia [deliberate]: The helm changes a ship's spin at a steady rate set by its torque over its moment of inertia (mass × radius²; roll 1.4x easier), speeding a turn up or, with reverse torque, slowing it down. Torque comes from the hull: each role's light hull reaches full turn rate in a set time (fighter 0.3 s, courier 0.5, gunship 0.8, miner 1.2, hauler 1.5, capital 3), each tier up 25% slower, and heavier forms and motifs, armour plates and bigger jittered radii slower still; gyrostabilizers (+20%), nanofiber frames (+10%) and pilot skill (+4% a point) add torque. In manual flight, letting go of an axis lets the spin die away slowly (rate 1.6, about 0.6 s) as a little rotational friction; NPCs and the autopilot counter-spin to stop (see face-and-stop). Every ship, the player's included, works the same way (tweaks: design.spin_up, design.effects.*_torque, flight.spin_coast).
+    //   why: the player asked for less space friction, rotation included, so turns carry on a moment after you let go; then for the player's helm not to be special and for ships to have rotational inertia from their mass, with their torque from their generated stats and modules, so bigger ships turn slower.
+    //   alt: every ship's spin easing toward the request at a fixed rate (10 a second for the player, 6 for NPCs), whatever its size.
+    let a = st.spin_accel() * dt * Vec3::new(1.0, 1.0, ft.roll_rate);
+    let axis = |have: f32, want: f32, a: f32| if want == 0.0 && c.coast { have * (1.0 - damp(ft.spin_coast, dt)) } else { have + (want - have).clamp(-a, a) };
+    let spin = Vec3::new(axis(s.body.spin.x, want_spin.x, a.x), axis(s.body.spin.y, want_spin.y, a.y), axis(s.body.spin.z, want_spin.z, a.z));
     let rot = (s.body.rot * Quat::from_euler(glam::EulerRot::YXZ, spin.y * dt, spin.x * dt, spin.z * dt)).normalize();
 
     // DECISION flight-assist [deliberate]: Ships thrust only forward along the keel (no strafing, no lift, no reverse) and their velocity follows the nose: sideslip, and any drift backwards, is bled off by the assist at 1.5x the drive's acceleration (tweak: flight.slip_grip). With the throttle open, the drive pushes up to the commanded speed. Nothing pushes a ship slower: pulling back on the throttle, S, the throttle at zero and dropping out of a boost all leave it to space friction (see space-friction).

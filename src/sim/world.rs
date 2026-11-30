@@ -179,6 +179,9 @@ pub struct Controls {
     pub fire2: bool,
     pub mine: bool,
     pub boost: bool,
+    /// Manual flight: an axis let go of coasts, its spin dying away slowly,
+    /// rather than the helm stopping it.
+    pub coast: bool,
     /// Hold shields up.
     pub shield: bool,
     /// Begin an active vent.

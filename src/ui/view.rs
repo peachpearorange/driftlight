@@ -86,7 +86,7 @@ fn autopilot_steer(w: &World, s: &Ship) -> Option<Controls> {
     let speed = s.stats().speed;
     if let Some(dir) = w.view.heading {
         let aligned = dir.dot(s.body.forward());
-        return Some(Controls { thrust: glam::Vec3::new(0.0, 0.0, -aligned.max(0.0).powi(2)), turn: ai::face(&s.body, dir), ..Controls::default() });
+        return Some(Controls { thrust: glam::Vec3::new(0.0, 0.0, -aligned.max(0.0).powi(2)), turn: ai::face(s, dir), ..Controls::default() });
     }
     let t = w.view.target?;
     if w.target_system(t)? != s.system {
@@ -97,7 +97,7 @@ fn autopilot_steer(w: &World, s: &Ship) -> Option<Controls> {
         return Some(crate::sim::step::keep_station(s, tp, w.target_radius(t), k));
     }
     let (sys, pos, stop) = crate::sim::step::autopilot_goal(w)?;
-    (sys == s.system && w.view.route.is_empty()).then(|| ai::arrive(&s.body, speed, pos, stop))
+    (sys == s.system && w.view.route.is_empty()).then(|| ai::arrive(s, speed, pos, stop))
 }
 
 /// Squares along the path the ship will really fly: its flight model run

@@ -418,10 +418,14 @@ crate::tweaks! {
         cargo_hull: f32 = 0.08,
         /// Gyrostabilizer: weapon damage added.
         gyrostabilizer: f32 = 0.1,
+        /// Gyrostabilizer: torque added.
+        gyrostabilizer_torque: f32 = 0.2,
         /// Nanofiber frame: turn rate added.
         nanofiber_turn: f32 = 0.12,
         /// Nanofiber frame: acceleration added.
         nanofiber_accel: f32 = 0.08,
+        /// Nanofiber frame: torque added.
+        nanofiber_torque: f32 = 0.1,
         /// Nanofiber frame: hull taken off.
         nanofiber_hull: f32 = 0.05,
         /// Power relay: powergrid added.
@@ -450,6 +454,22 @@ crate::tweaks! {
 }
 
 crate::tweaks! {
+    /// How long each role's light hull takes to spin up from rest to its top
+    /// turn rate, seconds; this sets its torque. Heavier variants (forms,
+    /// armour) take longer, as their mass grows and the torque doesn't.
+    pub struct SpinUpTweaks {
+        courier: f32 = 0.5,
+        fighter: f32 = 0.3,
+        gunship: f32 = 0.8,
+        hauler: f32 = 1.5,
+        miner: f32 = 1.2,
+        capital: f32 = 3.0,
+        /// Each tier above light multiplies the spin-up time by this.
+        per_tier: f32 = 1.25,
+    }
+}
+
+crate::tweaks! {
     pub struct Tweaks {
         /// How far each design's genome strays from its faction's.
         mutation: f32 = 0.09,
@@ -473,6 +493,7 @@ crate::tweaks! {
         forms: FormRuleTweaks,
         motif_score: MotifScoreTweaks,
         hulls: HullTableTweaks,
+        spin_up: SpinUpTweaks,
         form_mods: FormModTweaks,
         motif_mods: MotifModTweaks,
         slots: SlotTweaks,
@@ -816,6 +837,9 @@ pub struct HullStats {
     pub speed: f32,
     pub accel: f32,
     pub turn: f32,
+    /// How hard the ship can twist itself, t·m²/s² (angular acceleration is
+    /// this over mass × radius²).
+    pub torque: f32,
     /// Internal volume available for cargo and fittings, m³.
     pub hold: f32,
     pub high: u32,
@@ -895,7 +919,18 @@ fn baseline(k: &Tweaks, role: Role, tier: u8) -> HullStats {
         1 => &r.standard,
         _ => &r.heavy,
     };
-    HullStats { radius, mass: k.mass_per_r3 * radius.powi(3), sig: radius * k.sig_per_radius, hull, flux_cap, flux_diss, shield_eff: r.shield_eff, speed, accel, turn, hold, high, mid, low, power, cpu, crew, mining, price: price as i64, rep_req }
+    let mass = k.mass_per_r3 * radius.powi(3);
+    let s = &k.spin_up;
+    let spin_up = match role {
+        Role::Courier => s.courier,
+        Role::Fighter => s.fighter,
+        Role::Gunship => s.gunship,
+        Role::Hauler => s.hauler,
+        Role::Miner => s.miner,
+        Role::Capital => s.capital,
+    } * s.per_tier.powi(tier.min(2) as i32);
+    let torque = mass * radius * radius * turn / spin_up.max(0.01);
+    HullStats { radius, mass, sig: radius * k.sig_per_radius, hull, flux_cap, flux_diss, shield_eff: r.shield_eff, speed, accel, turn, torque, hold, high, mid, low, power, cpu, crew, mining, price: price as i64, rep_req }
 }
 
 // DECISION shape-stat-mods [deliberate]: Forms and motifs multiply stats by a few percent each: armoured hulls are tough and slow, trussed ones roomy and fragile, winged ones turn, podded ones accelerate, ringed ones hold more flux, crystalline ones have more power (tweaks: design.form_mods, design.motif_mods).
@@ -1208,8 +1243,8 @@ impl ModuleKind {
             ModuleKind::ArmorPlate => ("Armor Plate", "+25% hull; heavier.", Low, &f.armor_plate),
             ModuleKind::HeatSink => ("Heat Sink", "+20% flux dissipation.", Low, &f.heat_sink),
             ModuleKind::CargoExpander => ("Cargo Expander", "+30% hold; -8% hull.", Low, &f.cargo_expander),
-            ModuleKind::Gyrostabilizer => ("Gyrostabilizer", "+10% weapon damage.", Low, &f.gyrostabilizer),
-            ModuleKind::Nanofiber => ("Nanofiber Frame", "+12% turn, +8% thrust; -5% hull.", Low, &f.nanofiber),
+            ModuleKind::Gyrostabilizer => ("Gyrostabilizer", "+10% weapon damage, +20% torque.", Low, &f.gyrostabilizer),
+            ModuleKind::Nanofiber => ("Nanofiber Frame", "+12% turn, +10% torque, +8% thrust; -5% hull.", Low, &f.nanofiber),
             ModuleKind::PowerRelay => ("Power Relay", "+12% powergrid.", Low, &f.power_relay),
             ModuleKind::SurveyScanner => ("Survey Scanner", "Resolves signatures 2x faster.", Mid, &f.survey_scanner),
             ModuleKind::Analyzer => ("Relic Analyzer", "Cracks caches 2x faster, safer.", Mid, &f.analyzer),
@@ -1301,6 +1336,8 @@ pub struct ShipStats {
     pub speed: f32,
     pub accel: f32,
     pub turn: f32,
+    /// How hard the ship can twist itself (see `HullStats::torque`).
+    pub torque: f32,
     pub cargo: u32,
     /// High slots (weapon mounts).
     pub slots: u32,
@@ -1325,6 +1362,14 @@ pub struct ShipStats {
     pub hack: f32,
 }
 
+impl ShipStats {
+    /// How fast the helm can change the spin, rad/s²: torque over the
+    /// moment of inertia (mass × radius²).
+    pub fn spin_accel(&self) -> f32 {
+        self.torque / (self.mass * self.radius * self.radius).max(1e-3)
+    }
+}
+
 /// Apply a fit to a hull.
 pub fn fitted(h: &HullStats, guns: &[WeaponKind], mods: &[ModuleKind]) -> ShipStats {
     let rep = fit_check(h, guns, mods);
@@ -1336,6 +1381,7 @@ pub fn fitted(h: &HullStats, guns: &[WeaponKind], mods: &[ModuleKind]) -> ShipSt
         speed: h.speed,
         accel: h.accel,
         turn: h.turn,
+        torque: h.torque,
         cargo: 0,
         slots: h.high,
         mids: h.mid,
@@ -1383,9 +1429,13 @@ pub fn fitted(h: &HullStats, guns: &[WeaponKind], mods: &[ModuleKind]) -> ShipSt
                 hold += h.hold * e.cargo_hold * k;
                 s.hull *= 1.0 - e.cargo_hull * k;
             }
-            ModuleKind::Gyrostabilizer => s.gunnery *= 1.0 + e.gyrostabilizer * k,
+            ModuleKind::Gyrostabilizer => {
+                s.gunnery *= 1.0 + e.gyrostabilizer * k;
+                s.torque *= 1.0 + e.gyrostabilizer_torque * k;
+            }
             ModuleKind::Nanofiber => {
                 s.turn *= 1.0 + e.nanofiber_turn * k;
+                s.torque *= 1.0 + e.nanofiber_torque * k;
                 s.accel *= 1.0 + e.nanofiber_accel * k;
                 s.hull *= 1.0 - e.nanofiber_hull * k;
             }

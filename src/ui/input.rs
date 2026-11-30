@@ -363,6 +363,7 @@ pub fn pilot(w: World, input: &Input, dt: f32) -> World {
         shield,
         vent,
         boost: false,
+        coast: true,
         aim,
     };
     let pid = me.id;

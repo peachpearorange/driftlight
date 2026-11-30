@@ -16,9 +16,11 @@ use glam::Vec3;
 crate::tweaks! {
     /// Steering shared by NPCs and the player's autopilot.
     pub struct SteerTweaks {
-        /// Turn request per radian off the line.
-        turn_gain: f32 = 3.0,
-        /// How hard ships roll back upright.
+        /// Near the heading, turn this many rad/s per radian off the line (the settling rate).
+        settle: f32 = 3.0,
+        /// Plan to stop a turn using this share of the helm's torque (a safety margin).
+        stop_share: f32 = 0.8,
+        /// How hard ships roll back upright (share of their roll rate).
         upright: f32 = 0.8,
         /// Plan to stop within this share of the distance left (a safety margin).
         stop_margin: f32 = 0.9,
@@ -251,16 +253,24 @@ pub struct Decision {
 
 // ---- steering primitives (shared with the player's autopilot) -------------------
 
-/// Turn request that swings the nose toward `dir` (world space), and
-/// gently rolls the ship upright.
-pub fn face(body: &Body, dir: Vec3) -> Vec3 {
+// DECISION face-and-stop [deliberate]: NPCs and the autopilot turn toward a heading as fast as their helm can while still stopping on it: on each axis the spin asked for is the fastest the ship's torque can bring to rest in the angle left (planning on 80% of it), capped at its top turn rate and easing to 3 rad/s per radian near the line, so heavy ships start braking their spin early with reverse torque rather than swinging past (tweaks: ai.steer.stop_share, ai.steer.settle, ai.steer.upright).
+//   why: the player gave ships rotational inertia and wanted NPCs to counter-spin on their own to stop their turns.
+/// Turn request that swings the nose toward `dir` (world space) as fast as
+/// the ship can while still stopping on it, and rolls it upright.
+pub fn face(s: &Ship, dir: Vec3) -> Vec3 {
+    let body = &s.body;
     let local = body.rot.inverse() * dir.normalize_or_zero();
     let yaw = (-local.x).atan2(-local.z);
     let pitch = local.y.atan2((-local.z).max(0.0).hypot(local.x));
-    let up = body.rot.inverse() * Vec3::Y;
-    let SteerTweaks { turn_gain, upright, .. } = crate::tweak::tweaks().ai.steer;
-    let roll = -up.x * upright;
-    Vec3::new((pitch * turn_gain).clamp(-1.0, 1.0), (yaw * turn_gain).clamp(-1.0, 1.0), roll.clamp(-1.0, 1.0))
+    let roll = (-(body.rot.inverse() * Vec3::Y).x).clamp(-1.0, 1.0).asin();
+    let tw = crate::tweak::tweaks();
+    let SteerTweaks { settle, stop_share, upright, .. } = tw.ai.steer;
+    let st = s.stats();
+    let a = st.spin_accel() * stop_share;
+    // The fastest spin that can still be stopped within `angle`, as a share of `top`.
+    let rate = |angle: f32, top: f32, a: f32| ((2.0 * a * angle.abs()).sqrt().min(angle.abs() * settle).min(top) * angle.signum() / top.max(1e-6)).clamp(-1.0, 1.0);
+    let roll_top = st.turn * tw.flight.roll_rate;
+    Vec3::new(rate(pitch, st.turn, a), rate(yaw, st.turn, a), rate(roll, roll_top * upright, a * tw.flight.roll_rate) * upright)
 }
 
 pub fn facing(body: &Body, target: Vec3) -> f32 {
@@ -271,7 +281,8 @@ pub fn facing(body: &Body, target: Vec3) -> f32 {
 //   why: no overshooting.
 /// Fly to `target` and come to rest about `stop` units short of it.
 /// Speed is chosen so space friction can always stop us in time.
-pub fn arrive(body: &Body, speed: f32, target: Vec3, stop: f32) -> Controls {
+pub fn arrive(s: &Ship, speed: f32, target: Vec3, stop: f32) -> Controls {
+    let body = &s.body;
     let to = target - body.pos;
     let dist = to.length();
     let aligned = facing(body, target);
@@ -287,7 +298,7 @@ pub fn arrive(body: &Body, speed: f32, target: Vec3, stop: f32) -> Controls {
     Controls {
         thrust: Vec3::new(0.0, 0.0, -throttle),
         brake: throttle < 0.01 && (remaining < 1.0 || off) && body.vel.length() > 0.5,
-        turn: face(body, to),
+        turn: face(s, to),
         ..Controls::default()
     }
 }
@@ -313,7 +324,7 @@ pub fn go(s: &Ship, point: Vec3, stop: f32) -> (Controls, Vec<Event>) {
     let ap = crate::tweak::tweaks().step.autopilot.clone();
     let far = s.warp.is_none() && !s.pinned && s.body.pos.distance(point) - stop > ap.warp_auto;
     let land = point + (s.body.pos - point).normalize_or(Vec3::Z) * stop;
-    (arrive(&s.body, s.stats().speed, point, stop), far.then_some(Event::Warp { ship: s.id, to: land }).into_iter().collect())
+    (arrive(s, s.stats().speed, point, stop), far.then_some(Event::Warp { ship: s.id, to: land }).into_iter().collect())
 }
 
 /// Head for a destination anywhere in the galaxy; jump when at the gate.
@@ -324,7 +335,7 @@ pub fn travel(w: &World, s: &Ship, dest_sys: SysId, dest: Vec3, stop: f32) -> (C
         Some(g) if point.distance(s.body.pos) < tw.world.gate_range => (Controls::default(), vec![Event::Jump { ship: s.id, gate: g }]),
         // Warp in to land inside jump range, then fly into the ring.
         Some(_) if s.body.pos.distance(point) > tw.world.gate_range * tw.step.autopilot.gate_landing + tw.step.autopilot.warp_auto => go(s, point, tw.world.gate_range * tw.step.autopilot.gate_landing),
-        Some(_) => (arrive(&s.body, s.stats().speed, point, 0.0), vec![]),
+        Some(_) => (arrive(s, s.stats().speed, point, 0.0), vec![]),
         None => go(s, point, stop),
     }
 }
@@ -352,7 +363,7 @@ pub fn attack(s: &Ship, enemy: &Ship) -> Controls {
     let has_boarder = s.mounts.iter().any(|m| m.kind.stats().boarding());
     Controls {
         thrust: Vec3::new(strafe, 0.0, thrust_z),
-        turn: face(&s.body, aim - s.body.pos),
+        turn: face(s, aim - s.body.pos),
         fire: lined > k.fire_align && dist < k.fire_range && s.flux_frac() < k.fire_flux,
         fire2: (lined > k.missile_align && dist < k.missile_range && enemy.hull < enemy.stats().hull * k.missile_hull + (s.id % 3) as f32)
             || (has_boarder && lined > k.boarder_align && dist < k.missile_range && !enemy.is_derelict()),
@@ -367,7 +378,7 @@ pub fn flee(s: &Ship, from: Vec3) -> Controls {
     let away = (s.body.pos - from).normalize_or_zero();
     let DogfightTweaks { flee_jink, flee_lift, .. } = crate::tweak::tweaks().ai.dogfight;
     let jink = Vec3::new((s.id as f32 * 1.7).sin(), flee_lift, 0.0) * flee_jink;
-    Controls { thrust: Vec3::NEG_Z, turn: face(&s.body, away + jink), boost: true, shield: true, ..Controls::default() }
+    Controls { thrust: Vec3::NEG_Z, turn: face(s, away + jink), boost: true, shield: true, ..Controls::default() }
 }
 
 fn nearest_hostile<'a>(w: &'a World, s: &Ship, range: f32) -> Option<&'a Ship> {
@@ -593,7 +604,7 @@ pub fn formation(s: &Ship, leader: &Ship, slot: Vec3) -> Controls {
     let local = s.body.rot.inverse() * want / speed.max(1.0);
     let thrust = Vec3::new(local.x * k.side_gain, local.y * k.side_gain, local.z).clamp(Vec3::splat(-1.0), Vec3::splat(1.0));
     let heading = if gap > k.face_gap { to } else { leader.body.forward() };
-    Controls { thrust, turn: face(&s.body, heading), boost, shield: leader.controls.shield, ..Controls::default() }
+    Controls { thrust, turn: face(s, heading), boost, shield: leader.controls.shield, ..Controls::default() }
 }
 
 // DECISION escort-targeting [inferred]: Escorts shoot, in order: the player's target (wingmen under Engage), the leader's target, whoever is shooting at them or the leader, then any nearby hostile. Wingmen on Form Up only fight back.
@@ -672,7 +683,7 @@ fn raider(w: &World, s: &Ship, facility: Id) -> Decision {
     let dist = f.pos.distance(s.body.pos);
     let (mut c, events) = go(s, f.pos, stop);
     if dist < strafe_range {
-        c.turn = face(&s.body, f.pos - s.body.pos);
+        c.turn = face(s, f.pos - s.body.pos);
         c.fire = facing(&s.body, f.pos) > fire_align;
         c.thrust.x = (hash01(s.id as u64, (w.time / strafe_period as f64) as i64, 0, 0) - 0.5) * strafe;
     }

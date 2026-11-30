@@ -373,3 +373,31 @@ fn npcs_warp_long_legs_and_fly_short_ones() {
     });
     assert!(farthest > 20_000.0, "the warp should carry it most of the way: {farthest:.0}");
 }
+
+#[test]
+fn heavy_and_light_npcs_turn_onto_a_heading_without_swinging_past() {
+    let w = update(gen::new_world(15), Msg::Undock);
+    let me = w.player_ship().unwrap().clone();
+    let at = me.body.pos + Vec3::new(0.0, 0.0, 2_000.0);
+    // A quarter turn onto a point off to the side, close enough to fly.
+    let goal = at + Vec3::new(3_000.0, 0.0, 0.0);
+    [Role::Fighter, Role::Hauler, Role::Capital].into_iter().for_each(|role| {
+        let (id, w) = w.clone().fresh_id();
+        let s = gen::new_ship(id, "Test", DesignKey { faction: me.faction, role, tier: 2, seed: 1 }, me.system, Body::at(at, Quat::IDENTITY), Brain::Patrol { waypoint: goal, until: f64::MAX });
+        let w = World { ships: w.ships.update(id, Ship { faction: me.faction, ..s }), ..w };
+        let st = w.ships[&id].stats();
+        // How far past the line to the goal the nose swings, radians.
+        let (_, past, settled) = (0..30 * 30).fold((w, 0.0f32, None), |(w, past, settled), i| {
+            let w = step::step(w, 1.0 / 30.0);
+            let s = &w.ships[&id];
+            let local = s.body.rot.inverse() * (goal - s.body.pos).normalize();
+            let off = (-local.x).atan2(-local.z);
+            let past = past.max(off);
+            let settled = settled.or_else(|| (off.abs() < 0.02 && s.body.spin.y.abs() < 0.02).then_some(i as f32 / 30.0));
+            (w, past, settled)
+        });
+        eprintln!("{role:?}: turn {:.2} rad/s, spin accel {:.2} rad/s², swung past by {:.3} rad, settled at {settled:?} s", st.turn, st.spin_accel(), past);
+        assert!(past < 0.1, "{role:?} should not swing far past the heading: {past:.3} rad");
+        assert!(settled.is_some(), "{role:?} should settle on the heading");
+    });
+}

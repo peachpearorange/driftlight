@@ -252,7 +252,7 @@ fn autopilot(w: World, _dt: f32) -> World {
     // Command mode: hold a heading.
     if let Some(dir) = w.view.heading {
         let aligned = dir.dot(s.body.forward());
-        let c = Controls { thrust: Vec3::new(0.0, 0.0, -aligned.max(0.0).powi(2)), turn: ai::face(&s.body, dir), ..Controls::default() };
+        let c = Controls { thrust: Vec3::new(0.0, 0.0, -aligned.max(0.0).powi(2)), turn: ai::face(&s, dir), ..Controls::default() };
         return w.with_ship(s.id, |sh| Ship { controls: keep(c), ..sh });
     }
     // Orbit it, or hold a range off it.
@@ -278,7 +278,7 @@ fn autopilot(w: World, _dt: f32) -> World {
             }
             Some(Target::Asteroid(id)) if w.asteroids.get(&id).is_some_and(|a| a.system == s.system) => {
                 let a = &w.asteroids[&id];
-                let c = ai::arrive(&s.body, s.stats().speed, a.pos, a.radius + ap.mine_standoff);
+                let c = ai::arrive(&s, s.stats().speed, a.pos, a.radius + ap.mine_standoff);
                 let near = a.pos.distance(s.body.pos) - a.radius < tw.combat.mine_range * ap.mine_reach;
                 let full = s.free_cargo() == 0;
                 let c = Controls { mine: near && ai::facing(&s.body, a.pos) > ap.mine_aim && !full, ..c };
@@ -303,7 +303,7 @@ fn autopilot(w: World, _dt: f32) -> World {
         if pos.distance(s.body.pos) < tw.world.gate_range {
             (Controls::default(), vec![events::Event::Jump { ship: s.id, gate }])
         } else {
-            (ai::arrive(&s.body, s.stats().speed, pos, 0.0), vec![])
+            (ai::arrive(&s, s.stats().speed, pos, 0.0), vec![])
         }
     } else {
         ai::travel(&w, &s, sys, pos, stop)
@@ -328,18 +328,18 @@ pub fn keep_station(s: &Ship, tp: Vec3, size: f32, k: Keep) -> Controls {
         Keep::Range(r) => {
             let r = r + size;
             if d > r * kt.range_over + kt.range_slack {
-                ai::arrive(&s.body, speed, tp, r)
+                ai::arrive(s, speed, tp, r)
             } else if d < r * kt.range_under - kt.range_slack {
                 let aligned = s.body.forward().dot(out);
-                Controls { thrust: Vec3::new(0.0, 0.0, -aligned.max(0.0)), turn: ai::face(&s.body, out), ..Controls::default() }
+                Controls { thrust: Vec3::new(0.0, 0.0, -aligned.max(0.0)), turn: ai::face(s, out), ..Controls::default() }
             } else {
-                Controls { brake: true, turn: ai::face(&s.body, to), ..Controls::default() }
+                Controls { brake: true, turn: ai::face(s, to), ..Controls::default() }
             }
         }
         Keep::Orbit(r) => {
             let r = r + size;
             if d > r * kt.orbit_approach + kt.orbit_approach_extra {
-                return ai::arrive(&s.body, speed, tp + out * r, 0.0);
+                return ai::arrive(s, speed, tp + out * r, 0.0);
             }
             // Round the target's horizon (or its pole, overhead).
             let axis = if out.y.abs() > 0.95 { Vec3::X } else { Vec3::Y };
@@ -351,7 +351,7 @@ pub fn keep_station(s: &Ship, tp: Vec3, size: f32, k: Keep) -> Controls {
             let st = s.stats();
             let hold = (st.turn * r * kt.orbit_turn_share).min((st.accel * kt.orbit_grip * r).sqrt()).min(speed);
             let want = if d > r * kt.orbit_outside { hold.max(speed * ((d - r) / r).min(1.0)) } else { hold };
-            Controls { thrust: Vec3::new(0.0, 0.0, -(want / speed) * (kt.orbit_thrust_min + kt.orbit_thrust_aligned * aligned.max(0.0))), turn: ai::face(&s.body, dir), ..Controls::default() }
+            Controls { thrust: Vec3::new(0.0, 0.0, -(want / speed) * (kt.orbit_thrust_min + kt.orbit_thrust_aligned * aligned.max(0.0))), turn: ai::face(s, dir), ..Controls::default() }
         }
     }
 }
