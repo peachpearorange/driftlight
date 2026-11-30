@@ -18,10 +18,6 @@ use crate::sim::world::*;
 use glam::{Quat, Vec2, Vec3, Vec4};
 use std::f32::consts::{PI, TAU};
 
-crate::tweaks! {
-    pub struct Tweaks {}
-}
-
 // DECISION holographic-maps [deliberate]: The galaxy map is a 3D hologram drawn with UI widgets through its own orbit camera, over a near-opaque veil: glows for stars, stalks down to the reference plane for height, and a procedural spiral of dust round a distant core. The system map draws the same kind of hologram (orbits, range rings, stalks, labels, courses) over the real scene.
 //   why: legible at any zoom, and the stalks make 3D positions readable.
 // DECISION map-annotations [inferred]: The galaxy map marks systems with your contracts, hostile pirate space and battles, previews the route to the selected system and pulses along a plotted route; the system map shows orbits, stations, gates (with dashed lanes outward), found sites, your facilities, battles, and, in your own system only, traffic and your autopilot's course.
@@ -31,13 +27,89 @@ const ROUTE_C: Vec4 = Vec4::new(0.8, 0.6, 1.0, 1.0);
 const SITE_C: Vec4 = Vec4::new(0.85, 0.6, 1.0, 1.0);
 const GATE_C: Vec4 = Vec4::new(0.75, 0.55, 1.0, 1.0);
 
-// DECISION map-lod [deliberate]: On the system map nothing is drawn smaller than a few UI units across: the star 7, planets 4.5, stations 6, gates 4.5, ships 3 (radius). Closer in, everything is at true size.
+// DECISION map-lod [deliberate]: On the system map nothing is drawn smaller than a few UI units across: the star 7, planets 4.5, stations 6, gates 4.5, ships 3 (radius). Closer in, everything is at true size. (tweaks: map.lod_*)
 //   why: at system scale a station is a fraction of a pixel; exaggerating far things keeps them visible, and true size up close shows the real models.
-pub const LOD_STAR: f32 = 7.0;
-pub const LOD_PLANET: f32 = 4.5;
-pub const LOD_STATION: f32 = 6.0;
-pub const LOD_GATE: f32 = 4.5;
-pub const LOD_SHIP: f32 = 3.0;
+// DECISION map-one-zoom [deliberate]: The system and galaxy maps are one continuous space: each system sits in the galaxy at a scale where its full zoom-out (7 times its extent) is exactly the galaxy's closest view (12 map units), so crossing between them converts the camera exactly, with no jump. Over the last stretch of zooming out of a system (2 to 7 extents) its overlay fades out as the galaxy's (and its veil) fades in, drawn through the same camera, and the system's real scene stays drawn under the galaxy. Zooming in on the galaxy draws the view toward the nearest system, which you then sink into. (tweaks: map.sys_out, map.gal_in, map.fade_from)
+//   why: the player found the cut between the system and multi-system views jarring and asked for one view with smooth fades.
+//   alt: two zooms joined by a cut at the limit (the previous scheme).
+// DECISION map-zooms-out [deliberate]: The map is another camera on the same scene, not a separate screen: pressing M starts it exactly where the flight camera is and eases it out to about 12 km (tweak: map.open_dist), looking down on the spot your ship was at (which stays the map's focus; the ship flies on). Closing it resumes flight at once (the map's overlays go with it) while the camera blends back in to the chase camera over 0.9 s. Both cameras share one field of view.
+//   why: the player asked for the map to feel like a viewing mode of the game, zooming out from the ship, rather than a cut to another screen.
+crate::tweaks! {
+    pub struct Tweaks {
+        /// Smallest drawn star radius on the system map, UI units.
+        lod_star: f32 = 7.0,
+        /// Smallest drawn planet radius on the system map, UI units.
+        lod_planet: f32 = 4.5,
+        /// Smallest drawn station radius on the system map, UI units.
+        lod_station: f32 = 6.0,
+        /// Smallest drawn gate radius on the system map, UI units.
+        lod_gate: f32 = 4.5,
+        /// Smallest drawn ship radius on the system map, UI units.
+        lod_ship: f32 = 3.0,
+        /// The system map's farthest zoom, in extents of the system (where the galaxy takes over).
+        sys_out: f32 = 7.0,
+        /// The galaxy map's closest zoom, in map units.
+        gal_in: f32 = 12.0,
+        /// The galaxy starts fading in once zoomed out past this many system extents.
+        fade_from: f32 = 2.0,
+        /// The galaxy map's farthest zoom, in map units.
+        gal_out: f32 = 520.0,
+        /// The system map's closest zoom, m.
+        sys_in: f32 = 120.0,
+        /// How far out the map starts when opened from flight, m.
+        open_dist: f32 = 12_000.0,
+        /// How fast the shown map camera eases to where it's headed (per second).
+        ease: f32 = 8.0,
+        /// Zoom factor per wheel notch (below 1: each notch in goes this much closer).
+        zoom_step: f32 = 0.85,
+        /// Orbit turn per pixel dragged sideways, radians.
+        orbit_yaw: f32 = 0.006,
+        /// Orbit tilt per pixel dragged up or down, radians.
+        orbit_pitch: f32 = 0.005,
+        /// Pan and lift per pixel dragged, in camera distances.
+        pan: f32 = 0.00156,
+        /// Pitch of a system's overview camera, radians.
+        system_pitch: f32 = 0.62,
+        /// Distance of a system's overview camera, in system extents.
+        system_dist: f32 = 2.3,
+        /// A camera move swoops in from this many times as far...
+        swoop_dist: f32 = 1.9,
+        /// ...turned this far round, radians...
+        swoop_yaw: f32 = 0.7,
+        /// ...and this much higher, radians.
+        swoop_pitch: f32 = 0.35,
+        /// Galaxy camera distance when switching to it with the scope button, map units.
+        galaxy_dist: f32 = 70.0,
+        /// Zooming in on the galaxy drifts toward the nearest system within this many closest-zooms.
+        drift_from: f32 = 4.0,
+        /// Show on Map: zoom to see a ship, m.
+        show_ship: f32 = 350.0,
+        /// Show on Map: zoom to see a station, m.
+        show_station: f32 = 1_400.0,
+        /// Show on Map: zoom to see a gate, m.
+        show_gate: f32 = 900.0,
+        /// Show on Map: zoom to see anything else, m.
+        show_other: f32 = 4_000.0,
+        /// Show on Map: zoom to see a planet, in its radii.
+        show_planet: f32 = 6.0,
+        /// Show on Map: zoom to see a star, in its radii.
+        show_star: f32 = 8.0,
+        /// Home (C) zooms in to at least this close, m.
+        home_dist: f32 = 25_000.0,
+        /// Selection bracket pulse speed, radians per second.
+        select_pulse: f32 = 5.0,
+        /// Gate lanes march outward at this many dashes per second.
+        lane_march: f32 = 0.5,
+        /// Your autopilot course marches at this many dashes per second.
+        course_march: f32 = 1.5,
+        /// A previewed galaxy route marches at this many dashes per second.
+        preview_march: f32 = 1.2,
+        /// Pulses run along a plotted galaxy route at this many lanes per second.
+        route_pulse: f32 = 0.35,
+        /// Dust motes in the galaxy's spiral arms.
+        dust: u32 = 1600,
+    }
+}
 
 /// Screen pixels per world unit at `p`, through the map camera.
 pub fn px_per_unit(cam: &CamMats, screen_h: f32, p: Vec3) -> f32 {
@@ -52,32 +124,29 @@ pub fn lod(r: f32, min: f32, s: f32, px_per_unit: f32) -> f32 {
 // ---- camera ------------------------------------------------------------------------
 
 fn system_cam(sys: &StarSystem, yaw: f32) -> MapCam {
-    MapCam { yaw, pitch: 0.62, dist: sys.extent() * 2.3, focus: Vec3::ZERO, roll: 0.0 }
+    let tw = crate::tweak::tweaks();
+    MapCam { yaw, pitch: tw.map.system_pitch, dist: sys.extent() * tw.map.system_dist, focus: Vec3::ZERO, roll: 0.0 }
 }
 
 /// Start a camera move from further out and higher up, so the view swoops in.
 fn swoop(c: MapCam) -> MapCam {
-    MapCam { dist: c.dist * 1.9, yaw: c.yaw - 0.7, pitch: (c.pitch + 0.35).min(1.5), ..c }
+    let tw = crate::tweak::tweaks();
+    let k = &tw.map;
+    MapCam { dist: c.dist * k.swoop_dist, yaw: c.yaw - k.swoop_yaw, pitch: (c.pitch + k.swoop_pitch).min(1.5), ..c }
 }
 
 fn zoom_range(w: &World, mv: &MapView) -> (f32, f32) {
+    let tw = crate::tweak::tweaks();
     match mv.scope {
-        MapScope::System => (120.0, w.sys(mv.sys).extent() * SYS_OUT),
-        MapScope::Galaxy => (GAL_IN, 520.0),
+        MapScope::System => (tw.map.sys_in, w.sys(mv.sys).extent() * tw.map.sys_out),
+        MapScope::Galaxy => (tw.map.gal_in, tw.map.gal_out),
     }
 }
 
-// DECISION map-one-zoom [deliberate]: The system and galaxy maps are one continuous space: each system sits in the galaxy at a scale where its full zoom-out (7 times its extent) is exactly the galaxy's closest view (12 map units), so crossing between them converts the camera exactly, with no jump. Over the last stretch of zooming out of a system (2 to 7 extents) its overlay fades out as the galaxy's (and its veil) fades in, drawn through the same camera, and the system's real scene stays drawn under the galaxy. Zooming in on the galaxy draws the view toward the nearest system, which you then sink into.
-//   why: the player found the cut between the system and multi-system views jarring and asked for one view with smooth fades.
-//   alt: two zooms joined by a cut at the limit (the previous scheme).
-/// The system map's farthest zoom, in extents of the system.
-const SYS_OUT: f32 = 7.0;
-/// The galaxy map's closest zoom, in map units.
-const GAL_IN: f32 = 12.0;
-
 /// Metres per galaxy-map unit round system `sys`.
 fn gal_scale(w: &World, sys: SysId) -> f32 {
-    w.sys(sys).extent() * SYS_OUT / GAL_IN
+    let tw = crate::tweak::tweaks();
+    w.sys(sys).extent() * tw.map.sys_out / tw.map.gal_in
 }
 
 /// A system-map camera (metres, round `sys`) as the galaxy camera seeing the same.
@@ -112,15 +181,12 @@ fn galaxy_view(w: &World) -> MapCam {
 /// How far the view has risen from the system into the galaxy: 0 all
 /// system, 1 all galaxy.
 pub fn galaxy_blend(w: &World) -> f32 {
+    let tw = crate::tweak::tweaks();
     let d = system_view(w).dist / w.sys(w.view.map.sys).extent();
-    let t = ((d.ln() - 2f32.ln()) / (SYS_OUT.ln() - 2f32.ln())).clamp(0.0, 1.0);
+    let from = tw.map.fade_from.ln();
+    let t = ((d.ln() - from) / (tw.map.sys_out.ln() - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
-
-// DECISION map-zooms-out [deliberate]: The map is another camera on the same scene, not a separate screen: pressing M starts it exactly where the flight camera is and eases it out to about 12 km, looking down on the spot your ship was at (which stays the map's focus; the ship flies on). Closing it resumes flight at once (the map's overlays go with it) while the camera blends back in to the chase camera over 0.9 s. Both cameras share one field of view.
-//   why: the player asked for the map to feel like a viewing mode of the game, zooming out from the ship, rather than a cut to another screen.
-/// How far out the map starts when opened from flight.
-const OPEN_DIST: f32 = 12_000.0;
 
 /// Open the map on the system you're in: the camera pulls back from your
 /// ship to look down on where it is.
@@ -134,7 +200,7 @@ pub fn open(w: World) -> World {
     };
     // From wherever the flight camera is (even halfway back from the map).
     let shown = MapCam::seeing(&w.view.cam, w.view.cam.pos.distance(me.body.pos).max(1.0), w.view.map.cam.yaw);
-    let cam = MapCam { focus: me.body.pos, dist: OPEN_DIST, pitch: shown.pitch.max(0.5), roll: 0.0, ..shown };
+    let cam = MapCam { focus: me.body.pos, dist: crate::tweak::tweaks().map.open_dist, pitch: shown.pitch.max(0.5), roll: 0.0, ..shown };
     let map = MapView { scope: MapScope::System, sys: here, cam, shown, sel, follow: false, closing: None };
     w.with_view(|v| View { mode: Mode::Map, map, ..v })
 }
@@ -168,15 +234,17 @@ pub fn focus_close(w: World) -> World {
     let w = update(w, Msg::MapFocus);
     let mv = w.view.map;
     let c = mv.cam;
+    let tw = crate::tweak::tweaks();
+    let k = &tw.map;
     let dist = match (mv.scope, mv.sel) {
         (MapScope::Galaxy, _) => c.dist.min(60.0),
-        (_, Some(MapSel::Star(s))) => w.sys(s).star.radius * 8.0,
+        (_, Some(MapSel::Star(s))) => w.sys(s).star.radius * k.show_star,
         (_, Some(MapSel::Object(t))) => match t {
-            Target::Planet(..) => w.target_radius(t) * 6.0,
-            Target::Ship(_) => 350.0,
-            Target::Station(_) => 1_400.0,
-            Target::Gate(_) => 900.0,
-            _ => 4_000.0,
+            Target::Planet(..) => w.target_radius(t) * k.show_planet,
+            Target::Ship(_) => k.show_ship,
+            Target::Station(_) => k.show_station,
+            Target::Gate(_) => k.show_gate,
+            _ => k.show_other,
         },
         _ => c.dist.min(22_000.0),
     };
@@ -186,10 +254,12 @@ pub fn focus_close(w: World) -> World {
 pub fn update(w: World, msg: Msg) -> World {
     let mv = w.view.map;
     let c = mv.cam;
+    let tw = crate::tweak::tweaks();
+    let k = &tw.map;
     let mv = match msg {
         // The scope buttons glide there through the one zoom.
         Msg::MapScope(MapScope::Galaxy) if mv.scope != MapScope::Galaxy => {
-            let cam = MapCam { focus: w.sys(mv.sys).map3(), dist: 70.0, pitch: c.pitch.max(0.6), roll: 0.0, ..c };
+            let cam = MapCam { focus: w.sys(mv.sys).map3(), dist: k.galaxy_dist, pitch: c.pitch.max(0.6), roll: 0.0, ..c };
             MapView { scope: MapScope::Galaxy, cam, shown: to_galaxy(&w, mv.sys, mv.shown), sel: Some(MapSel::System(mv.sys)), follow: false, ..mv }
         }
         Msg::MapScope(MapScope::System) if mv.scope != MapScope::System => {
@@ -212,27 +282,24 @@ pub fn update(w: World, msg: Msg) -> World {
         Msg::MapHome => match mv.scope {
             MapScope::System if mv.sys == w.here() => {
                 let p = w.player_ship().map_or(Vec3::ZERO, |s| s.body.pos);
-                MapView { cam: MapCam { focus: p, dist: c.dist.min(25_000.0), ..c }, ..mv }
+                MapView { cam: MapCam { focus: p, dist: c.dist.min(k.home_dist), ..c }, ..mv }
             }
             MapScope::System => show_system(&w, mv, w.here()),
             MapScope::Galaxy => MapView { cam: MapCam { focus: w.sys(w.here()).map3(), ..c }, ..mv },
         },
-        Msg::MapOrbit(d) => MapView { cam: MapCam { yaw: c.yaw - d.x * 0.006, pitch: (c.pitch + d.y * 0.005).clamp(-1.3, 1.53), ..c }, ..mv },
+        Msg::MapOrbit(d) => MapView { cam: MapCam { yaw: c.yaw - d.x * k.orbit_yaw, pitch: (c.pitch + d.y * k.orbit_pitch).clamp(-1.3, 1.53), ..c }, ..mv },
         Msg::MapPan(d) => {
             let flat = Quat::from_rotation_y(c.yaw);
-            let k = c.dist * 0.00156;
-            let focus = c.focus + (flat * Vec3::NEG_X * d.x + flat * Vec3::NEG_Z * d.y) * k;
+            let per = c.dist * k.pan;
+            let focus = c.focus + (flat * Vec3::NEG_X * d.x + flat * Vec3::NEG_Z * d.y) * per;
             MapView { cam: MapCam { focus, ..c }, follow: false, ..mv }
         }
         // DECISION map-lift [deliberate]: The map's focus can be raised or lowered off the system plane (shift-drag or middle-drag up and down, or Space and X), at a rate that scales with the zoom like panning does. A stalk with its height in kilometres ties the focus to the plane.
         //   why: the player asked to move the focus off the plane nicely; panning only slides it across the plane.
-        Msg::MapLift(d) => {
-            let k = c.dist * 0.00156;
-            MapView { cam: MapCam { focus: c.focus + Vec3::Y * d * k, ..c }, follow: false, ..mv }
-        }
+        Msg::MapLift(d) => MapView { cam: MapCam { focus: c.focus + Vec3::Y * d * (c.dist * k.pan), ..c }, follow: false, ..mv },
         Msg::MapZoom(n) => {
             let (lo, hi) = zoom_range(&w, &mv);
-            let want = c.dist * 0.85f32.powf(n);
+            let want = c.dist * k.zoom_step.powf(n);
             match mv.scope {
                 // Out past the whole system: carry on up into the galaxy.
                 MapScope::System if want > hi * 1.001 => MapView {
@@ -251,10 +318,10 @@ pub fn update(w: World, msg: Msg) -> World {
                     MapView { scope: MapScope::System, sys, cam, shown: to_system(&w, sys, mv.shown), sel, follow: false, ..mv }
                 }
                 // Closing in on the galaxy: drift toward the system ahead.
-                MapScope::Galaxy if n > 0.0 && want < lo * 4.0 => {
+                MapScope::Galaxy if n > 0.0 && want < lo * k.drift_from => {
                     let sys = nearest_system(&w, &mv, c.focus);
-                    let k = (1.0 - want / (lo * 4.0)).clamp(0.0, 1.0) * 0.5 + 0.15;
-                    MapView { cam: MapCam { dist: want.max(lo), focus: c.focus.lerp(w.sys(sys).map3(), k), ..c }, sys, ..mv }
+                    let pull = (1.0 - want / (lo * k.drift_from)).clamp(0.0, 1.0) * 0.5 + 0.15;
+                    MapView { cam: MapCam { dist: want.max(lo), focus: c.focus.lerp(w.sys(sys).map3(), pull), ..c }, sys, ..mv }
                 }
                 _ => MapView { cam: MapCam { dist: want.clamp(lo, hi), ..c }, ..mv },
             }
@@ -286,7 +353,7 @@ pub fn animate(w: World, dt: f32) -> World {
     };
     // Carry the view along with the target's own motion, then ease as usual.
     let moved = cam.focus - mv.cam.focus;
-    let shown = MapCam { focus: mv.shown.focus + moved, ..mv.shown }.lerp(cam, damp(8.0, dt));
+    let shown = MapCam { focus: mv.shown.focus + moved, ..mv.shown }.lerp(cam, damp(crate::tweak::tweaks().map.ease, dt));
     w.with_view(|v| View { map: MapView { cam, shown, ..mv }, ..v })
 }
 
@@ -439,9 +506,10 @@ pub fn view(w: &World, sc: &Screen) -> Vec<Widget> {
     let mut pen = Pen { cam, sc, out };
     let hover = picks.iter().filter(|p| hot_rect(p).contains(sc.mouse)).min_by(|a, b| a.depth.total_cmp(&b.depth)).map(|p| p.sel);
     let s = sc.s;
+    let select_pulse = crate::tweak::tweaks().map.select_pulse;
     // Selection and hover brackets.
     for p in &picks {
-        let pulse = 1.0 + 0.15 * (w.time as f32 * 5.0).sin();
+        let pulse = 1.0 + 0.15 * (w.time as f32 * select_pulse).sin();
         if Some(p.sel) == mv.sel {
             pen.out.extend(bracket(p.pos, (p.r * 0.8 + 3.0 * s) * pulse, ACCENT, s));
         } else if Some(p.sel) == hover {
@@ -569,6 +637,8 @@ fn system(w: &World, pen: &mut Pen, sid: SysId) -> Vec<Pick> {
     let extent = sys.extent();
     let mut picks = vec![];
     let here = sid == w.here();
+    let tw = crate::tweak::tweaks();
+    let k = &tw.map;
 
     // The ecliptic: faint range rings and spokes (the focus marker's rings
     // carry the distances).
@@ -589,7 +659,7 @@ fn system(w: &World, pen: &mut Pen, sid: SysId) -> Vec<Pick> {
     // Lanes out: each gate points a dashed line toward its neighbour.
     for g in w.gates.values().filter(|g| g.system == sid) {
         let out = (w.sys(g.to).map3() - w.sys(sid).map3()).normalize_or_zero();
-        pen.dashes(g.pos, g.pos + out * extent * 0.35, fade(GATE_C, 0.35), s, 6, t * 0.5);
+        pen.dashes(g.pos, g.pos + out * extent * 0.35, fade(GATE_C, 0.35), s, 6, t * k.lane_march);
     }
 
     // Asteroid fields: the rocks themselves, and a ring round each field.
@@ -614,7 +684,7 @@ fn system(w: &World, pen: &mut Pen, sid: SysId) -> Vec<Pick> {
     let sc_star = sys.star.color;
     if let Some(p) = pen.at(Vec3::ZERO) {
         // The star itself is rendered; this is the label and a soft halo.
-        let rs = sys.star.radius.max(LOD_STAR * s / pen.scale_at(Vec3::ZERO)) * pen.scale_at(Vec3::ZERO);
+        let rs = sys.star.radius.max(k.lod_star * s / pen.scale_at(Vec3::ZERO)) * pen.scale_at(Vec3::ZERO);
         let c = rgb(sc_star);
         let flicker = 1.0 + 0.04 * (t * 3.1).sin();
         pen.out.push(glow(p, rs * 5.0 * flicker, fade(c, 0.07)));
@@ -630,8 +700,8 @@ fn system(w: &World, pen: &mut Pen, sid: SysId) -> Vec<Pick> {
         let pos = pl.pos(w.time);
         pen.stalk(pos, tint, 0.0);
         let Some(p) = pen.at(pos) else { continue };
-        // The globe is rendered (at least LOD_PLANET across); label under it.
-        let rp = lod(pl.radius, LOD_PLANET, s, pen.scale_at(pos)) * pen.scale_at(pos);
+        // The globe is rendered (at least map.lod_planet across); label under it.
+        let rp = lod(pl.radius, k.lod_planet, s, pen.scale_at(pos)) * pen.scale_at(pos);
         let target = Target::Planet(sid, i as u8);
         let col = if w.view.target == Some(target) { ACCENT } else { fade(tint.lerp(Vec4::ONE, 0.5), 0.9) };
         pen.centred(p + Vec2::new(0.0, rp + 3.0 * s), pl.name.to_uppercase(), col);
@@ -743,7 +813,7 @@ fn course(w: &World, pen: &mut Pen, me: &Ship) {
     };
     if let Some(d) = dest {
         let n = ((d - from).length() / 1500.0).clamp(4.0, 60.0) as usize;
-        pen.dashes(from, d, Vec4::new(0.4, 1.0, 0.75, 0.9), s * 1.5, n, t * 1.5);
+        pen.dashes(from, d, Vec4::new(0.4, 1.0, 0.75, 0.9), s * 1.5, n, t * crate::tweak::tweaks().map.course_march);
         if let Some(p) = pen.at(d) {
             pen.out.push(glow(p, 6.0 * s, Vec4::new(0.4, 1.0, 0.75, 0.5)));
         }
@@ -759,6 +829,8 @@ fn galaxy(w: &World, pen: &mut Pen) -> Vec<Pick> {
     let s = pen.sc.s;
     let t = w.time as f32;
     let here = w.here();
+    let tw = crate::tweak::tweaks();
+    let mk = &tw.map;
     let seed = w.galaxy.systems.iter().fold(0u64, |h, x| h.wrapping_mul(31).wrapping_add(x.name.len() as u64 + (x.map.x * 100.0) as u64));
 
     // Two spiral arms of dust and old stars round a bright core.
@@ -767,7 +839,7 @@ fn galaxy(w: &World, pen: &mut Pen) -> Vec<Pick> {
         pen.out.push(glow(q, (90.0 * k).clamp(20.0, 900.0), Vec4::new(1.0, 0.8, 0.55, 0.16)));
         pen.out.push(glow(q, (30.0 * k).clamp(8.0, 300.0), Vec4::new(1.0, 0.9, 0.7, 0.35)));
     }
-    for i in 0..1600i64 {
+    for i in 0..mk.dust as i64 {
         let h = |k: i64| hash01(seed, i, k, 7);
         let arm = (i % 2) as f32 * PI;
         let rr = 6.0 + h(0).powf(0.7) * 260.0;
@@ -814,7 +886,7 @@ fn galaxy(w: &World, pen: &mut Pen) -> Vec<Pick> {
             if on(&route) {
                 pen.seg(a, b, ROUTE_C, 2.0 * s);
             } else if preview.as_deref().is_some_and(on) {
-                pen.dashes(a, b, fade(ACCENT, 0.8), s, 8, t * 1.2);
+                pen.dashes(a, b, fade(ACCENT, 0.8), s, 8, t * mk.preview_march);
             } else {
                 pen.seg(a, b, fade(Vec4::new(0.45, 0.6, 0.75, 1.0), 0.5), s);
             }
@@ -823,7 +895,7 @@ fn galaxy(w: &World, pen: &mut Pen) -> Vec<Pick> {
     for (k, p) in route.windows(2).enumerate() {
         let (a, b) = (w.sys(p[0]).map3(), w.sys(p[1]).map3());
         for j in 0..3 {
-            let f = ((t * 0.35 + j as f32 / 3.0 + k as f32 * 0.17) % 1.0).abs();
+            let f = ((t * mk.route_pulse + j as f32 / 3.0 + k as f32 * 0.17) % 1.0).abs();
             if let Some(q) = pen.at(a.lerp(b, f)) {
                 pen.out.push(glow(q, 4.0 * s, fade(ROUTE_C, 0.8)));
             }

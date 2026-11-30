@@ -13,17 +13,31 @@ use crate::sim::world::*;
 use glam::{Vec2, Vec4};
 use std::f32::consts::{PI, TAU};
 
-crate::tweaks! {
-    pub struct Tweaks {}
-}
-
-// DECISION radial-menus [deliberate]: Pressing the left button on a contact, an overview row or a map object opens an EVE-style radial menu round the pointer at once (it fades in over a tenth of a second, so a quick click barely shows it). Drag onto an item and let go to pick it; items with choices (orbit, keep-range and warp distances) unfold an outer ring over their own sector when hovered, and letting go on the item itself takes its default. Letting go where you pressed is a click: select it (twice quickly: fly to it, or centre the map on it). Letting go outside closes it. Empty space in flight needs a half-second hold, so dragging to look round still works.
+// DECISION radial-menus [deliberate]: Pressing the left button on a contact, an overview row or a map object opens an EVE-style radial menu round the pointer at once (it fades in over a tenth of a second, so a quick click barely shows it). Drag onto an item and let go to pick it; items with choices (orbit, keep-range and warp distances) unfold an outer ring over their own sector when hovered, and letting go on the item itself takes its default. Letting go where you pressed is a click: select it (twice quickly: fly to it, or centre the map on it). Letting go outside closes it. Empty space in flight needs a half-second hold, so dragging to look round still works. (tweaks: radial.*)
 //   why: the player asked for menus with no hold delay that act on release, not release-then-click.
 //   alt: a quarter-second hold, with the menu staying open for a click (the previous scheme).
-/// How long the left button must be held on open space to open its menu, in seconds.
-pub const HOLD: f64 = 0.25;
-/// Two clicks on the same thing within this long are a double-click.
-pub const DOUBLE: f64 = 0.4;
+crate::tweaks! {
+    pub struct Tweaks {
+        /// Open space needs the left button held twice this long to open its menu, seconds.
+        hold: f32 = 0.25,
+        /// Two clicks on the same thing within this long are a double-click, seconds.
+        double: f32 = 0.4,
+        /// A pause before the menu shows, so a quick click doesn't flash one, seconds.
+        delay: f32 = 0.07,
+        /// The menu unfolds over this long, seconds.
+        unfold: f32 = 0.14,
+        /// Size the menu unfolds from, as a share of its full size.
+        unfold_from: f32 = 0.55,
+        /// Radius of the middle (click) zone, UI units.
+        dead_zone: f32 = 15.0,
+        /// Outer radius of the inner ring, UI units.
+        inner: f32 = 48.0,
+        /// Outer radius of the outer ring, UI units.
+        outer: f32 = 86.0,
+        /// Angular width of one outer-ring choice, radians.
+        kid: f32 = 0.42,
+    }
+}
 
 /// A pictogram for a menu item.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -195,16 +209,17 @@ struct Geo {
     r3: f32,
 }
 
-fn geo(sc: &Screen, age: f32) -> Geo {
-    let k = 0.55 + 0.45 * unfold(age);
-    let s = sc.s * k;
-    Geo { r0: 15.0 * s, r1: 48.0 * s, r2: 48.0 * s, r3: 86.0 * s }
+/// 0 → 1 over the first `radial.unfold` seconds, easing out.
+fn unfold(age: f32) -> f32 {
+    let t = (age / crate::tweak::tweaks().radial.unfold).clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
 }
 
-/// 0 → 1 over the first 0.14 s, easing out.
-fn unfold(age: f32) -> f32 {
-    let t = (age / 0.14).clamp(0.0, 1.0);
-    1.0 - (1.0 - t).powi(3)
+fn geo(sc: &Screen, age: f32) -> Geo {
+    let tw = crate::tweak::tweaks();
+    let k = &tw.radial;
+    let s = sc.s * (k.unfold_from + (1.0 - k.unfold_from) * unfold(age));
+    Geo { r0: k.dead_zone * s, r1: k.inner * s, r2: k.inner * s, r3: k.outer * s }
 }
 
 /// Centre angle of inner item `i` of `n` (clockwise from the top; screen y
@@ -213,11 +228,8 @@ fn angle(i: usize, n: usize) -> f32 {
     -PI / 2.0 + i as f32 * TAU / n as f32
 }
 
-/// Angular width of one outer-ring choice.
-const KID: f32 = 0.42;
-
 fn kid_angle(parent: f32, j: usize, m: usize) -> f32 {
-    parent + (j as f32 - (m as f32 - 1.0) * 0.5) * KID
+    parent + (j as f32 - (m as f32 - 1.0) * 0.5) * crate::tweak::tweaks().radial.kid
 }
 
 fn wrap(a: f32) -> f32 {
@@ -250,7 +262,7 @@ pub fn hit(w: &World, sc: &Screen, r: &Radial, p: Vec2) -> Hit {
     if let Some(e) = r.expanded.map(|e| e as usize).filter(|&e| e < items.len()) {
         let m = items[e].kids.len();
         if dist < g.r3 + 6.0 * sc.s && m > 0 {
-            let off = wrap(a - angle(e, n)) / KID + (m as f32 - 1.0) * 0.5;
+            let off = wrap(a - angle(e, n)) / crate::tweak::tweaks().radial.kid + (m as f32 - 1.0) * 0.5;
             let j = off.round();
             if j >= 0.0 && (j as usize) < m {
                 return Hit::Outer(e, j as usize);
@@ -448,8 +460,10 @@ pub fn view(w: &World, sc: &Screen) -> Vec<Widget> {
     let (title, items) = items(w, r.subject);
     let n = items.len().max(1);
     let s = sc.s;
+    let tw = crate::tweak::tweaks();
+    let wide = tw.radial.kid;
     // A beat before showing, so a quick click doesn't flash a menu.
-    let age = (r.age - 0.07).max(0.0);
+    let age = (r.age - tw.radial.delay).max(0.0);
     let k = unfold(age);
     let g = geo(sc, age);
     let at = r.at;
@@ -498,10 +512,10 @@ pub fn view(w: &World, sc: &Screen) -> Vec<Widget> {
             let a = kid_angle(pa, j, m);
             let hot = hover == Hit::Outer(e, j);
             let (ci, co) = if hot { (Vec4::new(0.16, 0.42, 0.52, 0.92), Vec4::new(0.3, 0.7, 0.82, 0.95)) } else { (Vec4::new(0.04, 0.1, 0.14, 0.88), Vec4::new(0.08, 0.2, 0.26, 0.92)) };
-            v.push(wedge(at, g.r2, g.r3, a - KID * 0.5 + gap, a + KID * 0.5 - gap, ci, co));
-            arc_line(&mut v, at, g.r3, a - KID * 0.5 + gap, a + KID * 0.5 - gap, if hot { ACCENT } else { EDGE }, s * 0.8);
+            v.push(wedge(at, g.r2, g.r3, a - wide * 0.5 + gap, a + wide * 0.5 - gap, ci, co));
+            arc_line(&mut v, at, g.r3, a - wide * 0.5 + gap, a + wide * 0.5 - gap, if hot { ACCENT } else { EDGE }, s * 0.8);
             if j > 0 {
-                seam(&mut v, a - KID * 0.5, g.r2, g.r3, EDGE.with_w(EDGE.w * 0.5));
+                seam(&mut v, a - wide * 0.5, g.r2, g.r3, EDGE.with_w(EDGE.w * 0.5));
             }
             let mid = at + Vec2::from_angle(a) * (g.r2 + g.r3) * 0.5;
             let tw = sc.text_w(&kid.label, 1.0);

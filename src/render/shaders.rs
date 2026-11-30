@@ -864,7 +864,7 @@ void main() {
     col += stars(d, 380.0, 0.006 + 0.03 * band, 0.3, px);
     // Sun haze.
     float sd = max(dot(d, sun_dir.xyz), 0.0);
-    col += sun_color.rgb * (pow(sd, 900.0) * 4.0 + pow(sd, 60.0) * 0.12 + pow(sd, 8.0) * 0.025);
+    col += sun_color.rgb * (pow(sd, 900.0) * sky_params.y + pow(sd, 60.0) * sky_params.z + pow(sd, 8.0) * 0.025);
     gl_FragColor = vec4(col, 1.0);
 }
 "#;
@@ -933,7 +933,8 @@ void main() {
 
 // DECISION bloom-chain [inferred]: Bloom is a 6-level chain: a 13-tap downsample with a soft-knee threshold, then tent-filtered upsamples blended back up.
 /// Bloom downsample: a 13-tap filter (Jimenez 2014). `params.zw` = source
-/// texel size; `params.x` > 0 applies the soft-knee threshold.
+/// texel size; `params.x` > 0 applies the soft-knee threshold, with the knee
+/// `params.y` of it.
 pub const BLOOM_DOWN_FS: &str = r#"#version 100
 precision highp float;
 varying vec2 v_uv;
@@ -948,7 +949,7 @@ void main() {
     vec3 col = e * 0.125 + (a + c + g + i) * 0.03125 + (b + d + f + h) * 0.0625 + (j + k + l + m) * 0.125;
     if (params.x > 0.0) {
         float br = max(col.r, max(col.g, col.b));
-        float knee = params.x * 0.6;
+        float knee = params.x * params.y;
         float soft = clamp(br - params.x + knee, 0.0, 2.0 * knee);
         soft = soft * soft / (4.0 * knee + 1e-4);
         col *= max(soft, br - params.x) / max(br, 1e-4);
@@ -975,7 +976,8 @@ void main() {
 
 // DECISION final-grade [inferred]: The final image adds bloom, applies exposure and ACES tonemapping, a touch of saturation, a slight cool lift in the shadows, vignette and dither. 
 /// Final image: scene + bloom, exposure, ACES, grade, vignette, dither.
-/// `params.xy` = scene size (texels), `params.w` = exposure. `grade.x` = bloom strength.
+/// `params.xy` = scene size (texels), `params.z` = warp colour split,
+/// `params.w` = exposure. `grade.x` = bloom strength.
 pub const COMPOSITE_FS: &str = r#"#version 100
 precision highp float;
 varying vec2 v_uv;
@@ -997,7 +999,7 @@ void main() {
     vec3 c;
     if (warp > 0.005) {
         // Radial chromatic split + subtle peripheral warp-tunnel glow during warp.
-        vec2 off = q * (0.011 * warp);
+        vec2 off = q * (params.z * warp);
         c = vec3(
             texture2D(scene, v_uv + off).r,
             texture2D(scene, v_uv).g,

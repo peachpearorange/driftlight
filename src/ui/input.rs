@@ -8,7 +8,28 @@ use miniquad::KeyCode;
 use std::collections::HashSet;
 
 crate::tweaks! {
-    pub struct Tweaks {}
+    pub struct Tweaks {
+        /// How far the aim pip may stray from the screen centre, in screen heights.
+        aim_cap: f32 = 0.11,
+        /// The guns aim at the target when the ray under the pip passes within this cosine of it.
+        aim_snap: f32 = 0.97,
+        /// Otherwise they aim this far out along the ray, m.
+        aim_range: f32 = 900.0,
+        /// Mouse steering reaches full turn rate this far from the centre, in screen heights.
+        steer_full: f32 = 0.45,
+        /// Linear share of the steering curve (the rest is cubic: fine control near the centre).
+        steer_linear: f32 = 0.25,
+        /// Taking direct control: how hard the ship turns toward the camera's aim (turn rate per radian off).
+        catchup_gain: f32 = 3.0,
+        /// The lowest throttle-setting drop rate while holding S, share of top speed per second.
+        throttle_cut: f32 = 1.0,
+        /// A throttle setting under this share of top speed snaps to zero once you let go.
+        throttle_snap: f32 = 0.02,
+        /// Chase camera zoom per wheel notch (share of the distance).
+        zoom_step: f32 = 0.12,
+        /// Keyboard pan and lift speed on the map, pixels of drag per frame.
+        map_key_pan: f32 = 9.0,
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -127,14 +148,15 @@ fn map_messages(w: &World, input: &Input) -> Vec<Msg> {
             out.push(Msg::MapPan(input.motion));
         }
     }
+    let key_pan = crate::tweak::tweaks().input.map_key_pan;
     let lift = input.axis(X, Space);
     if lift != 0.0 {
-        out.push(Msg::MapLift(lift * 9.0));
+        out.push(Msg::MapLift(lift * key_pan));
     }
     // Keyboard flying round the map.
     let pan = Vec2::new(input.axis(A, D) + input.axis(Left, Right), input.axis(W, S) + input.axis(Up, Down));
     if pan != Vec2::ZERO {
-        out.push(Msg::MapPan(-pan * 9.0));
+        out.push(Msg::MapPan(-pan * key_pan));
     }
     if input.click.is_some() {
         out.push(Msg::MapSelect(None));
@@ -174,8 +196,9 @@ fn screen_messages(w: &World, input: &Input) -> Vec<Msg> {
     if w.view.mode == Mode::Map && w.view.showroom.is_none() {
         return map_messages(w, input);
     }
+    let zoom_step = crate::tweak::tweaks().input.zoom_step;
     if w.view.showroom.is_some() {
-        let zoom = (input.wheel != 0.0).then(|| Msg::Zoom(-input.wheel.signum() * 0.12));
+        let zoom = (input.wheel != 0.0).then(|| Msg::Zoom(-input.wheel.signum() * zoom_step));
         return input.pressed.iter().filter_map(|&k| showroom_msg(k)).chain(zoom).collect();
     }
     // While TACS is up the number keys queue shots.
@@ -192,7 +215,7 @@ fn screen_messages(w: &World, input: &Input) -> Vec<Msg> {
         return tacs.collect();
     }
     let keys = input.pressed.iter().filter_map(|&k| key_msg(w.view.mode, k).or_else(|| ui_scale_msg(k)));
-    let zoom = (input.wheel != 0.0).then(|| Msg::Zoom(-input.wheel.signum() * 0.12));
+    let zoom = (input.wheel != 0.0).then(|| Msg::Zoom(-input.wheel.signum() * zoom_step));
     let mut out: Vec<Msg> = keys.chain(zoom).collect();
     // DECISION direct-control [deliberate]: The cursor is free and clicks give orders (command mode) until you hold the right button down on space: while it's held you fly the ship directly, the cursor steering like a virtual stick and aiming the guns, LMB firing. Let go and it's back to clicking. In command mode a click on a marker flies there, a click on space holds that heading, a left drag looks round a camera fixed to the ship, and Esc stops.
     //   why: the player asked for direct control only while the right button is held, instead of a toggle; the cursor stays the OS's own, so it never lags.
@@ -217,30 +240,28 @@ fn screen_messages(w: &World, input: &Input) -> Vec<Msg> {
     out
 }
 
-// DECISION aim-cap [deliberate]: Under direct control the green aim pip follows the cursor exactly out to 11% of the screen height from the centre (about the guns' swivel) and stops there; the guns aim through the pip, while the cursor beyond it only steers harder.
+// DECISION aim-cap [deliberate]: Under direct control the green aim pip follows the cursor exactly out to 11% of the screen height from the centre (about the guns' swivel) and stops there; the guns aim through the pip, while the cursor beyond it only steers harder. (tweak: input.aim_cap)
 //   why: the pip used to show the gimbal's true aim, which kept creeping outward past its limit as the chase camera lagged a hard turn; the player wanted a plain cap.
-/// The cursor held within `AIM_CAP` of the screen centre.
+/// The cursor held within `input.aim_cap` of the screen centre.
 pub fn aim_point(mouse: Vec2, screen: Vec2) -> Vec2 {
     let c = screen * 0.5;
-    c + (mouse - c).clamp_length_max(screen.y * AIM_CAP)
+    c + (mouse - c).clamp_length_max(screen.y * crate::tweak::tweaks().input.aim_cap)
 }
 
-/// How far the aim pip may stray from the centre, in screen heights.
-pub const AIM_CAP: f32 = 0.11;
-
-// DECISION cursor-aim [deliberate]: Under direct control the guns aim along the ray under the aim pip (the capped cursor), out to the target's range if the ray passes within about 14 degrees of it, else 900 m; mounts swivel up to `GIMBAL` toward that.
+// DECISION cursor-aim [deliberate]: Under direct control the guns aim along the ray under the aim pip (the capped cursor), out to the target's range if the ray passes within about 14 degrees of it, else 900 m (tweaks: input.aim_snap, input.aim_range); mounts swivel up to `GIMBAL` toward that.
 //   why: what's under the cursor is what gets hit, so the aim never waits on the ship (or the camera) to finish turning.
 /// Where the pointer aims the guns under direct control: along the ray under the
 /// cursor, out to the target if the ray passes near it, else a set range.
 fn cursor_aim(w: &World, me: &Ship, input: &Input) -> Vec3 {
+    let tw = crate::tweak::tweaks();
     let cam = super::camera::camera(w, input.screen.x / input.screen.y);
     let ray = cam.ray(aim_point(input.mouse, input.screen), input.screen);
     let range = w
         .view
         .target
         .and_then(|t| w.target_pos(t))
-        .filter(|p| (*p - cam.eye).normalize_or_zero().dot(ray) > 0.97)
-        .map_or(900.0, |p| p.distance(cam.eye));
+        .filter(|p| (*p - cam.eye).normalize_or_zero().dot(ray) > tw.input.aim_snap)
+        .map_or(tw.input.aim_range, |p| p.distance(cam.eye));
     (cam.eye + ray * range - me.body.pos).normalize_or_zero()
 }
 
@@ -253,17 +274,19 @@ pub fn pilot(w: World, input: &Input, dt: f32) -> World {
         return w;
     }
     let Some(me) = w.player_ship().cloned() else { return w };
+    let tw = crate::tweak::tweaks();
+    let k = &tw.input;
     let thrust = Vec3::new(0.0, 0.0, input.axis(W, S));
     let mut turn = Vec3::new(input.axis(Down, Up), input.axis(Right, Left) + input.axis(D, A), input.axis(E, Q));
     let direct = w.view.mouse_steer;
     let aim = if direct && input.screen.y > 0.0 { cursor_aim(&w, &me, input) } else { Vec3::ZERO };
-    // DECISION mouse-steering [deliberate]: Under direct control the mouse steers like a virtual stick: the offset from screen centre sets the turn rate. Full rate is reached 45% of the screen height from centre, with no dead zone, along an expo curve (25% linear, 75% cubic).
+    // DECISION mouse-steering [deliberate]: Under direct control the mouse steers like a virtual stick: the offset from screen centre sets the turn rate. Full rate is reached 45% of the screen height from centre, with no dead zone, along an expo curve (25% linear, 75% cubic). (tweaks: input.steer_full, input.steer_linear)
     //   why: the player asked for no steering deadzone; the cubic part still gives fine aim near the centre while keeping full rate at the edge.
     if direct && input.screen.y > 0.0 {
-        let off = (input.mouse - input.screen * 0.5) / (input.screen.y * 0.45);
+        let off = (input.mouse - input.screen * 0.5) / (input.screen.y * k.steer_full);
         let curve = |x: f32| {
             let a = x.abs().clamp(0.0, 1.0);
-            (0.25 * a + 0.75 * a * a * a) * x.signum()
+            (k.steer_linear * a + (1.0 - k.steer_linear) * a * a * a) * x.signum()
         };
         turn.y -= curve(off.x);
         turn.x -= curve(off.y);
@@ -273,12 +296,12 @@ pub fn pilot(w: World, input: &Input, dt: f32) -> World {
     let (turn, w) = if direct && w.view.catchup {
         let want = me.body.rot.inverse() * (w.view.cam.rot * Vec3::NEG_Z);
         // Right behind: just turn (right) until it comes round.
-        let yaw = if want.z > 0.0 && want.x.abs() < 0.2 { -1.0 } else { (-want.x * 3.0).clamp(-1.0, 1.0) };
-        let pitch = (want.y * 3.0).clamp(-1.0, 1.0);
+        let yaw = if want.z > 0.0 && want.x.abs() < 0.2 { -1.0 } else { (-want.x * k.catchup_gain).clamp(-1.0, 1.0) };
+        let pitch = (want.y * k.catchup_gain).clamp(-1.0, 1.0);
         // Roll the ship's up onto the camera's, so nothing snaps at the end.
         let up = me.body.rot.inverse() * (w.view.cam.rot * Vec3::Y);
         let tilt = (-up.x).atan2(up.y);
-        let roll = (tilt * 3.0).clamp(-1.0, 1.0);
+        let roll = (tilt * k.catchup_gain).clamp(-1.0, 1.0);
         // Done once it's on the line, upright to the camera, and has stopped
         // turning (spin coasts).
         let done = want.z < -0.999 && tilt.abs() < 0.03 && me.body.spin.length() < 0.05;
@@ -318,7 +341,7 @@ pub fn pilot(w: World, input: &Input, dt: f32) -> World {
     // Cutting thrust with S lowers the throttle setting at a crisp constant rate
     // (never slowing to a crawl at low throttle); the ship itself still coasts via space friction.
     let gain = st.accel * (top / st.speed.max(1.0)).sqrt() / top;
-    let cut = gain.max(1.0);
+    let cut = gain.max(k.throttle_cut);
     let set = if thrust.z < 0.0 {
         (set + dt * gain).min(1.0)
     } else if thrust.z > 0.0 {
@@ -326,7 +349,7 @@ pub fn pilot(w: World, input: &Input, dt: f32) -> World {
     } else {
         set
     };
-    let set = if thrust.z == 0.0 && set < 0.02 { 0.0 } else { set };
+    let set = if thrust.z == 0.0 && set < k.throttle_snap { 0.0 } else { set };
     let w = if w.view.set_speed != Some(set) { w.with_view(|v| View { set_speed: Some(set), ..v }) } else { w };
     let hold = if thrust.z == 0.0 { -set } else { thrust.z };
     let controls = Controls {
