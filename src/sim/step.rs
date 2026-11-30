@@ -27,7 +27,7 @@ crate::tweaks! {
         site_stop: f32 = 1_200.0,
         /// Stop this far off anything else, metres.
         default_stop: f32 = 250.0,
-        /// Warp when the leg is this much longer than the stop, metres.
+        /// Warp (autopilot and NPCs alike) when the leg is this much longer than the stop, metres.
         warp_auto: f32 = 8_000.0,
         /// Range from the target's surface an engage leg lands at, metres.
         engage_standoff: f32 = 800.0,

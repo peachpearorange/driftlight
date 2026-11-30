@@ -25,6 +25,8 @@ pub enum Event {
     Fx(Fx),
     Trade { ship: Id, station: Id, item: Commodity, qty: i64 },
     Jump { ship: Id, gate: Id },
+    /// Start aligning a ship for a warp (ignored if it can't warp).
+    Warp { ship: Id, to: Vec3 },
     Note(String, Vec3),
     /// Patch a ship's hull (vampiric hits).
     Heal { ship: Id, amount: f32 },
@@ -49,6 +51,10 @@ pub fn apply(w: World, e: Event) -> World {
         }
         Event::Trade { ship, station, item, qty } => super::economy::trade(w, ship, station, item, qty).unwrap_or_else(|(w, _)| w),
         Event::Jump { ship, gate } => super::nav::jump(w, ship, gate),
+        Event::Warp { ship, to } => match super::flight::start_warp(&w, ship, to) {
+            Ok(sh) => w.with_ship(ship, |_| sh),
+            Err(_) => w,
+        },
         Event::Note(text, color) => w.note(text, color),
         Event::Heal { ship, amount } => w.with_ship(ship, |s| Ship { hull: (s.hull + amount).min(s.stats().hull), ..s }),
         Event::Board { target, by, at } => super::boarding::breach(w, target, by, at),

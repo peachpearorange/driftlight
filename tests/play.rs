@@ -262,6 +262,9 @@ fn a_destroyed_ship_tumbles_burning_then_blows_apart() {
 fn boarding_pods_fly_breach_fight_and_leave_ship_derelict() {
     let w = update(gen::new_world(15), Msg::Undock);
     let pid = w.player.ship;
+    // Just the player and the mark: NPCs warp in fast enough to join the fight.
+    let others: Vec<Id> = w.ships.keys().copied().filter(|&k| k != pid).collect();
+    let w = World { ships: others.iter().fold(w.ships.clone(), |ships, k| ships.without(k)), ..w };
     let me = w.player_ship().unwrap().clone();
     let (id, w) = w.fresh_id();
     let pos = me.body.pos + me.body.forward() * 350.0;
@@ -343,4 +346,23 @@ fn enemy_boarding_player_ship_reports_crew_and_turret_defense() {
         w.view.notes.iter().any(|n| n.text.contains("Boarders wiped out")),
         "player should get a message when internal security clears the decks"
     );
+}
+
+#[test]
+fn npcs_warp_long_legs_and_fly_short_ones() {
+    let w = update(gen::new_world(15), Msg::Undock);
+    let me = w.player_ship().unwrap().clone();
+    let at = me.body.pos + Vec3::new(0.0, 0.0, 600.0);
+    let patrol = |id: Id, waypoint: Vec3| {
+        let s = gen::new_ship(id, "Test Patrol", DesignKey { faction: me.faction, role: Role::Fighter, tier: 0, seed: 1 }, me.system, Body::at(at, Quat::IDENTITY), Brain::Patrol { waypoint, until: f64::MAX });
+        Ship { faction: me.faction, ..s }
+    };
+    let (far, w) = w.fresh_id();
+    let (near, w) = w.fresh_id();
+    let w = World { ships: w.ships.update(far, patrol(far, at + Vec3::new(30_000.0, 0.0, 0.0))).update(near, patrol(near, at + Vec3::new(3_000.0, 0.0, 0.0))), ..w };
+    let w = step::step(w, 1.0 / 30.0);
+    assert!(w.ships[&far].warp.is_some(), "a patrol with a 30 km leg should warp");
+    assert!(w.ships[&near].warp.is_none(), "a 3 km leg is flown");
+    let w = tick(w, 7.0);
+    assert!(w.ships[&far].body.pos.distance(at) > 20_000.0, "the warp should carry it most of the way");
 }

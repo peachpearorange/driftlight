@@ -305,14 +305,27 @@ pub fn waypoint(w: &World, from: SysId, dest_sys: SysId, dest: Vec3) -> (Vec3, O
     }
 }
 
+// DECISION npc-warp [deliberate]: NPCs warp by the player's autopilot rule: a leg (to a station, a gate, a rock, a patrol or lurk point, a post, a facility) more than 8 km beyond where they mean to stop is warped, landing at that stopping distance on the near side (tweaks: step.autopilot.warp_auto, step.autopilot.gate_landing). Escorts align and warp with their leader, to their slot off its landing point, and warp to catch up if they're left more than 8 km behind. A disruptor or a shot-out drive stops it, as it does the player's.
+//   why: the player asked for cruise to go and for NPCs to warp like the player.
+/// Fly to `point` and come to rest `stop` short of it, warping most of the
+/// way first when it's far.
+pub fn go(s: &Ship, point: Vec3, stop: f32) -> (Controls, Vec<Event>) {
+    let ap = crate::tweak::tweaks().step.autopilot.clone();
+    let far = s.warp.is_none() && !s.pinned && s.body.pos.distance(point) - stop > ap.warp_auto;
+    let land = point + (s.body.pos - point).normalize_or(Vec3::Z) * stop;
+    (arrive(&s.body, s.stats().speed, point, stop), far.then_some(Event::Warp { ship: s.id, to: land }).into_iter().collect())
+}
+
 /// Head for a destination anywhere in the galaxy; jump when at the gate.
 pub fn travel(w: &World, s: &Ship, dest_sys: SysId, dest: Vec3, stop: f32) -> (Controls, Vec<Event>) {
     let (point, gate) = waypoint(w, s.system, dest_sys, dest);
-    let speed = s.stats().speed;
+    let tw = crate::tweak::tweaks();
     match gate {
-        Some(g) if point.distance(s.body.pos) < crate::tweak::tweaks().world.gate_range => (Controls::default(), vec![Event::Jump { ship: s.id, gate: g }]),
-        Some(_) => (arrive(&s.body, speed, point, 0.0), vec![]),
-        None => (arrive(&s.body, speed, point, stop), vec![]),
+        Some(g) if point.distance(s.body.pos) < tw.world.gate_range => (Controls::default(), vec![Event::Jump { ship: s.id, gate: g }]),
+        // Warp in to land inside jump range, then fly into the ring.
+        Some(_) if s.body.pos.distance(point) > tw.world.gate_range * tw.step.autopilot.gate_landing + tw.step.autopilot.warp_auto => go(s, point, tw.world.gate_range * tw.step.autopilot.gate_landing),
+        Some(_) => (arrive(&s.body, s.stats().speed, point, 0.0), vec![]),
+        None => go(s, point, stop),
     }
 }
 
@@ -464,7 +477,6 @@ fn miner(w: &World, s: &Ship, stage: &MineStage) -> Decision {
     if let Some(a) = attacker(w, s) {
         return Decision { controls: flee(s, a.body.pos), brain: Brain::Miner(stage.clone()), target: Some(a.id), events: vec![] };
     }
-    let speed = s.stats().speed;
     let tw = crate::tweak::tweaks();
     let k = &tw.ai.miner;
     match stage {
@@ -485,9 +497,9 @@ fn miner(w: &World, s: &Ship, stage: &MineStage) -> Decision {
         MineStage::Mine { rock } => match w.asteroids.get(rock) {
             Some(a) if s.free_cargo() > 0 => {
                 let dist = a.pos.distance(s.body.pos) - a.radius;
-                let mut c = arrive(&s.body, speed, a.pos, a.radius + k.standoff);
+                let (mut c, events) = go(s, a.pos, a.radius + k.standoff);
                 c.mine = dist < tw.combat.mine_range * k.reach && facing(&s.body, a.pos) > k.aim;
-                Decision { controls: c, brain: Brain::Miner(stage.clone()), target: None, events: vec![] }
+                Decision { controls: c, brain: Brain::Miner(stage.clone()), target: None, events }
             }
             _ => idle(s, Brain::Miner(MineStage::Pick)),
         },
@@ -532,9 +544,9 @@ fn patrol(w: &World, s: &Ship, waypoint: Vec3, until: f64) -> Decision {
         let next = pick_point(w, s, (w.time / 7.0) as i64);
         return idle(s, Brain::Patrol { waypoint: next, until: w.time + duration as f64 });
     }
-    let mut c = arrive(&s.body, s.stats().speed, waypoint, stop);
+    let (mut c, events) = go(s, waypoint, stop);
     c.thrust *= throttle;
-    Decision { controls: c, brain: s.brain.clone(), target: None, events: vec![] }
+    Decision { controls: c, brain: s.brain.clone(), target: None, events }
 }
 
 fn pirate(w: &World, s: &Ship, lurk: Vec3, until: f64) -> Decision {
@@ -560,9 +572,9 @@ fn pirate(w: &World, s: &Ship, lurk: Vec3, until: f64) -> Decision {
     // Circle the lurk point lazily.
     let ang = (w.time as f32 * circle_rate + s.id as f32) % std::f32::consts::TAU;
     let orbit = lurk + Vec3::new(ang.cos(), 0.0, ang.sin()) * circle_radius;
-    let mut c = arrive(&s.body, st.speed, orbit, 0.0);
+    let (mut c, events) = go(s, orbit, 0.0);
     c.thrust *= throttle;
-    Decision { controls: c, brain: s.brain.clone(), target: None, events: vec![] }
+    Decision { controls: c, brain: s.brain.clone(), target: None, events }
 }
 
 // DECISION formations [deliberate]: Escorts hold a slot off their leader by matching its velocity and closing the gap, lighting their afterburner to catch up, raising shields when it does, and following it through gates.
@@ -616,8 +628,14 @@ fn escort(w: &World, s: &Ship, leader_id: Id, slot: Vec3) -> Decision {
     let tw = crate::tweak::tweaks();
     let (gate_range, k) = (tw.world.gate_range, &tw.ai.escort);
     let jump = w.gates.values().find(|g| g.system == s.system && g.pos.distance(s.body.pos) < gate_range && leader.body.pos.distance(g.pos) < gate_range * k.gate_follow);
-    let events = jump.filter(|_| leader.body.vel.length() > k.leader_moving).map(|g| vec![Event::Jump { ship: s.id, gate: g.id }]).unwrap_or_default();
-    Decision { controls: formation(s, leader, slot), brain: s.brain.clone(), target: None, events }
+    let jump = jump.filter(|_| leader.body.vel.length() > k.leader_moving).map(|g| Event::Jump { ship: s.id, gate: g.id });
+    // Warp with the leader to its slot off where the leader lands, or warp to
+    // catch up when left far behind.
+    let at_slot = |p: Vec3| p + leader.body.rot * slot;
+    let follow = leader.warp.map(|wp| at_slot(wp.to)).filter(|to| to.distance(s.body.pos) > tw.world.warp_min);
+    let catch_up = Some(at_slot(leader.body.pos)).filter(|to| to.distance(s.body.pos) > tw.step.autopilot.warp_auto);
+    let warp = follow.or(catch_up).filter(|_| s.warp.is_none() && !s.pinned).map(|to| Event::Warp { ship: s.id, to });
+    Decision { controls: formation(s, leader, slot), brain: s.brain.clone(), target: None, events: jump.into_iter().chain(warp).collect() }
 }
 
 // DECISION site-guards [inferred]: Site guards hold their post and engage anything hostile within 3.5 km (tweak: ai.guard).
@@ -626,9 +644,9 @@ fn guard(w: &World, s: &Ship, post: Vec3) -> Decision {
     if let Some(e) = attacker(w, s).or_else(|| nearest_hostile(w, s, engage)) {
         return Decision { controls: attack(s, e), brain: s.brain.clone(), target: Some(e.id), events: vec![] };
     }
-    let mut c = arrive(&s.body, s.stats().speed, post, stop);
+    let (mut c, events) = go(s, post, stop);
     c.thrust *= throttle;
-    Decision { controls: c, brain: s.brain.clone(), target: None, events: vec![] }
+    Decision { controls: c, brain: s.brain.clone(), target: None, events }
 }
 
 fn assault(w: &World, s: &Ship, goal: Vec3) -> Decision {
@@ -636,10 +654,10 @@ fn assault(w: &World, s: &Ship, goal: Vec3) -> Decision {
     if let Some(e) = attacker(w, s).or_else(|| nearest_hostile(w, s, engage)) {
         return Decision { controls: attack(s, e), brain: s.brain.clone(), target: Some(e.id), events: vec![] };
     }
-    let mut c = arrive(&s.body, s.stats().speed, goal, stop);
+    let (mut c, events) = go(s, goal, stop);
     c.thrust *= throttle;
     c.shield = true;
-    Decision { controls: c, brain: s.brain.clone(), target: None, events: vec![] }
+    Decision { controls: c, brain: s.brain.clone(), target: None, events }
 }
 
 // DECISION raiders [inferred]: Raiders fly to their target facility and circle-strafe it from about 400 m, only turning on attackers who come within 2 km (tweak: ai.raider).
@@ -652,13 +670,13 @@ fn raider(w: &World, s: &Ship, facility: Id) -> Decision {
         return Decision { controls: attack(s, e), brain: s.brain.clone(), target: Some(e.id), events: vec![] };
     }
     let dist = f.pos.distance(s.body.pos);
-    let mut c = arrive(&s.body, s.stats().speed, f.pos, stop);
+    let (mut c, events) = go(s, f.pos, stop);
     if dist < strafe_range {
         c.turn = face(&s.body, f.pos - s.body.pos);
         c.fire = facing(&s.body, f.pos) > fire_align;
         c.thrust.x = (hash01(s.id as u64, (w.time / strafe_period as f64) as i64, 0, 0) - 0.5) * strafe;
     }
-    Decision { controls: c, brain: s.brain.clone(), target: None, events: vec![] }
+    Decision { controls: c, brain: s.brain.clone(), target: None, events }
 }
 
 pub fn decide(w: &World, s: &Ship) -> Decision {
