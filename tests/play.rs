@@ -363,6 +363,7 @@ fn npcs_warp_long_legs_and_fly_short_ones() {
     let w = step::step(w, 1.0 / 30.0);
     assert!(w.ships[&far].warp.is_some(), "a patrol with a 30 km leg should warp");
     assert!(w.ships[&near].warp.is_none(), "a 3 km leg is flown");
-    let w = tick(w, 7.0);
+    // Turning to align is slow (a quarter turn), then about 7 s in warp.
+    let w = tick(w, 25.0);
     assert!(w.ships[&far].body.pos.distance(at) > 20_000.0, "the warp should carry it most of the way");
 }

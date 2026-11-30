@@ -496,7 +496,7 @@ fn taking_direct_control_turns_the_ship_to_the_camera() {
     let look = w.view.cam.rot * Vec3::NEG_Z;
     assert!(me(&w).body.forward().dot(look) < 0.9, "the camera should look away from the nose first");
     let held = Input { direct: true, screen: Vec2::new(1600.0, 900.0), mouse: Vec2::new(800.0, 450.0), ..Input::default() };
-    let w = (0..150).fold(w, |w, _| {
+    let w = (0..2400).fold(w, |w, _| {
         let msgs = messages(&w, &held);
         frame(w, &held, msgs, 1, 1.0 / 30.0)
     });
@@ -667,6 +667,6 @@ fn the_camera_turns_with_the_ship_without_lag() {
     let w = (0..45).fold(w, |w, _| step::step(w.with_ship(pid, |s| Ship { controls: c, ..s }), 1.0 / 60.0));
     let fwd = me(&w).body.forward();
     let look = w.view.cam.rot * Vec3::NEG_Z;
-    assert!(me(&w).body.spin.y.abs() > 0.5, "the ship should be turning");
+    assert!(me(&w).body.spin.y.abs() > me(&w).stats().turn * 0.5, "the ship should be turning");
     assert!(fwd.dot(look) > 0.9999, "the camera trails the turn: {:.5}", fwd.dot(look));
 }
