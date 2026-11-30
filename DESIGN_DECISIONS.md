@@ -20,10 +20,10 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *All the things that can be drawn, keyed by value.* ([src/content/mod.rs](src/content/mod.rs))
 
-- **models-are-keyed-values** *(deliberate)*: Every drawable thing is named by a small key value (a ship's design key, a station's kind and faction, an asteroid variant), and its model is a pure function of that key. [L23](src/content/mod.rs#L23)
+- **models-are-keyed-values** *(deliberate)*: Every drawable thing is named by a small key value (a ship's design key, a station's kind and faction, an asteroid variant), and its model is a pure function of that key. [L60](src/content/mod.rs#L60)
   - *why:* models are built once per key and cached, and nothing about them is stored in the world.
-- **spinning-structures** *(inferred)*: Station rings turn slowly (each at its own phase), jump gate rings turn, and acceleration gates spin three times faster. [L69](src/content/mod.rs#L69)
-- **showroom-parade** *(deliberate)*: The showroom shows this galaxy's current fleets, then a parade of 16 factions from other galaxies, then other factions' stations, gates, caches, facilities, asteroids and every planet in the galaxy. [L82](src/content/mod.rs#L82)
+- **spinning-structures** *(inferred)*: Station rings turn slowly (each at its own phase), jump gate rings turn, and acceleration gates spin three times faster. (Tweaks: content.spin.) [L108](src/content/mod.rs#L108)
+- **showroom-parade** *(deliberate)*: The showroom shows this galaxy's current fleets, then a parade of 16 factions (tweak: content.showroom.parade) from other galaxies, then other factions' stations, gates, caches, facilities, asteroids and every planet in the galaxy. [L123](src/content/mod.rs#L123)
   - *why:* shows off how far the generator reaches beyond what one galaxy uses.
 
 ### `content::celestial`
@@ -36,18 +36,18 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *Space fauna with skeletons. Each hull rides a bone; animation is a pure function `phase -> Pose`.* ([src/content/creatures.rs](src/content/creatures.rs))
 
-- **hand-built-creatures** *(inferred)*: The two creatures are the one hand-modelled content in the game: a 34 m manta-like lumen ray and a long void eel, both in organic materials with bioluminescent spots. [L29](src/content/creatures.rs#L29)
+- **hand-built-creatures** *(inferred)*: The two creatures are the one hand-modelled content in the game: a 34 m manta-like lumen ray and a long void eel, both in organic materials with bioluminescent spots. (Tweaks: creatures.) [L213](src/content/creatures.rs#L213)
   - *alt:* grow creatures from a genome too, like ships.
-- **creature-animation** *(deliberate)*: Animation is a pure function of phase: the ray flaps with the outer wing lagging the inner, its tail rippling behind; the eel swims by a travelling S-wave down 11 vertebrae. [L71](src/content/creatures.rs#L71)
+- **creature-animation** *(deliberate)*: Animation is a pure function of phase: the ray flaps with the outer wing lagging the inner, its tail rippling behind; the eel swims by a travelling S-wave down 11 vertebrae. [L250](src/content/creatures.rs#L250)
   - *why:* organic motion from a couple of sine waves, with no animation data.
 
 ### `content::greeble`
 
 *Surface detail: scatter small bolted-on parts — boxes, pipes, vents, tanks, dishes, antennae — over the faces of a host part, following the same placement rules as material layers (`Facing`, a band along an axis).* ([src/content/greeble.rs](src/content/greeble.rs))
 
-- **greeble-kits** *(inferred)*: Two greeble kits: an industrial one for stations (boxes, pipes, vents, tanks, dishes, masts) and a ship one (armour plates mostly in the hull's own paint, sensor blisters, vents, conduits, antennae). [L33](src/content/greeble.rs#L33)
+- **greeble-kits** *(inferred)*: Two greeble kits: an industrial one for stations (boxes, pipes, vents, tanks, dishes, masts) and a ship one (armour plates mostly in the hull's own paint, sensor blisters, vents, conduits, antennae). [L192](src/content/greeble.rs#L192)
   - *why:* ship detail should read as part of the hull, station detail as bolted-on hardware.
-- **greebles-sit-flat** *(deliberate)*: Greebles line up with the host's band axis, turn only in quarter turns, and are kept only if their whole footprint sits flat on the host face. [L181](src/content/greeble.rs#L181)
+- **greebles-sit-flat** *(deliberate)*: Greebles line up with the host's band axis, turn only in quarter turns, and are kept only if their whole footprint sits flat on the host face. [L341](src/content/greeble.rs#L341)
   - *why:* nothing hangs off an edge, and the detail reads as hardware on a panel grid rather than scatter.
 
 ### `content::hullgen`
@@ -131,24 +131,24 @@ Status: **deliberate** - the code or its history shows it was chosen on purpose.
 
 *Stations, grown from the owning faction's genome.* ([src/content/stations.rs](src/content/stations.rs))
 
-- **habitat-rings** *(inferred)*: Stations get a turning habitat ring, sized to the superstructure and lined with windows and light strips, when the owner's genome has a ring gene above 0.35 or low symmetry. [L61](src/content/stations.rs#L61)
-- **pirate-dens** *(deliberate)*: Pirate dens aren't grown like other stations: they're a hollowed rock with scrap boxes and spikes welded on, ringed by red blinkers. [L88](src/content/stations.rs#L88)
+- **habitat-rings** *(inferred)*: Stations get a turning habitat ring, sized to the superstructure and lined with windows and light strips, when the owner's genome has a ring gene above 0.35 or low symmetry. (Tweaks: stations.habitat.) [L469](src/content/stations.rs#L469)
+- **pirate-dens** *(deliberate)*: Pirate dens aren't grown like other stations: they're a hollowed rock with scrap boxes and spikes welded on, ringed by red blinkers. [L498](src/content/stations.rs#L498)
   - *why:* raiders squat; they don't build.
-- **station-works** *(deliberate)*: Under the superstructure, each station kind adds the works its trade needs: solar arrays for hubs, tanks for refineries, gantries for shipyards, glass domes for farms, glowing furnaces for foundries, lit modules for outposts. [L117](src/content/stations.rs#L117)
+- **station-works** *(deliberate)*: Under the superstructure, each station kind adds the works its trade needs: solar arrays for hubs, tanks for refineries, gantries for shipyards, glass domes for farms, glowing furnaces for foundries, lit modules for outposts. [L528](src/content/stations.rs#L528)
   - *why:* you can tell what a station does from its silhouette.
-- **docking-arm** *(inferred)*: Every station except a den has a docking arm with a lit approach strip and a hazard-striped collar. [L201](src/content/stations.rs#L201)
+- **docking-arm** *(inferred)*: Every station except a den has a docking arm with a lit approach strip and a hazard-striped collar. [L630](src/content/stations.rs#L630)
 
 ### `content::structures`
 
 *Stations, gates, player facilities, asteroids.* ([src/content/structures.rs](src/content/structures.rs))
 
-- **lamp-palette** *(default)*: A faction's running-light colour is snapped to one of four lamp materials (white, amber, red, cyan) for station lights. [L17](src/content/structures.rs#L17)
-- **fixed-props** *(inferred)*: Gates, acceleration gates, caches, facilities and cargo pods are hand-built props, the same in every galaxy. [L44](src/content/structures.rs#L44)
+- **lamp-palette** *(default)*: A faction's running-light colour is snapped to one of four lamp materials (white, amber, red, cyan) for station lights. [L592](src/content/structures.rs#L592)
+- **fixed-props** *(inferred)*: Gates, acceleration gates, caches, facilities and cargo pods are hand-built props, the same in every galaxy. [L619](src/content/structures.rs#L619)
   - *why:* they're interface landmarks and should read the same everywhere.
-- **asteroid-shapes** *(deliberate)*: Asteroids are real meshes, not hulls: a sphere subdivided to 5,120 triangles, pushed out into one to three fused lumps, with ridged noise for rubbly relief, 6 to 13 craters (bowls with raised rims) and fine grit, then stretched. Hollows bake darker occlusion. Rock, ore rock, ice or crystal by what they hold. [L130](src/content/structures.rs#L130)
+- **asteroid-shapes** *(deliberate)*: Asteroids are real meshes, not hulls: a sphere subdivided to 5,120 triangles, pushed out into one to three fused lumps, with ridged noise for rubbly relief, 6 to 13 craters (bowls with raised rims) and fine grit, then stretched. Hollows bake darker occlusion. Rock, ore rock, ice or crystal by what they hold. (Tweaks: structures.asteroid.) [L725](src/content/structures.rs#L725)
   - *why:* the player found the rocks ugly up close; convex hulls of noisy points had no craters or hollows, only big flat facets.
   - *alt:* noise-displaced convex hulls (the previous rocks).
-- **debris-scenery** *(deliberate)*: Asteroid fields are filled out with clusters of 44 small rocks baked into one model each; they're scenery only and can't be mined. [L297](src/content/structures.rs#L297)
+- **debris-scenery** *(deliberate)*: Asteroid fields are filled out with clusters of 44 small rocks (tweak: structures.debris.pebbles) baked into one model each; they're scenery only and can't be mined. [L902](src/content/structures.rs#L902)
   - *why:* a dense field without a draw call per pebble.
 
 ## `geom`

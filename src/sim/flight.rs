@@ -304,7 +304,7 @@ fn touch_rubble(w: &World, sys: SysId, p: Vec3, rs: f32) -> Vec<Touch> {
         })
         .flat_map(|(k, c, rot)| {
             let local = rot.inverse() * (p - c);
-            crate::content::structures::debris_layout((k % 4) as u8).iter().filter_map(move |pb| {
+            crate::content::structures::debris_layout((k % 4) as u8).into_iter().filter_map(move |pb| {
                 let d = local - pb.at;
                 let reach = pb.solid() + rs;
                 let dist = d.length();
